@@ -3,12 +3,15 @@ package handlers
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
+	"net/url"
 	"ruleforge/internal/broker"
 	"ruleforge/internal/config"
 	"ruleforge/internal/crypto"
 	"ruleforge/internal/database"
 	"ruleforge/internal/models"
+	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -79,8 +82,12 @@ func (h *BrokerHandler) Connect(c *gin.Context) {
 	// there's nothing real to log into yet). Motilal Oswal is the one
 	// broker with a real adapter: this actually logs into MO here, so bad
 	// credentials surface immediately instead of a connection that silently
-	// can't fetch anything later.
+	// can't fetch anything later. This is Model B (opt-in, password on
+	// file) -- the default hosted-login path (Model A) never reaches this
+	// handler at all, see HostedLoginURL/CompleteHostedLogin below.
 	if req.Broker == "motilal_oswal" {
+		conn.AuthMode = "direct"
+
 		b, ok := broker.Get(req.Broker)
 		if !ok {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "motilal oswal adapter not registered"})
@@ -107,6 +114,15 @@ func (h *BrokerHandler) Connect(c *gin.Context) {
 		}
 	}
 
+	finalizeBrokerConnect(c, conn, cred, brokerDisplayNames[req.Broker])
+}
+
+// finalizeBrokerConnect persists a BrokerConnection (plus its credential row
+// when the login succeeded) in one transaction, fires the "connected"
+// notification, and writes the response -- shared by Connect (Model B /
+// simulated brokers) and CompleteHostedLogin (Model A) below, which differ
+// only in how they obtain conn/cred.
+func finalizeBrokerConnect(c *gin.Context, conn models.BrokerConnection, cred *models.BrokerCredential, displayName string) {
 	if err := database.DB.Transaction(func(tx *gorm.DB) error {
 		if err := tx.Create(&conn).Error; err != nil {
 			return err
@@ -127,19 +143,122 @@ func (h *BrokerHandler) Connect(c *gin.Context) {
 			ID:     uuid.New(),
 			UserID: conn.UserID,
 			Kind:   "broker_connected",
-			Title:  brokerDisplayNames[req.Broker] + " connected",
+			Title:  displayName + " connected",
 			Body:   "You can now deploy live-sim automations to this broker.",
 		})
 		c.JSON(http.StatusCreated, conn)
 		return
 	}
 
-	// Connection attempt failed (Motilal Oswal login error, or credential
+	// Connection attempt failed (broker login error, or credential
 	// encryption isn't configured) -- still record it (so it shows up in
 	// "Your connections" with an honest error state and can be retried/
 	// removed) but respond with the failure so the frontend doesn't
 	// celebrate a broken connection.
 	c.JSON(http.StatusUnprocessableEntity, gin.H{"error": conn.LastError, "connection": conn})
+}
+
+// HostedLoginURL implements the first step of Model A (see
+// broker.HostedLoginBroker): it returns the URL to send the user's browser
+// to for a broker's own hosted login page. No connection exists yet --
+// that's created once the browser lands back on our frontend's callback
+// route and posts here, see CompleteHostedLogin.
+func (h *BrokerHandler) HostedLoginURL(c *gin.Context) {
+	brokerCode := c.Param("broker")
+	hl, ok := hostedLoginAdapter(c, brokerCode)
+	if !ok {
+		return
+	}
+
+	loginURL, err := hl.HostedLoginURL()
+	if err != nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"login_url": loginURL})
+}
+
+// HostedLoginCallbackRequest carries the raw query string the broker's
+// redirect appended to our frontend's callback route (window.location.search)
+// -- parsed server-side rather than in the browser since each broker's
+// param names differ and aren't always fully documented (see
+// motilaloswal.CompleteHostedLogin).
+type HostedLoginCallbackRequest struct {
+	Query        string `json:"query" binding:"required"`
+	AccountLabel string `json:"accountLabel"`
+}
+
+// CompleteHostedLogin finishes Model A: exchanges the callback query for a
+// Session and creates a new BrokerConnection/BrokerCredential tagged
+// AuthMode "hosted" -- no password ever reaches this app for this flow.
+func (h *BrokerHandler) CompleteHostedLogin(c *gin.Context) {
+	userID, _ := c.Get("user_id")
+	brokerCode := c.Param("broker")
+
+	var req HostedLoginCallbackRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+
+	hl, ok := hostedLoginAdapter(c, brokerCode)
+	if !ok {
+		return
+	}
+
+	query, err := url.ParseQuery(strings.TrimPrefix(req.Query, "?"))
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid callback query: " + err.Error()})
+		return
+	}
+
+	conn := models.BrokerConnection{
+		ID:           uuid.New(),
+		UserID:       userID.(uuid.UUID),
+		Broker:       brokerCode,
+		AccountLabel: req.AccountLabel,
+		Status:       "connected",
+		Permissions:  `["read","trade"]`,
+		AuthMode:     "hosted",
+	}
+
+	var cred *models.BrokerCredential
+	session, err := hl.CompleteHostedLogin(c.Request.Context(), query)
+	if err != nil {
+		conn.Status = "error"
+		conn.LastError = err.Error()
+	} else {
+		extraJSON, _ := json.Marshal(session.Extra)
+		expiresAt := session.ExpiresAt
+		cred = &models.BrokerCredential{
+			ID:                 uuid.New(),
+			BrokerConnectionID: conn.ID,
+			AuthMode:           "hosted",
+			ExternalUserID:     session.ExternalUserID,
+			SessionToken:       session.Token,
+			SessionExtra:       string(extraJSON),
+			SessionExpiresAt:   &expiresAt,
+		}
+	}
+
+	finalizeBrokerConnect(c, conn, cred, brokerDisplayNames[brokerCode])
+}
+
+// hostedLoginAdapter looks up brokerCode's adapter and confirms it supports
+// Model A, writing an error response itself on any failure (mirrors
+// loadConnection in handlers/motilal.go).
+func hostedLoginAdapter(c *gin.Context, brokerCode string) (broker.HostedLoginBroker, bool) {
+	b, ok := broker.Get(brokerCode)
+	if !ok {
+		c.JSON(http.StatusNotFound, gin.H{"error": "no adapter registered for this broker"})
+		return nil, false
+	}
+	hl, ok := b.(broker.HostedLoginBroker)
+	if !ok {
+		c.JSON(http.StatusBadRequest, gin.H{"error": brokerDisplayNames[brokerCode] + " doesn't support hosted login"})
+		return nil, false
+	}
+	return hl, true
 }
 
 // buildEncryptedCredential encrypts the login secrets for storage and
@@ -170,6 +289,7 @@ func buildEncryptedCredential(connectionID uuid.UUID, req ConnectBrokerRequest, 
 	return &models.BrokerCredential{
 		ID:                  uuid.New(),
 		BrokerConnectionID:  connectionID,
+		AuthMode:            "direct",
 		ExternalUserID:      req.ExternalUserID,
 		PasswordEncrypted:   passwordEnc,
 		DOBEncrypted:        dobEnc,
@@ -211,6 +331,15 @@ func resolveSession(c *gin.Context, conn models.BrokerConnection) (broker.Sessio
 	b, ok := broker.Get(conn.Broker)
 	if !ok {
 		return broker.Session{}, errors.New("no adapter registered for this broker")
+	}
+
+	// Hosted-login (Model A) connections never had a password to store, so
+	// there's nothing to silently re-authenticate with -- unlike Model B,
+	// this is an expected, user-visible daily event, not an error state to
+	// paper over.
+	if cred.AuthMode == "hosted" {
+		return broker.Session{}, fmt.Errorf(
+			"your %s session expired -- reconnect from the Brokers page", brokerDisplayNames[conn.Broker])
 	}
 
 	key := config.AppConfig.CredentialEncryptionKey

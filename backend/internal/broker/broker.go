@@ -11,6 +11,7 @@ package broker
 import (
 	"context"
 	"errors"
+	"net/url"
 	"time"
 )
 
@@ -153,4 +154,25 @@ type Broker interface {
 	PlaceOrder(ctx context.Context, session Session, req OrderRequest) (OrderResult, error)
 	CancelOrder(ctx context.Context, session Session, brokerOrderID string) error
 	OrderBook(ctx context.Context, session Session) ([]OrderResult, error)
+}
+
+// HostedLoginBroker is implemented by brokers that support a portal-hosted
+// login flow ("Model A": the user authenticates on the broker's own login
+// page, so this app never sees their password) as a lower-liability
+// alternative to Login's direct-credentials flow ("Model B"). The Connect
+// UX defaults to this path for any broker that implements it (see
+// api/handlers/broker.go) and only falls back to Login when the user
+// explicitly opts into supplying their password for silent daily re-auth.
+type HostedLoginBroker interface {
+	Broker
+
+	// HostedLoginURL returns the URL to send the user's browser to. The
+	// broker redirects back to a callback URL registered out-of-band, in
+	// the broker's own vendor/developer portal -- it isn't passed
+	// per-request (see docs/motilal-oswal-openapi-reference.md).
+	HostedLoginURL() (string, error)
+
+	// CompleteHostedLogin exchanges the query parameters the broker's
+	// redirect appended to that callback URL for a full Session.
+	CompleteHostedLogin(ctx context.Context, callbackQuery url.Values) (Session, error)
 }

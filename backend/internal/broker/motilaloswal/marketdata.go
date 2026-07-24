@@ -42,10 +42,17 @@ func (c *Client) Quotes(ctx context.Context, session broker.Session, symbols []s
 			continue
 		}
 
+		token, err := scrip.tokenNumber()
+		if err != nil {
+			zap.L().Warn("motilaloswal: skipping symbol with a non-numeric token",
+				zap.String("symbol", sym), zap.Error(err))
+			continue
+		}
+
 		body := map[string]any{
 			"userid":    session.ExternalUserID,
 			"exchange":  scrip.Exchange,
-			"scripcode": scrip.SymbolToken,
+			"scripcode": token,
 		}
 		data, err := c.do(ctx, "/rest/report/v3/getltpdata", body, &session)
 		if err != nil {
@@ -74,10 +81,18 @@ func (c *Client) Quotes(ctx context.Context, session broker.Session, symbols []s
 }
 
 // Candles fetches EOD (daily) OHLCV bars via geteoddatabyexchangename.
+//
+// Be aware what this endpoint actually is, verified live: it ignores the
+// scripcode in the request and answers with EVERY scrip on the exchange
+// (5,028 rows) for a SINGLE date -- it's a whole-market end-of-day
+// snapshot, not per-symbol history. So the response has to be filtered to
+// the requested scrip here (not doing so was why every symbol rendered an
+// identical chart), and MO exposes no historical/intraday candle endpoint
+// at all, meaning this can only ever return today's single bar. A real
+// multi-day chart has to come from somewhere else (see internal/livemarket).
+//
 // interval/outputSize are accepted for interface-compatibility with other
-// brokers, but MO's documented endpoint is EOD-only (no documented
-// intraday-interval history endpoint) -- intraday intervals fall back to
-// the same daily series.
+// brokers and don't affect the request.
 func (c *Client) Candles(ctx context.Context, session broker.Session, symbol string, interval string, outputSize int) ([]broker.Candle, error) {
 	if !c.Configured() {
 		return nil, broker.ErrNotConfigured
@@ -109,19 +124,27 @@ func (c *Client) Candles(ctx context.Context, session broker.Session, symbol str
 		return nil, fmt.Errorf("motilaloswal: decoding EOD data: %w", err)
 	}
 
-	out := make([]broker.Candle, 0, len(rows))
+	out := make([]broker.Candle, 0, 1)
 	for _, row := range rows {
+		// The response covers the whole exchange -- keep only our scrip.
+		if extractString(row, "scripcode") != scrip.SymbolToken {
+			continue
+		}
+
 		dateStr := extractString(row, "date", "tradedate")
 		t, _ := time.Parse("02-01-2006", dateStr)
 		if t.IsZero() {
 			t, _ = time.Parse("2006-01-02", dateStr)
 		}
+		// No /100 here, unlike Quotes: this endpoint reports rupees, while
+		// getltpdata reports paisa (both verified live against RELIANCE --
+		// EOD close 1272.2 vs LTP close 127220 for the same session).
 		out = append(out, broker.Candle{
 			Time:   t,
-			Open:   extractFloat(row, "open") / 100,
-			High:   extractFloat(row, "high") / 100,
-			Low:    extractFloat(row, "low") / 100,
-			Close:  extractFloat(row, "close") / 100,
+			Open:   extractFloat(row, "open"),
+			High:   extractFloat(row, "high"),
+			Low:    extractFloat(row, "low"),
+			Close:  extractFloat(row, "close"),
 			Volume: int64(extractFloat(row, "volume", "totaltradedqty")),
 		})
 	}

@@ -43,6 +43,10 @@ export interface BrokerConnection {
   permissions: string[];
   last_error?: string;
   auto_trading_enabled: boolean;
+  /** "hosted" (Model A -- broker's own login page, reconnect prompt when the
+   * daily token expires) or "direct" (Model B -- password on file, silent
+   * re-auth). Empty for the simulated brokers, which have no real login. */
+  auth_mode: "hosted" | "direct" | "";
   connected_at: string;
   last_ping_at: string;
 }

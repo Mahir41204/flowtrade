@@ -71,9 +71,16 @@ type BrokerConnection struct {
 	// read anywhere in internal/engine yet -- automated live trading is
 	// deliberately not wired up until it's explicitly asked for; this is
 	// groundwork plus a user-visible toggle for that future switch.
-	AutoTradingEnabled bool      `gorm:"default:false;not null" json:"auto_trading_enabled"`
-	ConnectedAt        time.Time `gorm:"default:now();not null" json:"connected_at"`
-	LastPingAt         time.Time `gorm:"default:now();not null" json:"last_ping_at"`
+	AutoTradingEnabled bool `gorm:"default:false;not null" json:"auto_trading_enabled"`
+	// AuthMode mirrors BrokerCredential.AuthMode below, denormalized onto
+	// this (fully serialized) model so the frontend can tell "hosted" (MO's
+	// own login page; daily 6 AM token expiry needs a manual reconnect)
+	// apart from "direct" (password on file; re-auths silently) without a
+	// second request. Empty for the stub brokers, which have no credential
+	// row at all.
+	AuthMode    string    `gorm:"type:text" json:"auth_mode"`
+	ConnectedAt time.Time `gorm:"default:now();not null" json:"connected_at"`
+	LastPingAt  time.Time `gorm:"default:now();not null" json:"last_ping_at"`
 }
 
 // BrokerCredential holds a real broker's per-user login material -- kept in
@@ -85,15 +92,25 @@ type BrokerConnection struct {
 type BrokerCredential struct {
 	ID                 uuid.UUID `gorm:"type:uuid;primaryKey;default:gen_random_uuid()" json:"-"`
 	BrokerConnectionID uuid.UUID `gorm:"type:uuid;not null;uniqueIndex" json:"-"`
+	// AuthMode records which Connect flow produced this row: "hosted"
+	// (Model A -- the broker's own login page; default, this app never sees
+	// the password, so the fields below stay empty) or "direct" (Model B --
+	// opt-in, this app holds the password/DOB/TOTP secret so it can
+	// re-authenticate silently through the broker's daily token expiry). See
+	// broker.HostedLoginBroker and api/handlers/broker.go's resolveSession,
+	// which branches on this to decide whether a lapsed session can be
+	// silently refreshed or needs the user to reconnect.
+	AuthMode string `gorm:"type:text;default:'hosted';not null" json:"-"`
 	// ExternalUserID is the broker's own account/client identifier (e.g.
 	// Motilal Oswal's userid) -- not secret, just an identifier.
 	ExternalUserID string `gorm:"type:text;not null" json:"-"`
-	// Encrypted via internal/crypto (AES-256-GCM, CREDENTIAL_ENCRYPTION_KEY).
-	// DOB is the broker's "2FA" value (date of birth); TOTPSecret is the
-	// base32 authenticator-app secret used to generate login codes for
-	// automatic daily re-auth (see internal/broker/motilaloswal).
-	PasswordEncrypted   string `gorm:"type:text;not null" json:"-"`
-	DOBEncrypted        string `gorm:"type:text;not null" json:"-"`
+	// Only populated when AuthMode is "direct". Encrypted via internal/crypto
+	// (AES-256-GCM, CREDENTIAL_ENCRYPTION_KEY). DOB is the broker's "2FA"
+	// value (date of birth); TOTPSecret is the base32 authenticator-app
+	// secret used to generate login codes for automatic daily re-auth (see
+	// internal/broker/motilaloswal).
+	PasswordEncrypted   string `gorm:"type:text" json:"-"`
+	DOBEncrypted        string `gorm:"type:text" json:"-"`
 	TOTPSecretEncrypted string `gorm:"type:text" json:"-"`
 	// Cached session -- short-lived (Motilal Oswal's expires daily at 6 AM
 	// exchange time) and re-derived from the encrypted credentials above
@@ -237,6 +254,36 @@ type PortfolioHistory struct {
 	TS     time.Time `gorm:"default:now();not null" json:"ts"`
 }
 
+// MarketBar is a persisted OHLCV bar. Charts read from this table rather
+// than calling a vendor per page load, which is what makes the "freeze
+// outside market hours" behaviour fall out for free: the collector (see
+// internal/marketfeed) simply stops writing at the 15:30 IST close, and
+// reads keep serving the last stored bars until the next session opens.
+//
+// Deliberately NOT append-only, unlike the financial/audit tables CLAUDE.md
+// governs: a bar for the current interval is refined by later ticks within
+// that same interval (high/low/close/volume all move), so the collector
+// upserts on the (symbol, interval, ts) unique index. These are market
+// observations, not records of anything this platform did.
+type MarketBar struct {
+	ID       uuid.UUID `gorm:"type:uuid;primaryKey;default:gen_random_uuid()" json:"id"`
+	Symbol   string    `gorm:"type:text;not null;uniqueIndex:idx_bar_symbol_interval_ts" json:"symbol"`
+	Interval string    `gorm:"type:text;not null;uniqueIndex:idx_bar_symbol_interval_ts" json:"interval"`
+	// TS is the bar's opening timestamp, stored UTC (see CLAUDE.md's
+	// timestamp convention); presentation converts to IST.
+	TS     time.Time `gorm:"not null;uniqueIndex:idx_bar_symbol_interval_ts;index:idx_bar_symbol_interval_ts_desc,sort:desc" json:"ts"`
+	Open   float64   `gorm:"type:numeric;not null" json:"open"`
+	High   float64   `gorm:"type:numeric;not null" json:"high"`
+	Low    float64   `gorm:"type:numeric;not null" json:"low"`
+	Close  float64   `gorm:"type:numeric;not null" json:"close"`
+	Volume int64     `gorm:"not null;default:0" json:"volume"`
+	// Source names where the bar came from ("motilal_oswal", "yahoo",
+	// "synthetic") so a chart can be labelled honestly and a bad vendor's
+	// data can be identified and purged without touching the rest.
+	Source    string    `gorm:"type:text;not null" json:"source"`
+	UpdatedAt time.Time `gorm:"default:now();not null" json:"updated_at"`
+}
+
 type WatchlistItem struct {
 	ID        uuid.UUID `gorm:"type:uuid;primaryKey;default:gen_random_uuid()" json:"id"`
 	UserID    uuid.UUID `gorm:"type:uuid;not null;uniqueIndex:idx_user_symbol" json:"user_id"`
@@ -265,5 +312,6 @@ func Migrate(db *gorm.DB) error {
 		&RiskSetting{},
 		&PortfolioHistory{},
 		&WatchlistItem{},
+		&MarketBar{},
 	)
 }

@@ -36,6 +36,31 @@ type Config struct {
 	// deliberate choice, not a default.
 	MotilalEnvironment string `mapstructure:"MOTILAL_ENVIRONMENT"`
 
+	// MarketFeedEnabled turns the background bar collector on/off (see
+	// internal/marketfeed). Defaults on -- charts read from the bars it
+	// stores, so with it off they only show whatever is already in the table.
+	MarketFeedEnabled bool `mapstructure:"MARKET_FEED_ENABLED"`
+	// MarketFeedDailyCallBudget is how many upstream market-data requests
+	// one trading session may spend. The poll cadence is DERIVED from this
+	// (see marketfeed.PollInterval), rather than being set directly:
+	//
+	//     interval = 22500s / (budget / symbolCount)
+	//
+	// It's configuration and not a constant because Motilal Oswal doesn't
+	// publish its rate limits -- their docs say to ask
+	// tradingapi@motilaloswal.com. The default below is deliberately
+	// conservative for the testing phase; raise it once a real limit is
+	// known. Yahoo (the current chart source) publishes no limit either.
+	MarketFeedDailyCallBudget int `mapstructure:"MARKET_FEED_DAILY_CALL_BUDGET"`
+	// Clamps on the derived interval: the floor stops a large budget from
+	// becoming a hot loop, the ceiling stops a small one from leaving charts
+	// looking frozen mid-session.
+	MarketFeedMinIntervalSeconds int `mapstructure:"MARKET_FEED_MIN_INTERVAL_SECONDS"`
+	MarketFeedMaxIntervalSeconds int `mapstructure:"MARKET_FEED_MAX_INTERVAL_SECONDS"`
+	// MarketFeedIntradayInterval is the bar granularity stored during the
+	// session ("1min", "5min", "15min"...).
+	MarketFeedIntradayInterval string `mapstructure:"MARKET_FEED_INTRADAY_INTERVAL"`
+
 	// CredentialEncryptionKey (AES-256, base64-encoded 32 bytes) encrypts
 	// per-user broker credentials at rest (see internal/crypto,
 	// models.BrokerCredential). Generate with: openssl rand -base64 32.
@@ -63,6 +88,16 @@ func LoadConfig() {
 	viper.SetDefault("PORT", "3000")
 	viper.SetDefault("ENVIRONMENT", "development")
 	viper.SetDefault("CORS_ALLOWED_ORIGINS", "http://localhost:8080")
+
+	viper.SetDefault("MARKET_FEED_ENABLED", true)
+	// 4000 calls across a 6h15m session. With the NIFTY 50 universe that
+	// derives to roughly a 5-minute cadence -- matching the intraday bar
+	// granularity below, so each poll lands about one new bar. Conservative
+	// on purpose while MO's real limit is unknown.
+	viper.SetDefault("MARKET_FEED_DAILY_CALL_BUDGET", 4000)
+	viper.SetDefault("MARKET_FEED_MIN_INTERVAL_SECONDS", 30)
+	viper.SetDefault("MARKET_FEED_MAX_INTERVAL_SECONDS", 900)
+	viper.SetDefault("MARKET_FEED_INTRADAY_INTERVAL", "5min")
 
 	// JWT_SECRET and DATABASE_URL have no default, so unlike the keys above,
 	// AutomaticEnv alone won't make Unmarshal see them -- viper only

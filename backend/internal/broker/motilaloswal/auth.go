@@ -2,10 +2,13 @@ package motilaloswal
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
+	"net/url"
 	"ruleforge/internal/broker"
+	"strings"
 	"time"
+
+	"go.uber.org/zap"
 )
 
 // ist avoids depending on the system tzdata database (not always present
@@ -40,28 +43,30 @@ func (c *Client) Login(ctx context.Context, creds broker.Credentials) (broker.Se
 		"2FA":      creds.DOB,
 		"totp":     totp,
 	}
-	authData, err := c.do(ctx, "/rest/login/v7/authdirectapi", authBody, nil)
+	authObj, err := c.doObject(ctx, "/rest/login/v7/authdirectapi", authBody, nil)
 	if err != nil {
 		return broker.Session{}, fmt.Errorf("motilaloswal: login: %w", err)
-	}
-	var authObj map[string]any
-	if err := json.Unmarshal(authData, &authObj); err != nil {
-		return broker.Session{}, fmt.Errorf("motilaloswal: decoding login response: %w", err)
 	}
 	authToken := extractString(authObj, "authtoken", "auth_token", "token")
 	if authToken == "" {
 		return broker.Session{}, fmt.Errorf("motilaloswal: login response had no authtoken")
 	}
 
+	return c.sessionFromAuthToken(ctx, creds.ExternalUserID, authToken)
+}
+
+// sessionFromAuthToken runs the second documented login step
+// (getaccesstoken) shared by both auth flows this adapter supports: direct
+// credentials (Login, above) and the hosted login portal redirect
+// (CompleteHostedLogin, below) -- both produce an authtoken first, by
+// different means, and both still need a separately-issued accesstoken
+// before any other endpoint will accept the session (see commonHeaders).
+func (c *Client) sessionFromAuthToken(ctx context.Context, externalUserID, authToken string) (broker.Session, error) {
 	interim := &broker.Session{Token: authToken}
-	tokenBody := map[string]any{"userid": creds.ExternalUserID}
-	tokenData, err := c.do(ctx, "/rest/login/v1/getaccesstoken", tokenBody, interim)
+	tokenBody := map[string]any{"userid": externalUserID}
+	tokenObj, err := c.doObject(ctx, "/rest/login/v1/getaccesstoken", tokenBody, interim)
 	if err != nil {
 		return broker.Session{}, fmt.Errorf("motilaloswal: generating access token: %w", err)
-	}
-	var tokenObj map[string]any
-	if err := json.Unmarshal(tokenData, &tokenObj); err != nil {
-		return broker.Session{}, fmt.Errorf("motilaloswal: decoding access-token response: %w", err)
 	}
 	accessToken := extractString(tokenObj, "accesstoken", "access_token", "token")
 	if accessToken == "" {
@@ -71,9 +76,105 @@ func (c *Client) Login(ctx context.Context, creds broker.Credentials) (broker.Se
 	return broker.Session{
 		Token:          authToken,
 		ExpiresAt:      next6AMIST(),
-		ExternalUserID: creds.ExternalUserID,
+		ExternalUserID: externalUserID,
 		Extra:          map[string]string{"accesstoken": accessToken},
 	}, nil
+}
+
+// loginPortalURL is the hosted login page (Model A) -- not part of the REST
+// API base URLs in client.go, it's a browser-facing page on a different
+// host. Docs flag two different UAT hostnames appearing across MO's own
+// documentation for this specifically (uattrade.motilaloswaluat.com vs
+// uattrade.motilaloswal.com:83) -- this uses the one MO's reference
+// actually documents; swap it here first if UAT rejects it (see
+// docs/motilal-oswal-openapi-reference.md).
+func (c *Client) loginPortalURL() string {
+	if strings.EqualFold(c.cfg.Environment, "production") {
+		return "https://invest.motilaloswal.com/OpenAPI/Login.aspx"
+	}
+	return "https://uattrade.motilaloswaluat.com/OpenAPI/Login.aspx"
+}
+
+// HostedLoginURL implements broker.HostedLoginBroker. The callback this
+// redirects back to isn't a request parameter -- it's whatever's registered
+// against this app's API key in MO's vendor dashboard (a one-time setup
+// step outside this codebase), so unlike a typical OAuth authorize URL,
+// there's no redirect_uri/state to attach here.
+func (c *Client) HostedLoginURL() (string, error) {
+	if !c.Configured() {
+		return "", broker.ErrNotConfigured
+	}
+	return c.loginPortalURL() + "?apikey=" + url.QueryEscape(c.cfg.AppKey), nil
+}
+
+// CompleteHostedLogin implements broker.HostedLoginBroker: it takes the raw
+// query parameters MO's redirect appended to our registered callback URL
+// and turns them into a full Session, the same way Login does after
+// authdirectapi -- just skipping straight to the authtoken MO already
+// issued during the hosted login instead of obtaining one via password/TOTP.
+//
+// Confidence note: MO's docs (see loginPortalURL) don't specify the
+// callback's exact query parameter names, so this tries several plausible
+// candidates defensively, matching this package's existing style for
+// under-specified response shapes (see extractField in client.go). Verify
+// the real parameter names the first time this runs against UAT and adjust
+// the candidate lists below if MO uses something else.
+func (c *Client) CompleteHostedLogin(ctx context.Context, query url.Values) (broker.Session, error) {
+	if !c.Configured() {
+		return broker.Session{}, broker.ErrNotConfigured
+	}
+
+	authToken := firstQueryValue(query, "authtoken", "auth_token", "token")
+	if authToken == "" {
+		zap.L().Warn("motilaloswal: hosted login callback had no recognized auth token param",
+			zap.String("query", query.Encode()))
+		return broker.Session{}, fmt.Errorf(
+			"motilaloswal: the login callback didn't include a recognized auth token")
+	}
+
+	externalUserID := firstQueryValue(query, "userid", "clientcode", "client_code", "loginid", "user_id")
+	if externalUserID == "" {
+		var err error
+		externalUserID, err = c.lookupUserID(ctx, authToken)
+		if err != nil {
+			return broker.Session{}, err
+		}
+	}
+
+	return c.sessionFromAuthToken(ctx, externalUserID, authToken)
+}
+
+// lookupUserID recovers the account id via getprofile when MO's hosted
+// login callback doesn't include one directly -- getaccesstoken requires a
+// userid, so a callback that omits it would otherwise leave no way to
+// complete the session. Uses just the authtoken (no accesstoken yet), which
+// commonHeaders supports since it treats session.Extra as optional.
+func (c *Client) lookupUserID(ctx context.Context, authToken string) (string, error) {
+	interim := &broker.Session{Token: authToken}
+	obj, err := c.doObject(ctx, "/rest/login/v5/getprofile", map[string]any{}, interim)
+	if err != nil {
+		return "", fmt.Errorf("motilaloswal: looking up account id after hosted login: %w", err)
+	}
+	id := extractString(obj, "clientcode", "userid", "client_code", "loginid")
+	if id == "" {
+		zap.L().Debug("motilaloswal: getprofile response had no recognized account id field",
+			zap.Any("body", obj))
+		return "", fmt.Errorf(
+			"motilaloswal: could not determine the account id from the login callback or getprofile")
+	}
+	return id, nil
+}
+
+// firstQueryValue returns the first non-empty value among candidates, tried
+// in order -- used to defensively parse a callback whose exact param names
+// aren't fully documented (see CompleteHostedLogin).
+func firstQueryValue(q url.Values, candidates ...string) string {
+	for _, c := range candidates {
+		if v := q.Get(c); v != "" {
+			return v
+		}
+	}
+	return ""
 }
 
 // next6AMIST returns today's 6 AM IST if it hasn't passed yet, otherwise

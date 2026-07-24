@@ -165,6 +165,20 @@ export const brokersApi = {
       method: "PATCH",
       body: { enabled },
     }).then(mapBrokerConnection),
+
+  /** Model A (hosted login, default -- see backend broker.HostedLoginBroker).
+   * Returns the URL to send the user's browser to; the broker redirects back
+   * to /app/brokers/callback/:broker once they've logged in on its own site. */
+  hostedLoginUrl: (broker: BrokerKind) =>
+    apiRequest<{ login_url: string }>(`/api/brokers/hosted-login/${broker}/url`),
+
+  /** Exchanges the raw callback query string (window.location.search) for a
+   * completed connection -- see the brokers.callback.$broker route. */
+  completeHostedLogin: (broker: BrokerKind, query: string, accountLabel?: string) =>
+    apiRequest<BrokerConnection>(`/api/brokers/hosted-login/${broker}/callback`, {
+      method: "POST",
+      body: { query, accountLabel },
+    }).then(mapBrokerConnection),
 };
 
 /** Motilal Oswal's own market data -- separate from marketApi (TwelveData/

@@ -36,6 +36,7 @@ import (
 	"io"
 	"net/http"
 	"ruleforge/internal/broker"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -147,53 +148,89 @@ func (c *Client) commonHeaders(session *broker.Session) http.Header {
 }
 
 func (c *Client) do(ctx context.Context, path string, body map[string]any, session *broker.Session) (json.RawMessage, error) {
+	data, _, err := c.doRaw(ctx, path, body, session)
+	return data, err
+}
+
+// doObject decodes a response into one flat map, preferring the documented
+// `data` object but falling back to the envelope's own top-level fields.
+// MO's login endpoints (authdirectapi, getaccesstoken) return their tokens
+// directly on the envelope with no `data` member at all -- verified live,
+// where an authdirectapi response came back as
+// {"status":"ERROR","message":"...","errorcode":"MO1001","AuthToken":"",
+// "isAuthTokenVerified":"FALSE"}. Reading only `data` there fails with
+// "unexpected end of JSON input", so any endpoint whose response shape is
+// uncertain should go through this rather than do().
+func (c *Client) doObject(ctx context.Context, path string, body map[string]any, session *broker.Session) (map[string]any, error) {
+	data, raw, err := c.doRaw(ctx, path, body, session)
+	if err != nil {
+		return nil, err
+	}
+
+	if len(data) > 0 {
+		obj := map[string]any{}
+		if err := json.Unmarshal(data, &obj); err == nil && len(obj) > 0 {
+			return obj, nil
+		}
+	}
+
+	obj := map[string]any{}
+	if err := json.Unmarshal(raw, &obj); err != nil {
+		zap.L().Debug("motilaloswal: response was neither a data object nor a flat envelope",
+			zap.String("path", path), zap.ByteString("body", truncate(raw, 500)))
+		return nil, fmt.Errorf("motilaloswal: decoding response from %s: %w", path, err)
+	}
+	return obj, nil
+}
+
+func (c *Client) doRaw(ctx context.Context, path string, body map[string]any, session *broker.Session) (json.RawMessage, []byte, error) {
 	if !c.Configured() {
-		return nil, broker.ErrNotConfigured
+		return nil, nil, broker.ErrNotConfigured
 	}
 
 	var reader io.Reader
 	if body != nil {
 		b, err := json.Marshal(body)
 		if err != nil {
-			return nil, fmt.Errorf("motilaloswal: encoding request: %w", err)
+			return nil, nil, fmt.Errorf("motilaloswal: encoding request: %w", err)
 		}
 		reader = bytes.NewReader(b)
 	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+path, reader)
 	if err != nil {
-		return nil, fmt.Errorf("motilaloswal: building request: %w", err)
+		return nil, nil, fmt.Errorf("motilaloswal: building request: %w", err)
 	}
 	req.Header = c.commonHeaders(session)
 
 	res, err := c.httpClient.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("motilaloswal: request to %s failed: %w", path, err)
+		return nil, nil, fmt.Errorf("motilaloswal: request to %s failed: %w", path, err)
 	}
 	defer res.Body.Close()
 
 	respBody, err := io.ReadAll(res.Body)
 	if err != nil {
-		return nil, fmt.Errorf("motilaloswal: reading response from %s: %w", path, err)
+		return nil, nil, fmt.Errorf("motilaloswal: reading response from %s: %w", path, err)
 	}
 
 	if res.StatusCode >= 300 {
 		zap.L().Warn("motilaloswal: non-2xx response",
 			zap.String("path", path), zap.Int("status", res.StatusCode),
 			zap.ByteString("body", truncate(respBody, 500)))
-		return nil, fmt.Errorf("motilaloswal: %s returned status %d", path, res.StatusCode)
+		return nil, nil, fmt.Errorf("motilaloswal: %s returned status %d", path, res.StatusCode)
 	}
 
 	var env moEnvelope
 	if err := json.Unmarshal(respBody, &env); err != nil {
 		zap.L().Debug("motilaloswal: response did not match the standard envelope",
 			zap.String("path", path), zap.ByteString("body", truncate(respBody, 500)))
-		return nil, fmt.Errorf("motilaloswal: decoding response from %s: %w", path, err)
+		return nil, nil, fmt.Errorf("motilaloswal: decoding response from %s: %w", path, err)
 	}
 	if !strings.EqualFold(env.Status, "SUCCESS") {
-		return nil, fmt.Errorf("motilaloswal: %s failed: %s (code %s)", path, env.Message, env.ErrorCode)
+		return nil, nil, fmt.Errorf("motilaloswal: %s failed: %s (code %s)", path, env.Message, env.ErrorCode)
 	}
-	return env.Data, nil
+	return env.Data, respBody, nil
 }
 
 func truncate(b []byte, n int) []byte {
@@ -264,7 +301,10 @@ func extractString(obj map[string]any, candidates ...string) string {
 	case string:
 		return t
 	case float64:
-		return fmt.Sprintf("%v", t)
+		// Not %v: every JSON number decodes to float64, and %v renders a
+		// large one in scientific notation ("2.6038506076e+10"), which is
+		// useless as a scrip token / order id.
+		return strconv.FormatFloat(t, 'f', -1, 64)
 	default:
 		return fmt.Sprintf("%v", t)
 	}

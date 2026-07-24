@@ -123,6 +123,13 @@ func NewService(provider Provider, opts ...ServiceOption) *Service {
 	return s
 }
 
+// Provider exposes the underlying upstream so the background bar collector
+// (internal/marketfeed) can fetch history directly. It deliberately bypasses
+// Service's cache and synthetic fallback: the collector persists what it
+// gets, and storing a synthesized bar as if it were real would poison the
+// very table charts are meant to trust.
+func (s *Service) Provider() Provider { return s.provider }
+
 func synthesizeQuote(symbol string, ts time.Time) Quote {
 	price := marketdata.PriceAtAny(symbol, ts.UnixMilli())
 	prevPrice := marketdata.PriceAtAny(symbol, ts.Add(-24*time.Hour).UnixMilli())

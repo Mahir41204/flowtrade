@@ -1,0 +1,16 @@
+name = "mo-callback-relay"
+main = "src/index.js"
+compatibility_date = "2024-11-01"
+
+# Custom Domain (not a route pattern) -- Cloudflare provisions the DNS
+# record and TLS cert for this hostname automatically on deploy, since
+# wystone.tech's zone already lives in this same Cloudflare account.
+routes = [
+  { pattern = "mo-relay.wystone.tech", custom_domain = true }
+]
+
+# Where to bounce the browser back to -- the actual RuleForge frontend,
+# still running entirely on your own machine. Change this (and redeploy) if
+# the local dev port ever changes, or once a real deployed frontend exists.
+[vars]
+LOCAL_CALLBACK_URL = "http://localhost:8080/app/brokers/callback/motilal_oswal"

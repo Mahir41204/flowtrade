@@ -49,12 +49,29 @@ function Brokers() {
     }
   }
 
-  // Motilal Oswal has a real adapter (see backend/internal/broker/motilaloswal),
-  // so unlike the simulated brokers above, this actually logs into MO with
-  // the credentials below -- captured here in the browser and sent once to
-  // the backend, never stored in an env var (see models.BrokerCredential,
-  // encrypted at rest). A failure here is a real login failure (bad
-  // password/2FA/TOTP), not a coin flip.
+  // Model A (default): send the browser to Motilal Oswal's own login page --
+  // this app never sees the password. MO redirects back to
+  // /app/brokers/callback/motilal_oswal, which exchanges the callback for a
+  // connection (see that route). Navigates away, so there's no success/error
+  // handling here beyond "couldn't even get a login URL."
+  async function connectMotilalHosted() {
+    if (!user) return;
+    setConnecting("motilal_oswal");
+    try {
+      const { login_url } = await brokersApi.hostedLoginUrl("motilal_oswal");
+      window.location.href = login_url;
+    } catch (err) {
+      toast.error(err instanceof ApiError ? err.message : "Couldn't start Motilal Oswal login");
+      setConnecting(null);
+    }
+  }
+
+  // Model B (opt-in, "advanced"): Motilal Oswal has a real adapter (see
+  // backend/internal/broker/motilaloswal), so this actually logs into MO
+  // with the credentials below -- captured here in the browser and sent
+  // once to the backend, never stored in an env var (see
+  // models.BrokerCredential, encrypted at rest). A failure here is a real
+  // login failure (bad password/2FA/TOTP), not a coin flip.
   async function connectMotilalOswal(login: MotilalOswalLogin) {
     if (!user) return;
     setConnecting("motilal_oswal");
@@ -89,6 +106,13 @@ function Brokers() {
   const connectedKinds = new Set<string>((connections ?? []).map((c) => c.broker));
   const motilalConnections = (connections ?? []).filter((c) => c.broker === "motilal_oswal");
   const otherConnections = (connections ?? []).filter((c) => c.broker !== "motilal_oswal");
+  // Gate the connect option on a *healthy* connection, not merely on a row
+  // existing: a failed attempt is recorded as a status:"error" connection
+  // (see handlers.finalizeBrokerConnect), and keying off length alone would
+  // leave a failed connect with no way to retry short of deleting the row
+  // first. Hosted-login sessions also lapse daily at 6 AM, which surfaces
+  // here as the same "reconnect" affordance.
+  const hasHealthyMotilal = motilalConnections.some((c) => c.status === "connected");
 
   return (
     <>
@@ -101,22 +125,41 @@ function Brokers() {
           title="Motilal Oswal"
           subtitle="Real market data and trading via MO's OpenAPI -- connect with your own MO login below."
         >
-          <div className="p-5">
-            {motilalConnections.length === 0 ? (
-              !showMotilalForm ? (
-                <div className="flex items-center justify-between rounded-lg border border-border bg-surface p-4">
-                  <div className="flex items-center gap-3">
-                    <div className="grid h-10 w-10 place-items-center rounded-md bg-primary/10 text-primary">
-                      <Plug className="h-4 w-4" />
+          <div className="space-y-3 p-5">
+            {!hasHealthyMotilal &&
+              (!showMotilalForm ? (
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between rounded-lg border border-border bg-surface p-4">
+                    <div className="flex items-center gap-3">
+                      <div className="grid h-10 w-10 place-items-center rounded-md bg-primary/10 text-primary">
+                        <Plug className="h-4 w-4" />
+                      </div>
+                      <div>
+                        <p className="text-sm font-medium">{MOTILAL_OSWAL_NAME}</p>
+                        <p className="text-xs text-muted-foreground">
+                          Not connected -- you'll log in on Motilal Oswal's own page
+                        </p>
+                      </div>
                     </div>
-                    <div>
-                      <p className="text-sm font-medium">{MOTILAL_OSWAL_NAME}</p>
-                      <p className="text-xs text-muted-foreground">Not connected</p>
-                    </div>
+                    <Button
+                      size="sm"
+                      onClick={connectMotilalHosted}
+                      disabled={connecting === "motilal_oswal"}
+                    >
+                      {connecting === "motilal_oswal"
+                        ? "Redirecting…"
+                        : motilalConnections.length > 0
+                          ? "Try again"
+                          : "Connect"}
+                    </Button>
                   </div>
-                  <Button size="sm" onClick={() => setShowMotilalForm(true)}>
-                    Connect
-                  </Button>
+                  <button
+                    type="button"
+                    onClick={() => setShowMotilalForm(true)}
+                    className="px-1 text-xs text-muted-foreground underline underline-offset-2 hover:text-foreground"
+                  >
+                    Use password login instead (advanced)
+                  </button>
                 </div>
               ) : (
                 <MotilalConnectForm
@@ -124,8 +167,8 @@ function Brokers() {
                   onSubmit={connectMotilalOswal}
                   onCancel={() => setShowMotilalForm(false)}
                 />
-              )
-            ) : (
+              ))}
+            {motilalConnections.length > 0 && (
               <div className="space-y-3">
                 {motilalConnections.map((c) => (
                   <div key={c.id} className="rounded-lg border border-border bg-surface p-4">
@@ -144,6 +187,12 @@ function Brokers() {
                             {c.status === "connected"
                               ? `Connected ${relTime(c.connected_at)}`
                               : c.last_error || "Connection failed"}
+                            {c.status === "connected" &&
+                              (c.auth_mode === "hosted"
+                                ? " · reconnect each morning after 6 AM"
+                                : c.auth_mode === "direct"
+                                  ? " · auto-refreshes daily"
+                                  : "")}
                           </p>
                         </div>
                       </div>
@@ -254,10 +303,11 @@ function Brokers() {
   );
 }
 
-// MotilalConnectForm collects Motilal Oswal's per-user login in-app --
-// userid, password, 2FA (DOB), and a TOTP secret for unattended daily
-// re-auth (MO's token expires every day at 6 AM). None of this goes into an
-// env var; it's sent once to POST /api/brokers and stored encrypted
+// MotilalConnectForm is Model B (opt-in, advanced): it collects Motilal
+// Oswal's per-user login in-app -- userid, password, 2FA (DOB), and a TOTP
+// secret for unattended daily re-auth (MO's token expires every day at
+// 6 AM). None of this goes into an env var; it's sent once to POST
+// /api/brokers and stored encrypted
 // server-side (see models.BrokerCredential).
 function MotilalConnectForm({
   connecting,
@@ -284,10 +334,11 @@ function MotilalConnectForm({
       }}
       className="space-y-3 rounded-lg border border-border bg-surface p-4"
     >
-      <p className="text-sm font-medium">Connect your Motilal Oswal account</p>
+      <p className="text-sm font-medium">Connect with your password (advanced)</p>
       <p className="text-xs text-muted-foreground">
         Sent once to log in, then stored encrypted so re-auth after the daily 6 AM token expiry
-        happens automatically.
+        happens automatically -- no reconnect prompt. Most people should use the default hosted
+        login instead: it never sends your password to RuleForge.
       </p>
       <div className="grid gap-3 sm:grid-cols-2">
         <div>

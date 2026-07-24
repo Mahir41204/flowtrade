@@ -56,6 +56,16 @@ func init() {
 	}
 }
 
+// Tickers returns just the ticker strings, in declaration order -- the
+// universe the market data collector keeps current (see internal/marketfeed).
+func Tickers() []string {
+	out := make([]string, 0, len(NSESymbols))
+	for _, s := range NSESymbols {
+		out = append(out, s.Ticker)
+	}
+	return out
+}
+
 func mulberry32(seed uint32) func() float64 {
 	return func() float64 {
 		seed = seed + 0x6d2b79f5

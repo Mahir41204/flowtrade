@@ -1,6 +1,8 @@
 package main
 
 import (
+	"time"
+
 	"ruleforge/internal/api"
 	"ruleforge/internal/api/middleware"
 	"ruleforge/internal/broker"
@@ -9,6 +11,8 @@ import (
 	"ruleforge/internal/database"
 	"ruleforge/internal/engine"
 	"ruleforge/internal/livemarket"
+	"ruleforge/internal/marketdata"
+	"ruleforge/internal/marketfeed"
 	"ruleforge/internal/models"
 
 	"github.com/gin-gonic/gin"
@@ -54,13 +58,42 @@ func main() {
 	simEngine.Start()
 	defer simEngine.Stop()
 
-	// 5b. Wire up live market data (watchlist quotes/charts). Works with
-	// no API key at all -- see internal/livemarket/service.go -- so this
-	// is safe to initialize unconditionally.
-	if config.AppConfig.TwelveDataAPIKey == "" {
-		zap.L().Warn("TWELVE_DATA_API_KEY not set -- watchlist/live charts will use synthetic data only")
+	// 5b. Wire up live market data (watchlist quotes/charts). Works with no
+	// API key at all -- see internal/livemarket/service.go -- so this is
+	// safe to initialize unconditionally.
+	//
+	// Yahoo, not Twelve Data: every symbol here is an NSE stock, and Twelve
+	// Data's free tier excludes Indian exchanges entirely (an NSE symbol
+	// returns "available starting with the Grow or Venture plan" while a US
+	// symbol succeeds on the same key). On the free tier it could therefore
+	// only ever serve synthetic data for this app. Yahoo covers NSE with no
+	// key -- see internal/livemarket/yahoo.go, including its caveats.
+	livemarket.Svc = livemarket.NewService(
+		livemarket.NewYahooClient(),
+		// Yahoo publishes no rate limit; this bucket is a self-imposed
+		// politeness cap rather than a documented ceiling.
+		livemarket.WithRateLimit(60, 120),
+	)
+
+	// 5c. Start the bar collector, which keeps models.MarketBar current so
+	// charts read from our own table instead of a vendor call per page load
+	// (see internal/marketfeed). It polls only during NSE's 09:15-15:30 IST
+	// session and sleeps through to the next open, which is what holds the
+	// closing data steady overnight.
+	var collector *marketfeed.Collector
+	if config.AppConfig.MarketFeedEnabled {
+		collector = marketfeed.New(livemarket.Svc.Provider(), marketfeed.Config{
+			DailyCallBudget:  config.AppConfig.MarketFeedDailyCallBudget,
+			MinInterval:      time.Duration(config.AppConfig.MarketFeedMinIntervalSeconds) * time.Second,
+			MaxInterval:      time.Duration(config.AppConfig.MarketFeedMaxIntervalSeconds) * time.Second,
+			IntradayInterval: config.AppConfig.MarketFeedIntradayInterval,
+			Symbols:          marketdata.Tickers(),
+		})
+		collector.Start()
+		defer collector.Stop()
+	} else {
+		zap.L().Warn("MARKET_FEED_ENABLED is false -- charts will only show bars already stored")
 	}
-	livemarket.Svc = livemarket.NewService(livemarket.NewTwelveDataClient(config.AppConfig.TwelveDataAPIKey))
 
 	// 6. Setup Router
 	if config.AppConfig.Environment == "production" {

@@ -60,6 +60,14 @@ func SetupRoutes(r *gin.Engine) {
 			protected.GET("/brokers/:id/account", brokerHandler.GetAccount)
 			protected.PATCH("/brokers/:id/auto-trading", brokerHandler.ToggleAutoTrading)
 
+			// Model A (hosted login, default -- see broker.HostedLoginBroker).
+			// Under a distinct "hosted-login" static segment rather than
+			// nested as /brokers/:broker/... -- gin's router requires every
+			// route sharing a wildcard position to use the same param name,
+			// and that position is already ":id" above.
+			protected.GET("/brokers/hosted-login/:broker/url", brokerHandler.HostedLoginURL)
+			protected.POST("/brokers/hosted-login/:broker/callback", brokerHandler.CompleteHostedLogin)
+
 			// Motilal Oswal's own market data (separate from /market/* --
 			// see handlers/motilal.go). Scoped to a connection (:id), not
 			// global -- MO requires a per-user login for market data too.

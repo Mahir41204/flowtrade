@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"ruleforge/internal/broker"
+	"strconv"
 	"strings"
 	"time"
 
@@ -59,17 +60,30 @@ func (c *Client) refreshScripMaster(ctx context.Context, session broker.Session)
 	}
 
 	parsed := make(map[string]scripEntry, len(rows))
+	seriesOf := make(map[string]string, len(rows))
 	for _, row := range rows {
-		symbol := extractString(row, "symbol", "tradingsymbol", "name", "scripname")
-		token := extractString(row, "symboltoken", "scripcode", "token", "instrumenttoken")
-		exchange := extractString(row, "exchange", "exchangename")
-		if symbol == "" || token == "" {
+		symbol := scripSymbol(row)
+		token := extractString(row, "scripcode", "symboltoken", "token", "instrumenttoken")
+		if symbol == "" || token == "" || token == "0" {
 			continue
 		}
-		if exchange == "" {
+		// Read exchangename ("NSE") ahead of exchange -- the latter is a
+		// numeric code (0 for NSE) in MO's actual response, not a name.
+		exchange := extractString(row, "exchangename", "exchange")
+		if exchange == "" || exchange == "0" {
 			exchange = "NSE"
 		}
-		parsed[strings.ToUpper(bareSymbol(symbol))] = scripEntry{Exchange: exchange, SymbolToken: token}
+
+		key := strings.ToUpper(bareSymbol(symbol))
+		series := strings.ToUpper(strings.TrimSpace(extractString(row, "optiontype", "series")))
+		// One symbol can list under several series (EQ, BE, SM...). Plain
+		// "buy RELIANCE" means the cash-equity listing, so let an EQ row win
+		// and never let a non-EQ row overwrite one.
+		if _, exists := parsed[key]; exists && (seriesOf[key] == equitySeries || series != equitySeries) {
+			continue
+		}
+		parsed[key] = scripEntry{Exchange: exchange, SymbolToken: token}
+		seriesOf[key] = series
 	}
 	if len(parsed) == 0 {
 		return fmt.Errorf("motilaloswal: scrip master parsed to zero symbols")
@@ -82,6 +96,39 @@ func (c *Client) refreshScripMaster(ctx context.Context, session broker.Session)
 
 	zap.L().Info("motilaloswal: scrip master refreshed", zap.Int("symbols", len(parsed)))
 	return nil
+}
+
+// equitySeries is MO's series code for a cash-equity listing (carried in
+// each scrip row's `optiontype` field, despite the name).
+const equitySeries = "EQ"
+
+// tokenNumber returns the scrip token as an integer for use in a request
+// body. MO rejects a quoted token: getltpdata answers MO1050 "Invalid Input
+// Parameter" when scripcode arrives as a JSON string but succeeds with the
+// same value as a number (both verified live), so request bodies must carry
+// it numerically.
+func (s scripEntry) tokenNumber() (int64, error) {
+	n, err := strconv.ParseInt(strings.TrimSpace(s.SymbolToken), 10, 64)
+	if err != nil {
+		return 0, fmt.Errorf("motilaloswal: scrip token %q isn't numeric: %w", s.SymbolToken, err)
+	}
+	return n, nil
+}
+
+// scripSymbol pulls the bare trading symbol out of a scrip master row.
+// MO returns it as `scripshortname` ("RELIANCE"); `scripname` is that same
+// symbol with the series appended ("RELIANCE EQ"), so keying on scripname
+// never matches a plain symbol lookup -- verified against the live
+// response, where every NIFTY 50 constituent has a unique scripshortname
+// within the EQ series.
+func scripSymbol(row map[string]any) string {
+	if s := extractString(row, "scripshortname", "symbol", "tradingsymbol"); s != "" {
+		return s
+	}
+	if fields := strings.Fields(extractString(row, "scripname")); len(fields) > 0 {
+		return fields[0]
+	}
+	return ""
 }
 
 // bareSymbol strips a "-EQ" series suffix if present, matching how the rest

@@ -115,9 +115,18 @@ func (c *Client) PlaceOrder(ctx context.Context, session broker.Session, req bro
 		product = "DELIVERY" // equity-cash default -- MO's equivalent of a plain delivery buy
 	}
 
+	// Numeric, not the quoted string: getltpdata provably rejects a quoted
+	// token with MO1050 "Invalid Input Parameter" (see scripEntry.tokenNumber).
+	// Applied here by consistency rather than live proof -- verifying it
+	// against placeorder would mean submitting a real order for real money.
+	token, err := scrip.tokenNumber()
+	if err != nil {
+		return broker.OrderResult{}, err
+	}
+
 	body := map[string]any{
 		"exchange":          scrip.Exchange,
-		"symboltoken":       scrip.SymbolToken,
+		"symboltoken":       token,
 		"buyorsell":         strings.ToUpper(req.Side),
 		"ordertype":         moOrderType(req.OrderType),
 		"producttype":       product,

@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"ruleforge/internal/livemarket"
 	"ruleforge/internal/marketdata"
+	"ruleforge/internal/marketfeed"
 	"strconv"
 	"strings"
 
@@ -89,6 +90,29 @@ func (h *MarketHandler) GetCandles(c *gin.Context) {
 		}
 	}
 
+	// Stored bars first (see internal/marketfeed): the collector keeps these
+	// current through the session and stops writing at the 15:30 IST close,
+	// so outside market hours this serves the closing picture unchanged
+	// rather than re-querying a vendor for data that cannot have moved.
+	if bars, err := marketfeed.LoadBars(valid[0], interval, outputSize); err == nil && len(bars) > 0 {
+		out := make([]livemarket.Candle, 0, len(bars))
+		for _, b := range bars {
+			out = append(out, livemarket.Candle{
+				Time:   b.TS,
+				Open:   b.Open,
+				High:   b.High,
+				Low:    b.Low,
+				Close:  b.Close,
+				Volume: b.Volume,
+			})
+		}
+		c.JSON(http.StatusOK, out)
+		return
+	}
+
+	// Nothing stored for this symbol/interval yet (first boot, a newly added
+	// symbol, or an interval the collector doesn't track) -- fall through to
+	// a live fetch so the chart isn't empty while history accumulates.
 	candles, err := livemarket.Svc.Candles(c.Request.Context(), valid[0], interval, outputSize)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to fetch candles"})
