@@ -195,10 +195,73 @@ type Trade struct {
 	Symbol       string     `gorm:"type:text;not null" json:"symbol"`
 	Side         string     `gorm:"type:text;not null" json:"side"`
 	Qty          float64    `gorm:"type:numeric;not null" json:"qty"`
-	Price        float64    `gorm:"type:numeric;not null" json:"price"`
-	PnL          float64    `gorm:"type:numeric;default:0;not null" json:"pnl"`
-	Explanation  string     `gorm:"type:jsonb;default:'{}';not null" json:"explanation"`
-	ExecutedAt   time.Time  `gorm:"default:now();not null;index:idx_trade_user_mode_time;index:idx_trade_automation_time" json:"executed_at"`
+	// Price is the price actually filled at. IntendedPrice is the reference
+	// price the decision was made against; the two differ by slippage, which
+	// is why both are stored rather than deriving one from the other later --
+	// the reference price is not recoverable after the fact.
+	Price         float64 `gorm:"type:numeric;not null" json:"price"`
+	IntendedPrice float64 `gorm:"type:numeric;default:0;not null" json:"intended_price"`
+	// PriceSource names where Price came from ("yahoo_close", "synthetic",
+	// a broker fill) so a backtest or slippage study can exclude fills that
+	// were never real prices to begin with.
+	PriceSource string    `gorm:"type:text" json:"price_source"`
+	PnL         float64   `gorm:"type:numeric;default:0;not null" json:"pnl"`
+	Explanation string    `gorm:"type:jsonb;default:'{}';not null" json:"explanation"`
+	ExecutedAt  time.Time `gorm:"default:now();not null;index:idx_trade_user_mode_time;index:idx_trade_automation_time" json:"executed_at"`
+}
+
+// StrategyDecision is the trade journal: one append-only row per candidate
+// signal a strategy produced, recorded whether or not it became an order.
+//
+// The rejected and no-op rows are the point. A journal of fills alone can
+// only ever explain what was traded, never what was considered and passed
+// over -- which is exactly the evidence needed to tell "this strategy has no
+// edge" apart from "the risk gate blocked everything it tried". Per
+// CLAUDE.md's append-only rule this is never updated or deleted; a
+// correction is a new row.
+type StrategyDecision struct {
+	ID           uuid.UUID `gorm:"type:uuid;primaryKey;default:gen_random_uuid()" json:"id"`
+	UserID       uuid.UUID `gorm:"type:uuid;not null;index:idx_decision_user_time" json:"user_id"`
+	AutomationID uuid.UUID `gorm:"type:uuid;not null;index:idx_decision_automation_time" json:"automation_id"`
+	// EngineKey identifies the strategy implementation (models.Strategy's
+	// EngineKey), stored flat so a journal query doesn't need a join to
+	// group by strategy.
+	EngineKey string `gorm:"type:text;not null;index" json:"engine_key"`
+	Mode      string `gorm:"type:text;not null" json:"mode"`
+	Symbol    string `gorm:"type:text;not null;index" json:"symbol"`
+	// Outcome is one of: "filled", "rejected" (risk gate said no), "noop"
+	// (approved but already at target / below minimum increment).
+	Outcome string `gorm:"type:text;not null;index" json:"outcome"`
+	// OrderID links to the resulting order when Outcome is "filled".
+	OrderID *uuid.UUID `gorm:"type:uuid" json:"order_id"`
+
+	TargetWeight  float64 `gorm:"type:numeric;not null" json:"target_weight"`
+	TriggeredRule string  `gorm:"type:text" json:"triggered_rule"`
+	Reason        string  `gorm:"type:text" json:"reason"`
+	// RiskReason is the risk engine's explanation when Outcome is "rejected".
+	RiskReason string `gorm:"type:text" json:"risk_reason"`
+
+	// ReferencePrice is the price the decision was evaluated against, and
+	// BarTS is the timestamp of the most recent bar that fed it -- together
+	// they pin the decision to a specific point in the price series, so a
+	// later replay can reconstruct exactly what the strategy could see.
+	ReferencePrice float64    `gorm:"type:numeric" json:"reference_price"`
+	BarTS          *time.Time `json:"bar_ts"`
+	// BarCount is how much history the strategy actually had. A decision made
+	// on 210 bars is not comparable to one made on 400.
+	BarCount int `gorm:"not null;default:0" json:"bar_count"`
+
+	// Features carries the strategy's own numeric inputs at decision time
+	// (e.g. {"momentum12_1": 18.4, "sma200": 271.3}). Populated from
+	// TargetPosition.Features -- empty for strategies that don't yet report
+	// them, see internal/engine/strategies.go.
+	Features string `gorm:"type:jsonb;default:'{}';not null" json:"features"`
+	// RegimeTag is reserved for the market-regime classifier that gates
+	// strategy eligibility; always empty until that exists. Present now so
+	// journal rows written before it lands are still shaped to hold it.
+	RegimeTag string `gorm:"type:text" json:"regime_tag"`
+
+	DecidedAt time.Time `gorm:"default:now();not null;index:idx_decision_user_time;index:idx_decision_automation_time" json:"decided_at"`
 }
 
 type Notification struct {
@@ -313,5 +376,6 @@ func Migrate(db *gorm.DB) error {
 		&PortfolioHistory{},
 		&WatchlistItem{},
 		&MarketBar{},
+		&StrategyDecision{},
 	)
 }

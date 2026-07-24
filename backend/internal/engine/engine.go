@@ -7,6 +7,7 @@ import (
 	"math/rand"
 	"ruleforge/internal/database"
 	"ruleforge/internal/marketdata"
+	"ruleforge/internal/marketfeed"
 	"ruleforge/internal/models"
 	"ruleforge/internal/risk"
 	"time"
@@ -54,20 +55,178 @@ func (s *SimulationRuntime) Stop() {
 	s.logger.Info("Simulation runtime stopped")
 }
 
+// dailyBarInterval matches the granularity marketfeed.Collector stores daily
+// bars under (see its "1day" call in Collector.collectOnce).
+const dailyBarInterval = "1day"
+
+// minCandlesForSignal is only the logging threshold below, not a hard gate --
+// every strategy and risk check already enforces its own minimum lookback
+// (e.g. Momentum12_1 wants 260, risk.CheckVolatility wants 30) and simply
+// abstains on a short slice. This just decides when a thin symbol is worth
+// a log line.
+const minCandlesForSignal = 200
+
 // buildUniverseCandles fetches ~400 daily bars for every NSE symbol and every
-// synthetic asset-class proxy ONCE per tick, shared across every automation
-// evaluated in that tick -- both by the Strategy Engine (signal generation)
-// and the Risk Engine (correlation/volatility checks), so neither
-// recomputes the same candle series independently.
+// asset-class proxy ONCE per tick, shared across every automation evaluated
+// in that tick -- both by the Strategy Engine (signal generation) and the
+// Risk Engine (correlation/volatility checks), so neither recomputes the
+// same candle series independently.
+//
+// NSE symbols read from marketfeed's stored bars (internal/marketfeed),
+// which the background collector keeps current against Yahoo. Deliberately
+// no synthetic fallback here: a strategy evaluated against a fabricated
+// random walk is worse than one that sees too little history and abstains,
+// which is exactly what happens on a short/empty slice since every
+// strategy and risk check above already guards its own minimum length. The
+// only consequence of thin data is silence (no signal) until the collector
+// catches up -- expected for the first tick or two after a cold boot,
+// before its startup backfill pass finishes.
+//
+// Asset-class proxies (AssetDomesticEquity, AssetGold, ...) read the real
+// NSE-listed ETF backing each one (marketdata.AssetClass.FeedSymbol), keyed
+// back under the asset Key that strategies and stored positions use. They
+// fall back to the synthetic generator ONLY when no real bars exist yet,
+// since those keys are load-bearing for PermanentPortfolio's fixed weights
+// -- an empty slice there would silently zero out a leg of the portfolio
+// rather than make the strategy abstain.
 func buildUniverseCandles() map[string][]marketdata.Candle {
 	out := make(map[string][]marketdata.Candle, len(marketdata.NSESymbols)+len(marketdata.AssetClasses))
+
+	var thin int
 	for _, sym := range marketdata.NSESymbols {
-		out[sym.Ticker] = marketdata.GetCandles(sym.Ticker, 400, dayMs)
+		bars, err := marketfeed.LoadBars(sym.Ticker, dailyBarInterval, 400)
+		if err != nil {
+			zap.L().Debug("engine: failed to load stored bars for symbol",
+				zap.String("symbol", sym.Ticker), zap.Error(err))
+		}
+		if len(bars) < minCandlesForSignal {
+			thin++
+		}
+		out[sym.Ticker] = candlesFromBars(bars)
 	}
+	if thin > 0 {
+		zap.L().Warn("engine: symbols with thin real history this tick -- strategies needing more will abstain until the collector catches up",
+			zap.Int("thin_symbols", thin), zap.Int("universe", len(marketdata.NSESymbols)))
+	}
+
 	for _, a := range marketdata.AssetClasses {
-		out[a.Key] = marketdata.GetAssetCandles(a.Key, 400, dayMs)
+		bars, err := marketfeed.LoadBars(a.FeedSymbol, dailyBarInterval, 400)
+		if err != nil {
+			zap.L().Debug("engine: failed to load stored bars for asset class",
+				zap.String("asset", a.Key), zap.String("feed_symbol", a.FeedSymbol), zap.Error(err))
+		}
+		if len(bars) < minCandlesForSignal {
+			zap.L().Warn("engine: asset class has thin real history, falling back to synthetic series",
+				zap.String("asset", a.Key), zap.String("feed_symbol", a.FeedSymbol),
+				zap.Int("bars", len(bars)))
+			out[a.Key] = marketdata.GetAssetCandles(a.Key, 400, dayMs)
+			continue
+		}
+		out[a.Key] = candlesFromBars(bars)
 	}
 	return out
+}
+
+// referencePrice returns the price a decision should be evaluated and filled
+// against: the most recent real close for the symbol.
+//
+// This replaces marketdata.PriceAtAny for the execution path. That helper is
+// the synthetic GBM generator, so while candles came from a feed, every fill
+// was still being booked at a fabricated price -- which makes recorded P&L,
+// and any slippage measured against it, meaningless. Falls back to the
+// synthetic price only when there's genuinely no bar (asset-class proxies on
+// a cold boot), and reports which happened so the journal can say so.
+func referencePrice(candles []marketdata.Candle, symbol string, now time.Time) (price float64, source string, barTS *time.Time) {
+	if n := len(candles); n > 0 {
+		last := candles[n-1]
+		ts := time.UnixMilli(last.Ts).UTC()
+		return last.Close, "stored_bar", &ts
+	}
+	return marketdata.PriceAtAny(symbol, now.UnixMilli()), "synthetic", nil
+}
+
+// recordDecision appends one trade-journal row. Best-effort by design: a
+// journal write must never be the reason a tick fails, so an error here is
+// logged and swallowed rather than aborting the automation.
+func recordDecision(d models.StrategyDecision) {
+	if d.Features == "" {
+		d.Features = "{}"
+	}
+	if err := database.DB.Create(&d).Error; err != nil {
+		zap.L().Error("engine: failed to write strategy decision journal row",
+			zap.String("symbol", d.Symbol), zap.String("outcome", d.Outcome), zap.Error(err))
+	}
+}
+
+func featuresJSON(f map[string]float64) string {
+	if len(f) == 0 {
+		return "{}"
+	}
+	b, err := json.Marshal(f)
+	if err != nil {
+		return "{}"
+	}
+	return string(b)
+}
+
+// candlesFromBars converts stored bars (oldest-first, see
+// marketfeed.LoadBars) into the candle shape strategies and risk checks
+// already operate on.
+func candlesFromBars(bars []models.MarketBar) []marketdata.Candle {
+	out := make([]marketdata.Candle, 0, len(bars))
+	for _, b := range bars {
+		out = append(out, marketdata.Candle{
+			Ts:     b.TS.UnixMilli(),
+			Open:   b.Open,
+			High:   b.High,
+			Low:    b.Low,
+			Close:  b.Close,
+			Volume: b.Volume,
+		})
+	}
+	return out
+}
+
+// checkDataGate reports whether enough of the stock universe has real history
+// to evaluate strategies against this tick.
+//
+// This exists because "no data" and "no signal" are indistinguishable to a
+// ranking strategy, and the two must NOT produce the same orders. Momentum12_1
+// (and MagicFormula, PiotroskiFScoreStrategy, SectorRotation,
+// LowVolatilityFactor -- all the same shape) skip any symbol whose candle slice
+// is too short, then emit TargetWeight: 0 for every currently-held symbol that
+// didn't make the cut. With a healthy feed that's the intended rebalance-out.
+// With an empty or stale feed, EVERY symbol is skipped, so the strategy emits a
+// zero weight for the entire portfolio -- i.e. a data outage silently becomes a
+// full liquidation, which the Risk Engine would happily approve because
+// selling to cash reduces exposure on every axis it checks.
+//
+// So the gate belongs here, before any strategy runs, rather than in each
+// strategy: the safe response to "I can't see the market" is to do nothing at
+// all, not to trade on the absence of information.
+func checkDataGate(universeCandles map[string][]marketdata.Candle) (ok bool, reason string) {
+	total := len(marketdata.NSESymbols)
+	if total == 0 {
+		return true, ""
+	}
+
+	usable := 0
+	for _, sym := range marketdata.NSESymbols {
+		if len(universeCandles[sym.Ticker]) >= minCandlesForSignal {
+			usable++
+		}
+	}
+
+	// Half is a deliberately loose bar: individual thin symbols are normal
+	// (a newly listed stock, one vendor gap) and each strategy already skips
+	// those on its own. Losing half the universe at once is not a market
+	// condition, it's a broken feed.
+	if usable*2 < total {
+		return false, fmt.Sprintf(
+			"only %d of %d symbols have at least %d daily bars -- treating this as a data outage rather than a signal",
+			usable, total, minCandlesForSignal)
+	}
+	return true, ""
 }
 
 func loadRiskSettings(userID uuid.UUID) models.RiskSetting {
@@ -107,6 +266,19 @@ func (s *SimulationRuntime) tick() {
 
 	universeCandles := buildUniverseCandles()
 	now := time.Now()
+
+	// Data gate, checked before the market gate: if the feed is broken there's
+	// nothing meaningful to evaluate, and letting strategies run on an empty
+	// universe would liquidate live portfolios (see checkDataGate).
+	if ok, reason := checkDataGate(universeCandles); !ok {
+		ids := make([]uuid.UUID, len(automations))
+		for i, a := range automations {
+			ids[i] = a.ID
+		}
+		database.DB.Model(&models.Automation{}).Where("id IN ?", ids).Update("last_tick_at", now)
+		s.logger.Warn("data gate closed, skipping tick", zap.String("reason", reason))
+		return
+	}
 
 	// Section 12.2 Steps 1-2, run ONCE per tick, before any strategy is asked
 	// to generate a signal at all -- see internal/risk/market.go for why
@@ -200,27 +372,50 @@ func (s *SimulationRuntime) tick() {
 			// integration. engine.go performs no risk calculations itself.
 			decision := risk.Validate(req, marketdata.NSESymbols)
 
+			symbolCandles := universeCandles[target.Symbol]
+			price, priceSource, barTS := referencePrice(symbolCandles, target.Symbol, now)
+
+			journal := models.StrategyDecision{
+				ID: uuid.New(), UserID: auto.UserID, AutomationID: auto.ID,
+				EngineKey: auto.Strategy.EngineKey, Mode: auto.Mode, Symbol: target.Symbol,
+				TargetWeight: target.TargetWeight, TriggeredRule: target.TriggeredRule,
+				Reason: target.Reason, ReferencePrice: price, BarTS: barTS,
+				BarCount: len(symbolCandles), Features: featuresJSON(target.Features),
+			}
+
 			if !decision.Approved {
 				riskEvalJSON, _ := json.Marshal(decision)
-				price := marketdata.PriceAtAny(target.Symbol, now.UnixMilli())
 				guessSide := "buy"
 				if pos, ok := posMap[target.Symbol]; ok && price > 0 && target.TargetWeight*auto.Capital < pos.Qty*price {
 					guessSide = "sell"
 				}
-				database.DB.Create(&models.Order{
+				rejected := models.Order{
 					ID: uuid.New(), UserID: auto.UserID, AutomationID: &auto.ID, Mode: auto.Mode,
 					Symbol: target.Symbol, Side: guessSide, OrderType: "market", Qty: 0,
 					Status: "rejected", Reason: decision.Reason, RiskEval: string(riskEvalJSON),
-				})
+				}
+				database.DB.Create(&rejected)
+
+				journal.Outcome = "rejected"
+				journal.RiskReason = decision.Reason
+				journal.OrderID = &rejected.ID
+				recordDecision(journal)
 				continue
 			}
 			if decision.FinalSide == "" || decision.FinalQty <= 0 {
-				continue // approved no-op (already at target / below minimum increment)
+				// Approved no-op (already at target / below minimum increment).
+				// Journalled anyway: "the strategy wanted this and it changed
+				// nothing" is a different fact from "it never fired".
+				journal.Outcome = "noop"
+				recordDecision(journal)
+				continue
 			}
 
 			actedThisTick = true
-			price := marketdata.PriceAtAny(target.Symbol, now.UnixMilli())
 			if price <= 0 {
+				journal.Outcome = "noop"
+				journal.RiskReason = "no usable reference price"
+				recordDecision(journal)
 				continue
 			}
 
@@ -278,11 +473,21 @@ func (s *SimulationRuntime) tick() {
 				"riskStages":    decision.Stages,
 				"executionTs":   time.Now().Format(time.RFC3339),
 			})
+			// IntendedPrice equals Price here because this engine fills at the
+			// reference price by construction -- there is no order book to slip
+			// against. They are stored separately so that when fills start
+			// coming back from a real broker, the gap becomes measurable
+			// without a schema change or a break in the journal's history.
 			database.DB.Create(&models.Trade{
 				ID: uuid.New(), UserID: auto.UserID, OrderID: &order.ID, AutomationID: &auto.ID, Mode: auto.Mode,
-				Symbol: target.Symbol, Side: decision.FinalSide, Qty: decision.FinalQty, Price: price, PnL: pnl,
+				Symbol: target.Symbol, Side: decision.FinalSide, Qty: decision.FinalQty,
+				Price: price, IntendedPrice: price, PriceSource: priceSource, PnL: pnl,
 				Explanation: string(explanation),
 			})
+
+			journal.Outcome = "filled"
+			journal.OrderID = &order.ID
+			recordDecision(journal)
 
 			title := fmt.Sprintf("Bought %.0f %s @ Rs.%.2f", decision.FinalQty, target.Symbol, price)
 			if decision.FinalSide == "sell" {

@@ -163,7 +163,11 @@ func (c *Collector) collectOnce(ctx context.Context) {
 			}
 		}
 
-		n, err := c.collectSymbol(ctx, symbol, "1day", 250)
+		// 300, not a rounder 250: Momentum12_1 (internal/engine/strategies.go)
+		// needs 260 daily bars, so 250 left it permanently just short. Yahoo
+		// buckets outputSize>250 into a "2y" range instead of "1y" (see
+		// yahooInterval) -- same one call per symbol, just a wider window.
+		n, err := c.collectSymbol(ctx, symbol, "1day", 300)
 		if err != nil {
 			failed++
 			continue

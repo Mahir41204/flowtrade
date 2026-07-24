@@ -74,7 +74,7 @@ func ComputeSize(req EvalRequest) (totalNotional float64, reason string, model S
 	model = ResolveSizingModel(req)
 	rs := req.RiskSettings
 	equity := req.Portfolio.Cash + req.Portfolio.EquityValue
-	price := marketdata.PriceAtAny(req.Signal.Symbol, req.Now.UnixMilli())
+	price := PriceFor(req)
 	if price <= 0 || equity <= 0 {
 		return 0, "No price or equity available to size against", model
 	}

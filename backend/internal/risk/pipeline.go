@@ -35,7 +35,7 @@ const reduceEpsilonFraction = 0.01
 // 4.9, a true "stop everything" control) applies uniformly to both
 // directions; every other stage in this file is increase-only.
 func Validate(req EvalRequest, universe []marketdata.Symbol) Decision {
-	price := marketdata.PriceAtAny(req.Signal.Symbol, req.Now.UnixMilli())
+	price := PriceFor(req)
 	if price <= 0 {
 		return auditAndReturn(req, Decision{Approved: false, Reason: "No price available for " + req.Signal.Symbol,
 			Stages: []StageResult{{Stage: "price_check", Status: "reject", Reason: "No price available"}}})

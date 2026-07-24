@@ -95,8 +95,7 @@ func currentNotional(req EvalRequest) float64 {
 	if !ok {
 		return 0
 	}
-	price := marketdata.PriceAtAny(req.Signal.Symbol, req.Now.UnixMilli())
-	return pos.Qty * price
+	return pos.Qty * PriceFor(req)
 }
 
 func sectorNotionalHeld(req EvalRequest, universe []marketdata.Symbol, sector string) float64 {
@@ -109,8 +108,7 @@ func sectorNotionalHeld(req EvalRequest, universe []marketdata.Symbol, sector st
 		if bySymbol[symbol] != sector {
 			continue
 		}
-		price := marketdata.PriceAtAny(symbol, req.Now.UnixMilli())
-		total += pos.Qty * price
+		total += pos.Qty * priceForSymbol(req, symbol)
 	}
 	return total
 }

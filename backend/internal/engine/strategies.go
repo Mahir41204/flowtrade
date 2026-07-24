@@ -94,6 +94,11 @@ type TargetPosition struct {
 	StopLossPrice *float64 // set only when this strategy has a natural price-based stop (e.g. Donchian Breakout's ATR stop); read by the Risk Engine's Fixed Risk Per Trade / ATR sizing models (internal/risk/sizing.go), NOT computed against here
 	Reason        string
 	TriggeredRule string
+	// Features are the numeric inputs behind this decision, journalled as-is
+	// (see models.StrategyDecision.Features). Reason is prose for a human;
+	// this is the same information in a form a later analysis can group and
+	// regress on. Optional -- nil where a strategy doesn't report them yet.
+	Features map[string]float64
 }
 
 // StrategyResult also tells the engine how often this strategy actually wants
@@ -122,6 +127,15 @@ var StrategyRegistry = map[string]StrategyFunc{
 	"low_volatility":      LowVolatilityFactor,
 	"dual_momentum_gem":   DualMomentumGEM,
 	"permanent_portfolio": PermanentPortfolio,
+}
+
+// lastClose returns the most recent close in a candle series, or 0 when the
+// series is empty.
+func lastClose(candles []marketdata.Candle) float64 {
+	if n := len(candles); n > 0 {
+		return candles[n-1].Close
+	}
+	return 0
 }
 
 func maxInt(a, b int) int {
@@ -171,13 +185,18 @@ func Momentum12_1(ctx StrategyContext) StrategyResult {
 
 	selected := map[string]bool{}
 	var targets []TargetPosition
-	for _, r := range candidates {
+	for rank, r := range candidates {
 		selected[r.symbol] = true
 		targets = append(targets, TargetPosition{
 			Symbol:        r.symbol,
 			TargetWeight:  weight,
 			Reason:        fmt.Sprintf("Ranked in the top %d of the tracked universe by 12-month return excluding the most recent month (+%.1f%%), trading above its 200-day average", holdings, r.score),
 			TriggeredRule: "momentum_12_1_entry",
+			Features: map[string]float64{
+				"momentum_12_1": r.score,
+				"rank":          float64(rank + 1),
+				"candidates":    float64(len(candidates)),
+			},
 		})
 	}
 	for sym := range ctx.CurrentPositions {
@@ -214,10 +233,11 @@ func TrendFollowing200SMA(ctx StrategyContext) StrategyResult {
 		rule = "trend_200sma_off"
 	}
 
+	features := map[string]float64{"price": price, "sma": sma, "sma_length": float64(smaLen)}
 	return StrategyResult{
 		Targets: []TargetPosition{
-			{Symbol: marketdata.AssetDomesticEquity, TargetWeight: equityWeight, Reason: reason, TriggeredRule: rule},
-			{Symbol: marketdata.AssetCash, TargetWeight: cashWeight, Reason: reason, TriggeredRule: rule},
+			{Symbol: marketdata.AssetDomesticEquity, TargetWeight: equityWeight, Reason: reason, TriggeredRule: rule, Features: features},
+			{Symbol: marketdata.AssetCash, TargetWeight: cashWeight, Reason: reason, TriggeredRule: rule, Features: features},
 		},
 		RebalanceIntervalMinutes: ctx.Config.Int("rebalanceMinutes", 240),
 	}
@@ -611,7 +631,13 @@ func PermanentPortfolio(ctx StrategyContext) StrategyResult {
 	driftedSleeve := ""
 	driftDetected := false
 	for sym, target := range sleeves {
-		price := marketdata.PriceAtAny(sym, ctx.Now.UnixMilli())
+		// Latest real close, not marketdata.PriceAtAny's synthetic series --
+		// weighing a real holding against an invented price would report
+		// drift that isn't there (and miss drift that is).
+		price := lastClose(ctx.Candles[sym])
+		if price <= 0 {
+			price = marketdata.PriceAtAny(sym, ctx.Now.UnixMilli())
+		}
 		pos, ok := ctx.CurrentPositions[sym]
 		currentWeight := 0.0
 		if ok && ctx.Capital > 0 {

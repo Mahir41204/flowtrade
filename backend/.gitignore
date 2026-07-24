@@ -16,3 +16,6 @@ coverage.html
 # Editor
 .vscode/
 .idea/
+
+# Local dev server output
+*.log

@@ -2,7 +2,6 @@ package risk
 
 import (
 	"fmt"
-	"ruleforge/internal/marketdata"
 )
 
 // minTradableNotional is the smallest order RuleForge will place -- a sanity
@@ -20,7 +19,7 @@ func ValidateTrade(req EvalRequest, sizedNotional float64, model SizingModel) (a
 		return false, fmt.Sprintf("Sized position (Rs.%.0f) is below the minimum tradable order size", sizedNotional)
 	}
 
-	price := marketdata.PriceAtAny(req.Signal.Symbol, req.Now.UnixMilli())
+	price := PriceFor(req)
 	if req.Signal.StopLossPrice != nil && price > 0 {
 		stop := *req.Signal.StopLossPrice
 		if stop <= 0 {

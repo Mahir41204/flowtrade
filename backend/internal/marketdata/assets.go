@@ -6,28 +6,32 @@ import (
 )
 
 // -----------------------------------------------------------------------------
-// SYNTHETIC ASSET-CLASS SERIES
+// ASSET-CLASS SERIES
 // -----------------------------------------------------------------------------
 // Two of the ten marketplace strategies (Dual Momentum / GEM, and the Permanent
 // Portfolio) operate on broad asset classes -- domestic equity, international
-// equity, gold, cash/debt -- not individual NSE stocks. Those don't exist in
-// NSESymbols, so this file extends the same deterministic GBM approach already
-// used for single stocks (see market.go: PriceAt/GetCandles) to four asset-class
-// proxies. Tickers are named after real, well-known NSE-listed ETF categories
-// (Nifty 50 ETF, Gold ETF, Liquid ETF) so the product reads honestly, but the
-// price series themselves are simulated, exactly like every other price in this
-// codebase today -- this is not a claim that these track any specific real fund.
+// equity, gold, cash/debt -- not individual NSE stocks, and TrendFollowing200SMA
+// switches between domestic equity and cash. Those aren't in NSESymbols, so each
+// one maps to a real, NSE-listed ETF via FeedSymbol below; the collector fetches
+// those tickers alongside the stock universe and the engine reads the resulting
+// stored bars (see internal/marketfeed, engine.buildUniverseCandles).
 //
-// Before Strategies 9/10 touch real capital, replace GetAssetCandles with a
-// real index/ETF NAV feed (see RuleForge_Post_Validation_Roadmap.md, Phase 0/2).
+// The GBM generator further down is the fallback for when no real bars have been
+// collected yet (cold boot). It is NOT the primary path anymore -- a strategy
+// evaluated against a fabricated random walk is worse than one that abstains.
 // -----------------------------------------------------------------------------
 
 type AssetClass struct {
-	Key       string
-	Name      string
-	BasePrice float64
-	Vol       float64
-	Drift     float64
+	Key  string
+	Name string
+	// FeedSymbol is the real NSE-listed ETF whose bars stand in for this
+	// asset class. Kept separate from Key so Key stays stable as the symbol
+	// written into positions/trades even if the chosen proxy fund changes --
+	// swapping the instrument must not rewrite historical rows.
+	FeedSymbol string
+	BasePrice  float64
+	Vol        float64
+	Drift      float64
 }
 
 const (
@@ -38,12 +42,43 @@ const (
 	AssetGilt           = "GILT"
 )
 
+// FeedSymbol choices, all verified live against the chart feed as real,
+// INR-denominated, NSE-listed ETFs with 2y+ of daily history:
+//
+//	NIFTYBEES   Nippon India ETF Nifty 50 BeES
+//	MON100      Motilal Oswal Nasdaq 100 ETF -- the international-equity leg.
+//	            Key stays "GLOBALEQ" because this is a US-large-cap-tech proxy,
+//	            not a broad developed-markets index; it's the most liquid
+//	            offshore-equity ETF on NSE, which matters more than label
+//	            precision for a momentum comparison.
+//	GOLDBEES    Nippon India ETF Gold BeES
+//	LIQUIDBEES  Nippon India ETF Liquid BeES. NOTE: its NAV is pinned at
+//	            ~Rs.1000 and its yield is paid out as daily dividend UNITS, so
+//	            its price return is ~0.00%/yr by construction (verified: 1000.00
+//	            -> 999.99 over a year). That's right for holding cash, but it
+//	            means any strategy comparing TRAILING RETURNS against this leg
+//	            sees ~0% instead of the real ~6-7% short-rate -- see
+//	            DualMomentumGEM in internal/engine/strategies.go.
+//	GILT5YBEES  Nippon India ETF Nifty 5yr Benchmark G-Sec (price does accrete,
+//	            unlike LIQUIDBEES: +4.86% over the same year).
 var AssetClasses = []AssetClass{
-	{Key: AssetDomesticEquity, Name: "Domestic Equity Index (Nifty 50 proxy)", BasePrice: 250, Vol: 0.15, Drift: 0.12},
-	{Key: AssetIntlEquity, Name: "International Equity Index (developed-markets proxy)", BasePrice: 340, Vol: 0.19, Drift: 0.11},
-	{Key: AssetGold, Name: "Gold (INR)", BasePrice: 62, Vol: 0.13, Drift: 0.09},
-	{Key: AssetCash, Name: "Liquid / Short-Duration Debt", BasePrice: 1000, Vol: 0.01, Drift: 0.065},
-	{Key: AssetGilt, Name: "Long-Duration Government Bonds (Gilt proxy)", BasePrice: 1200, Vol: 0.09, Drift: 0.075},
+	{Key: AssetDomesticEquity, Name: "Domestic Equity Index (Nifty 50 proxy)", FeedSymbol: "NIFTYBEES", BasePrice: 250, Vol: 0.15, Drift: 0.12},
+	{Key: AssetIntlEquity, Name: "International Equity Index (Nasdaq 100 proxy)", FeedSymbol: "MON100", BasePrice: 340, Vol: 0.19, Drift: 0.11},
+	{Key: AssetGold, Name: "Gold (INR)", FeedSymbol: "GOLDBEES", BasePrice: 62, Vol: 0.13, Drift: 0.09},
+	{Key: AssetCash, Name: "Liquid / Short-Duration Debt", FeedSymbol: "LIQUIDBEES", BasePrice: 1000, Vol: 0.01, Drift: 0.065},
+	{Key: AssetGilt, Name: "Government Bonds (5yr G-Sec proxy)", FeedSymbol: "GILT5YBEES", BasePrice: 1200, Vol: 0.09, Drift: 0.075},
+}
+
+// AssetFeedSymbols returns the real ETF tickers backing the asset classes, for
+// the collector's fetch universe (see internal/marketfeed).
+func AssetFeedSymbols() []string {
+	out := make([]string, 0, len(AssetClasses))
+	for _, a := range AssetClasses {
+		if a.FeedSymbol != "" {
+			out = append(out, a.FeedSymbol)
+		}
+	}
+	return out
 }
 
 var AssetClassMap map[string]AssetClass

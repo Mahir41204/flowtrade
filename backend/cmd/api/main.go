@@ -87,7 +87,11 @@ func main() {
 			MinInterval:      time.Duration(config.AppConfig.MarketFeedMinIntervalSeconds) * time.Second,
 			MaxInterval:      time.Duration(config.AppConfig.MarketFeedMaxIntervalSeconds) * time.Second,
 			IntradayInterval: config.AppConfig.MarketFeedIntradayInterval,
-			Symbols:          marketdata.Tickers(),
+			// Stock universe plus the ETFs standing in for the broad asset
+			// classes (see marketdata.AssetFeedSymbols) -- DualMomentumGEM,
+			// PermanentPortfolio and TrendFollowing200SMA trade those rather
+			// than individual stocks, so they need bars collected too.
+			Symbols: append(marketdata.Tickers(), marketdata.AssetFeedSymbols()...),
 		})
 		collector.Start()
 		defer collector.Stop()
