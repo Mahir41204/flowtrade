@@ -1,14 +1,19 @@
 package handlers
 
 import (
+	"encoding/json"
 	"errors"
 	"net/http"
 	"ruleforge/internal/broker"
+	"ruleforge/internal/config"
+	"ruleforge/internal/crypto"
 	"ruleforge/internal/database"
 	"ruleforge/internal/models"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
+	"gorm.io/gorm"
 )
 
 type BrokerHandler struct{}
@@ -28,6 +33,16 @@ func (h *BrokerHandler) GetAll(c *gin.Context) {
 type ConnectBrokerRequest struct {
 	Broker       string `json:"broker" binding:"required,oneof=zerodha groww upstox angelone dhan motilal_oswal"`
 	AccountLabel string `json:"accountLabel"`
+
+	// Motilal Oswal login (never stored in env vars -- see
+	// models.BrokerCredential, encrypted at rest). ExternalUserID is MO's
+	// userid/client code; DOB is MO's "2FA" value (dd/mm/yyyy); TOTPSecret
+	// is the base32 authenticator-app secret used to generate login codes
+	// for automatic daily re-auth (see internal/broker/motilaloswal).
+	ExternalUserID string `json:"external_user_id" binding:"required_if=Broker motilal_oswal"`
+	Password       string `json:"password" binding:"required_if=Broker motilal_oswal"`
+	DOB            string `json:"dob" binding:"required_if=Broker motilal_oswal"`
+	TOTPSecret     string `json:"totp_secret" binding:"required_if=Broker motilal_oswal"`
 }
 
 var brokerDisplayNames = map[string]string{
@@ -57,30 +72,52 @@ func (h *BrokerHandler) Connect(c *gin.Context) {
 		Permissions:  `["read","trade"]`,
 	}
 
-	// Every other broker code still gets the pre-existing instant "connected"
-	// UX (see stub.go -- their adapter is a placeholder, so there's nothing
-	// real to validate yet). Motilal Oswal is the one broker with a real
-	// adapter: Connect() actually logs into its Market Data API here, so a
-	// bad/missing app key surfaces immediately instead of a connection that
-	// silently can't fetch anything later.
+	var cred *models.BrokerCredential
+
+	// Every other broker code still gets the pre-existing instant
+	// "connected" UX (see stub.go -- their adapter is a placeholder, so
+	// there's nothing real to log into yet). Motilal Oswal is the one
+	// broker with a real adapter: this actually logs into MO here, so bad
+	// credentials surface immediately instead of a connection that silently
+	// can't fetch anything later.
 	if req.Broker == "motilal_oswal" {
 		b, ok := broker.Get(req.Broker)
 		if !ok {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "motilal oswal adapter not registered"})
 			return
 		}
-		if err := b.Connect(c.Request.Context()); err != nil {
+
+		session, err := b.Login(c.Request.Context(), broker.Credentials{
+			ExternalUserID: req.ExternalUserID,
+			Password:       req.Password,
+			DOB:            req.DOB,
+			TOTPSecret:     req.TOTPSecret,
+		})
+		if err != nil {
 			conn.Status = "error"
 			conn.LastError = err.Error()
 		} else {
-			conn.Permissions = `["read"]` // trading isn't configured until interactive keys are set
-			if tc, ok := b.(interface{ TradingConfigured() bool }); ok && tc.TradingConfigured() {
-				conn.Permissions = `["read","trade"]`
+			encCred, err := buildEncryptedCredential(conn.ID, req, session)
+			if err != nil {
+				conn.Status = "error"
+				conn.LastError = err.Error()
+			} else {
+				cred = encCred
 			}
 		}
 	}
 
-	if err := database.DB.Create(&conn).Error; err != nil {
+	if err := database.DB.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Create(&conn).Error; err != nil {
+			return err
+		}
+		if cred != nil {
+			if err := tx.Create(cred).Error; err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to connect broker"})
 		return
 	}
@@ -97,11 +134,120 @@ func (h *BrokerHandler) Connect(c *gin.Context) {
 		return
 	}
 
-	// Connection attempt failed (Motilal Oswal login error) -- still record
-	// it (so it shows up in "Your connections" with an honest error state
-	// and can be retried/removed) but respond with the failure so the
-	// frontend doesn't celebrate a broken connection.
+	// Connection attempt failed (Motilal Oswal login error, or credential
+	// encryption isn't configured) -- still record it (so it shows up in
+	// "Your connections" with an honest error state and can be retried/
+	// removed) but respond with the failure so the frontend doesn't
+	// celebrate a broken connection.
 	c.JSON(http.StatusUnprocessableEntity, gin.H{"error": conn.LastError, "connection": conn})
+}
+
+// buildEncryptedCredential encrypts the login secrets for storage and
+// captures the freshly-issued Session so the first call after Connect
+// doesn't need to log in again.
+func buildEncryptedCredential(connectionID uuid.UUID, req ConnectBrokerRequest, session broker.Session) (*models.BrokerCredential, error) {
+	key := config.AppConfig.CredentialEncryptionKey
+
+	passwordEnc, err := crypto.Encrypt(key, req.Password)
+	if err != nil {
+		return nil, humanizeCryptoErr(err)
+	}
+	dobEnc, err := crypto.Encrypt(key, req.DOB)
+	if err != nil {
+		return nil, humanizeCryptoErr(err)
+	}
+	totpEnc := ""
+	if req.TOTPSecret != "" {
+		totpEnc, err = crypto.Encrypt(key, req.TOTPSecret)
+		if err != nil {
+			return nil, humanizeCryptoErr(err)
+		}
+	}
+
+	extraJSON, _ := json.Marshal(session.Extra)
+	expiresAt := session.ExpiresAt
+
+	return &models.BrokerCredential{
+		ID:                  uuid.New(),
+		BrokerConnectionID:  connectionID,
+		ExternalUserID:      req.ExternalUserID,
+		PasswordEncrypted:   passwordEnc,
+		DOBEncrypted:        dobEnc,
+		TOTPSecretEncrypted: totpEnc,
+		SessionToken:        session.Token,
+		SessionExtra:        string(extraJSON),
+		SessionExpiresAt:    &expiresAt,
+	}, nil
+}
+
+func humanizeCryptoErr(err error) error {
+	if errors.Is(err, crypto.ErrKeyNotConfigured) {
+		return errors.New("server isn't configured to store broker credentials yet (CREDENTIAL_ENCRYPTION_KEY missing)")
+	}
+	return err
+}
+
+// resolveSession returns a valid broker.Session for this connection,
+// re-authenticating with the stored (decrypted) credentials if the cached
+// one has expired or never existed. Shared by every handler that needs to
+// call a broker.Broker method past Login (see motilal.go, manual_trade.go).
+func resolveSession(c *gin.Context, conn models.BrokerConnection) (broker.Session, error) {
+	var cred models.BrokerCredential
+	if err := database.DB.Where("broker_connection_id = ?", conn.ID).First(&cred).Error; err != nil {
+		return broker.Session{}, errors.New("this connection never completed login")
+	}
+
+	if cred.SessionToken != "" && cred.SessionExpiresAt != nil && time.Now().Before(*cred.SessionExpiresAt) {
+		var extra map[string]string
+		_ = json.Unmarshal([]byte(cred.SessionExtra), &extra)
+		return broker.Session{
+			Token:          cred.SessionToken,
+			ExpiresAt:      *cred.SessionExpiresAt,
+			ExternalUserID: cred.ExternalUserID,
+			Extra:          extra,
+		}, nil
+	}
+
+	b, ok := broker.Get(conn.Broker)
+	if !ok {
+		return broker.Session{}, errors.New("no adapter registered for this broker")
+	}
+
+	key := config.AppConfig.CredentialEncryptionKey
+	password, err := crypto.Decrypt(key, cred.PasswordEncrypted)
+	if err != nil {
+		return broker.Session{}, humanizeCryptoErr(err)
+	}
+	dob, err := crypto.Decrypt(key, cred.DOBEncrypted)
+	if err != nil {
+		return broker.Session{}, humanizeCryptoErr(err)
+	}
+	totpSecret := ""
+	if cred.TOTPSecretEncrypted != "" {
+		totpSecret, err = crypto.Decrypt(key, cred.TOTPSecretEncrypted)
+		if err != nil {
+			return broker.Session{}, humanizeCryptoErr(err)
+		}
+	}
+
+	session, err := b.Login(c.Request.Context(), broker.Credentials{
+		ExternalUserID: cred.ExternalUserID,
+		Password:       password,
+		DOB:            dob,
+		TOTPSecret:     totpSecret,
+	})
+	if err != nil {
+		return broker.Session{}, err
+	}
+
+	extraJSON, _ := json.Marshal(session.Extra)
+	database.DB.Model(&cred).Updates(map[string]any{
+		"session_token":      session.Token,
+		"session_extra":      string(extraJSON),
+		"session_expires_at": session.ExpiresAt,
+	})
+
+	return session, nil
 }
 
 func (h *BrokerHandler) Delete(c *gin.Context) {
@@ -112,6 +258,7 @@ func (h *BrokerHandler) Delete(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to delete broker connection"})
 		return
 	}
+	database.DB.Where("broker_connection_id = ?", id).Delete(&models.BrokerCredential{})
 
 	c.JSON(http.StatusOK, gin.H{"success": true})
 }
@@ -151,7 +298,7 @@ func (h *BrokerHandler) ToggleAutoTrading(c *gin.Context) {
 }
 
 // accountResponse is the honest shape for GET /api/brokers/:id/account: it
-// always reports whether trading credentials are configured, rather than
+// always reports whether the connection has completed login, rather than
 // returning an empty list that could be misread as "no positions."
 type accountResponse struct {
 	TradingConfigured bool              `json:"trading_configured"`
@@ -162,9 +309,8 @@ type accountResponse struct {
 }
 
 // GetAccount returns real positions/holdings/balance from the connected
-// broker. For Motilal Oswal today this always reports trading_configured:
-// false until MOTILAL_INTERACTIVE_API_KEY/SECRET are set -- see
-// internal/broker/motilaloswal/trading.go.
+// broker, re-authenticating via the stored encrypted credentials if the
+// cached session has expired (see resolveSession).
 func (h *BrokerHandler) GetAccount(c *gin.Context) {
 	userID, _ := c.Get("user_id")
 	id := c.Param("id")
@@ -181,48 +327,24 @@ func (h *BrokerHandler) GetAccount(c *gin.Context) {
 		return
 	}
 
-	ctx := c.Request.Context()
-	resp := accountResponse{Positions: []broker.Position{}, Holdings: []broker.Holding{}}
-
-	positions, err := b.Positions(ctx)
+	session, err := resolveSession(c, conn)
 	if err != nil {
-		if handleTradingNotConfigured(c, &resp, err) {
-			return
-		}
-	} else {
+		c.JSON(http.StatusOK, accountResponse{TradingConfigured: false, Message: err.Error()})
+		return
+	}
+
+	ctx := c.Request.Context()
+	resp := accountResponse{TradingConfigured: true, Positions: []broker.Position{}, Holdings: []broker.Holding{}}
+
+	if positions, err := b.Positions(ctx, session); err == nil {
 		resp.Positions = positions
 	}
-
-	holdings, err := b.Holdings(ctx)
-	if err == nil {
+	if holdings, err := b.Holdings(ctx, session); err == nil {
 		resp.Holdings = holdings
 	}
-
-	balance, err := b.Balance(ctx)
-	if err == nil {
+	if balance, err := b.Balance(ctx, session); err == nil {
 		resp.Balance = &balance
 	}
 
-	resp.TradingConfigured = true
 	c.JSON(http.StatusOK, resp)
-}
-
-// handleTradingNotConfigured writes the honest "not configured yet" response
-// for ErrTradingNotConfigured/ErrNotImplemented/ErrNotConfigured and reports
-// whether it did so (true = caller should return immediately).
-func handleTradingNotConfigured(c *gin.Context, resp *accountResponse, err error) bool {
-	switch {
-	case errors.Is(err, broker.ErrTradingNotConfigured):
-		resp.Message = "Trading credentials aren't configured for this broker yet -- positions, holdings, and balance will appear here once they are."
-	case errors.Is(err, broker.ErrNotImplemented):
-		resp.Message = "This broker doesn't have a real integration yet."
-	case errors.Is(err, broker.ErrNotConfigured):
-		resp.Message = "This broker isn't configured yet."
-	default:
-		c.JSON(http.StatusBadGateway, gin.H{"error": err.Error()})
-		return true
-	}
-	resp.TradingConfigured = false
-	c.JSON(http.StatusOK, resp)
-	return true
 }

@@ -1,36 +1,41 @@
 // Package motilaloswal implements the platform's Motilal Oswal broker
-// adapter (backend/internal/broker.Broker). Motilal Oswal's OpenAPI is
-// built on Symphony Fintech's XTS framework, which splits credentials into
-// two independent pairs:
+// adapter (backend/internal/broker.Broker), against the actual documented
+// API in docs/motilal-oswal-openapi-reference.md (Motilal Oswal's own
+// proprietary REST API -- not an XTS/Symphony-framework broker, despite
+// that being a reasonable first guess for an Indian discount broker).
 //
-//   - Market Data API (appKey/secretKey): read-only quotes, candles, and
-//     the instrument master. This is what MOTILAL_APP_KEY/MOTILAL_APP_SECRET
-//     authenticate against.
-//   - Interactive API (a separate appKey/secretKey pair): everything
-//     account-shaped -- orders, positions, holdings, balance. See trading.go.
+// Every call except login requires a per-user session (authtoken +
+// accesstoken from a completed login) -- there is no server-wide,
+// credential-free market data path the way internal/livemarket has for
+// TwelveData. One app key/secret pair is issued to this app as a vendor
+// (MOTILAL_APP_KEY/SECRET); userid/password/2FA(DOB)/TOTP secret are
+// per-user, captured through the Connect flow and stored encrypted (see
+// models.BrokerCredential) -- never in env vars.
 //
-// IMPORTANT: the exact endpoint paths, request/response field names, and
-// instrument-master column layout below follow the standard, publicly
-// documented XTS API shape used across most white-label brokers on this
-// framework. Motilal Oswal's specific deployment may differ in minor ways
-// (an extra field, a renamed key). Everything network-facing lives in this
-// package so a correction stays localized -- verify against your MO
-// developer portal docs/Postman collection the first time this runs
-// against a real account, and check the zap.Debug logs this client emits
-// (raw login response, first instrument-master line) if something 404s or
-// fails to parse.
+// Confidence note: login (authdirectapi + getaccesstoken) and place-order
+// have documented request fields and are implemented with reasonable
+// confidence. Positions/holdings/balance/order-book/cancel-order and the
+// scrip master's exact response field names are NOT fully specified in the
+// reference doc -- those are implemented with defensive, case-insensitive
+// field matching (see extractField in marketdata.go/trading.go) and log the
+// raw response via zap.Debug on a parse miss, so a mismatch is easy to spot
+// and fix locally the first time this runs against a real account.
 package motilaloswal
 
 import (
-	"bufio"
 	"bytes"
 	"context"
+	"crypto/hmac"
+	"crypto/sha1"
+	"crypto/sha256"
+	"encoding/base32"
+	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"ruleforge/internal/broker"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -38,75 +43,114 @@ import (
 	"go.uber.org/zap"
 )
 
+const (
+	baseURLProduction = "https://openapi.motilaloswal.com"
+	baseURLUAT        = "https://openapi.motilaloswaluat.com"
+)
+
 // Config is the subset of config.Config this adapter needs, passed in
-// explicitly (rather than importing internal/config) so this package has
-// no dependency on the rest of the app and can be unit tested standalone.
+// explicitly so this package has no dependency on the rest of the app.
 type Config struct {
-	BaseURL              string
-	AppKey               string
-	AppSecret            string
-	InteractiveAPIKey    string
-	InteractiveAPISecret string
-	ClientCode           string
+	AppKey      string
+	AppSecret   string
+	Environment string // "uat" (default) or "production"
 }
 
-// Client is the Motilal Oswal (XTS) HTTP client. It holds both the market
-// data session (always attempted when AppKey/AppSecret are set) and the
-// interactive/trading session (only attempted when InteractiveAPIKey/Secret
-// are set -- see trading.go).
+// Client is the Motilal Oswal HTTP client. It holds no per-user state --
+// every user's Session is threaded through as a parameter (see broker.go's
+// interface) since one Client instance is shared process-wide.
 type Client struct {
 	cfg        Config
+	baseURL    string
 	httpClient *http.Client
 
-	mdMu     sync.Mutex
-	mdToken  string
-	mdExpiry time.Time
-
-	instrMu    sync.Mutex
-	instrBySym map[string]instrument // bare NSE symbol -> resolved instrument
-	instrAt    time.Time
-
-	interactiveMu           sync.Mutex
-	interactiveSessionToken string
-	interactiveExpiry       time.Time
+	scripMu sync.Mutex
+	scripBy map[string]scripEntry // bare NSE symbol -> resolved scrip
+	scripAt time.Time
 }
 
-type instrument struct {
-	ExchangeSegment int
-	InstrumentID    string
+type scripEntry struct {
+	Exchange    string
+	SymbolToken string
 }
 
-// instrumentMasterTTL controls how often the (large) instrument master is
-// re-fetched. It changes only when new symbols list/delist, so a long TTL
-// is appropriate -- this is not price data.
-const instrumentMasterTTL = 12 * time.Hour
-
-// mdSessionTTL is conservative on purpose: XTS market-data tokens are
-// typically valid for a full trading day, but re-login is cheap and this
-// avoids depending on an exact, unconfirmed expiry.
-const mdSessionTTL = 6 * time.Hour
+const scripMasterTTL = 12 * time.Hour
 
 func New(cfg Config) *Client {
+	baseURL := baseURLUAT
+	if strings.EqualFold(cfg.Environment, "production") {
+		baseURL = baseURLProduction
+	}
 	return &Client{
 		cfg:        cfg,
+		baseURL:    baseURL,
 		httpClient: &http.Client{Timeout: 15 * time.Second},
-		instrBySym: make(map[string]instrument),
+		scripBy:    make(map[string]scripEntry),
 	}
 }
 
-// Configured reports whether market data credentials are present at all.
+func (c *Client) Code() string        { return "motilal_oswal" }
+func (c *Client) DisplayName() string { return "Motilal Oswal" }
+
+// Configured reports whether this app's vendor-level credentials are set.
 func (c *Client) Configured() bool {
-	return c.cfg.BaseURL != "" && c.cfg.AppKey != "" && c.cfg.AppSecret != ""
+	return c.cfg.AppKey != "" && c.cfg.AppSecret != ""
 }
 
-type xtsEnvelope struct {
-	Type        string          `json:"type"`
-	Code        string          `json:"code"`
-	Description string          `json:"description"`
-	Result      json.RawMessage `json:"result"`
+// moEnvelope is the standard response shape documented for every endpoint:
+// { "status": "SUCCESS", "message": "...", "errorcode": "", "data": {} }
+type moEnvelope struct {
+	Status    string          `json:"status"`
+	Message   string          `json:"message"`
+	ErrorCode string          `json:"errorcode"`
+	Data      json.RawMessage `json:"data"`
 }
 
-func (c *Client) do(ctx context.Context, method, path string, body any, authToken string) ([]byte, error) {
+// commonHeaders builds the header set documented as required on every call.
+// session may be nil (the login call itself has no session yet). Several
+// values below (client IP, MAC address) are best-effort placeholders for a
+// server-side integration rather than a literal end-user device -- flagged
+// in docs/motilal-oswal-openapi-reference.md as thin on enforcement
+// specifics; adjust here first if MO's server starts rejecting these.
+func (c *Client) commonHeaders(session *broker.Session) http.Header {
+	h := http.Header{}
+	h.Set("Accept", "application/json")
+	h.Set("Content-Type", "application/json")
+	// MO's server validates this against a specific expected format --
+	// "RuleForge/1.0" was rejected live with MO2004 ("UserAgent is Invalid
+	// In Header Parameter"). Matching their own documented example value
+	// exactly, since the validation rule itself isn't documented.
+	h.Set("User-Agent", "MOSL/V.1.1.0")
+	h.Set("ApiKey", c.cfg.AppKey)
+	h.Set("apisecretkey", c.cfg.AppSecret)
+	h.Set("ClientLocalIp", "127.0.0.1")
+	h.Set("ClientPublicIp", "127.0.0.1")
+	h.Set("MacAddress", "00:00:00:00:00:00")
+	h.Set("SourceId", "WEB")
+	h.Set("vendorinfo", "RuleForge")
+	h.Set("osname", "Linux")
+	h.Set("osversion", "1.0")
+	h.Set("devicemodel", "Server")
+	h.Set("manufacturer", "RuleForge")
+	h.Set("productname", "RuleForge")
+	h.Set("productversion", "1.0")
+	h.Set("installedappid", "ruleforge-backend")
+	h.Set("browsername", "RuleForge-Backend")
+	h.Set("browserversion", "1.0")
+	if session != nil {
+		h.Set("Authorization", session.Token)
+		if at, ok := session.Extra["accesstoken"]; ok {
+			h.Set("accesstoken", at)
+		}
+	}
+	return h
+}
+
+func (c *Client) do(ctx context.Context, path string, body map[string]any, session *broker.Session) (json.RawMessage, error) {
+	if !c.Configured() {
+		return nil, broker.ErrNotConfigured
+	}
+
 	var reader io.Reader
 	if body != nil {
 		b, err := json.Marshal(body)
@@ -116,16 +160,11 @@ func (c *Client) do(ctx context.Context, method, path string, body any, authToke
 		reader = bytes.NewReader(b)
 	}
 
-	req, err := http.NewRequestWithContext(ctx, method, c.cfg.BaseURL+path, reader)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+path, reader)
 	if err != nil {
 		return nil, fmt.Errorf("motilaloswal: building request: %w", err)
 	}
-	req.Header.Set("Content-Type", "application/json")
-	if authToken != "" {
-		// XTS's convention: the session token goes in the Authorization
-		// header with no "Bearer " prefix.
-		req.Header.Set("Authorization", authToken)
-	}
+	req.Header = c.commonHeaders(session)
 
 	res, err := c.httpClient.Do(req)
 	if err != nil {
@@ -145,12 +184,16 @@ func (c *Client) do(ctx context.Context, method, path string, body any, authToke
 		return nil, fmt.Errorf("motilaloswal: %s returned status %d", path, res.StatusCode)
 	}
 
-	var env xtsEnvelope
-	if err := json.Unmarshal(respBody, &env); err == nil && env.Type == "error" {
-		return nil, fmt.Errorf("motilaloswal: %s (code %s)", env.Description, env.Code)
+	var env moEnvelope
+	if err := json.Unmarshal(respBody, &env); err != nil {
+		zap.L().Debug("motilaloswal: response did not match the standard envelope",
+			zap.String("path", path), zap.ByteString("body", truncate(respBody, 500)))
+		return nil, fmt.Errorf("motilaloswal: decoding response from %s: %w", path, err)
 	}
-
-	return respBody, nil
+	if !strings.EqualFold(env.Status, "SUCCESS") {
+		return nil, fmt.Errorf("motilaloswal: %s failed: %s (code %s)", path, env.Message, env.ErrorCode)
+	}
+	return env.Data, nil
 }
 
 func truncate(b []byte, n int) []byte {
@@ -160,204 +203,86 @@ func truncate(b []byte, n int) []byte {
 	return b[:n]
 }
 
-// marketDataToken returns a valid Market Data API session token, logging in
-// (or re-logging in, if expired) as needed.
-func (c *Client) marketDataToken(ctx context.Context) (string, error) {
-	if !c.Configured() {
-		return "", broker.ErrNotConfigured
-	}
-
-	c.mdMu.Lock()
-	defer c.mdMu.Unlock()
-
-	if c.mdToken != "" && time.Now().Before(c.mdExpiry) {
-		return c.mdToken, nil
-	}
-
-	loginBody := map[string]string{
-		"appKey":    c.cfg.AppKey,
-		"secretKey": c.cfg.AppSecret,
-		"source":    "WebAPI",
-	}
-	respBody, err := c.do(ctx, http.MethodPost, "/apimarketdata/auth/login", loginBody, "")
-	if err != nil {
-		return "", fmt.Errorf("motilaloswal: market data login: %w", err)
-	}
-
-	var env xtsEnvelope
-	if err := json.Unmarshal(respBody, &env); err != nil {
-		zap.L().Debug("motilaloswal: unexpected login response shape", zap.ByteString("body", truncate(respBody, 500)))
-		return "", fmt.Errorf("motilaloswal: decoding market data login response: %w", err)
-	}
-	var result struct {
-		Token string `json:"token"`
-	}
-	if err := json.Unmarshal(env.Result, &result); err != nil || result.Token == "" {
-		zap.L().Debug("motilaloswal: login result missing token", zap.ByteString("result", env.Result))
-		return "", fmt.Errorf("motilaloswal: market data login response had no token")
-	}
-
-	c.mdToken = result.Token
-	c.mdExpiry = time.Now().Add(mdSessionTTL)
-	zap.L().Info("motilaloswal: market data session established")
-	return c.mdToken, nil
+// hashPassword implements the documented password field:
+// SHA256(password + apikey), hex-encoded.
+func hashPassword(password, appKey string) string {
+	sum := sha256.Sum256([]byte(password + appKey))
+	return hex.EncodeToString(sum[:])
 }
 
-// --- Instrument master -------------------------------------------------
-
-// resolveInstrument maps a bare NSE symbol ("RELIANCE") to the XTS
-// exchangeSegment + exchangeInstrumentID the quote/candle endpoints need,
-// refreshing the cached instrument master if it's stale or empty.
-func (c *Client) resolveInstrument(ctx context.Context, symbol string) (instrument, error) {
-	c.instrMu.Lock()
-	stale := time.Since(c.instrAt) > instrumentMasterTTL || len(c.instrBySym) == 0
-	c.instrMu.Unlock()
-
-	if stale {
-		if err := c.refreshInstrumentMaster(ctx); err != nil {
-			return instrument{}, err
-		}
+// generateTOTP implements RFC 6238 (TOTP over RFC 4226 HOTP), 30-second
+// step, 6 digits, SHA-1 -- the standard authenticator-app algorithm. secret
+// is the base32 string MO's 2FA setup gives you (e.g. shown as a QR code's
+// manual-entry key).
+func generateTOTP(secretBase32 string) (string, error) {
+	secretBase32 = strings.ToUpper(strings.TrimSpace(secretBase32))
+	secretBase32 = strings.TrimRight(secretBase32, "=")
+	secret, err := base32.StdEncoding.WithPadding(base32.NoPadding).DecodeString(secretBase32)
+	if err != nil {
+		return "", fmt.Errorf("motilaloswal: invalid TOTP secret: %w", err)
 	}
 
-	c.instrMu.Lock()
-	defer c.instrMu.Unlock()
-	inst, ok := c.instrBySym[strings.ToUpper(symbol)]
+	counter := uint64(time.Now().Unix() / 30)
+	buf := make([]byte, 8)
+	binary.BigEndian.PutUint64(buf, counter)
+
+	mac := hmac.New(sha1.New, secret)
+	mac.Write(buf)
+	sum := mac.Sum(nil)
+
+	offset := sum[len(sum)-1] & 0x0f
+	code := (uint32(sum[offset])&0x7f)<<24 |
+		uint32(sum[offset+1])<<16 |
+		uint32(sum[offset+2])<<8 |
+		uint32(sum[offset+3])
+	code %= 1_000_000
+	return fmt.Sprintf("%06d", code), nil
+}
+
+// extractField looks up the first present key in obj, tried
+// case-insensitively (response field casing isn't fully documented for
+// several endpoints -- see the package doc comment).
+func extractField(obj map[string]any, candidates ...string) (any, bool) {
+	lower := make(map[string]any, len(obj))
+	for k, v := range obj {
+		lower[strings.ToLower(k)] = v
+	}
+	for _, c := range candidates {
+		if v, ok := lower[strings.ToLower(c)]; ok {
+			return v, true
+		}
+	}
+	return nil, false
+}
+
+func extractString(obj map[string]any, candidates ...string) string {
+	v, ok := extractField(obj, candidates...)
 	if !ok {
-		return instrument{}, fmt.Errorf("motilaloswal: symbol %q not found in instrument master", symbol)
+		return ""
 	}
-	return inst, nil
+	switch t := v.(type) {
+	case string:
+		return t
+	case float64:
+		return fmt.Sprintf("%v", t)
+	default:
+		return fmt.Sprintf("%v", t)
+	}
 }
 
-// refreshInstrumentMaster fetches and parses the NSE cash-market instrument
-// master. XTS returns this as newline-delimited, pipe-separated records.
-// The exact column layout is broker/deployment-specific: if the response
-// includes a header line, columns are resolved by name (robust to reordering);
-// otherwise this falls back to the commonly documented XTS default order
-// (ExchangeSegment, ExchangeInstrumentID, InstrumentType, Name, ...).
-// If neither matches your account's actual output, check the zap.Debug log
-// below for the first raw line and adjust the fallback indices here.
-func (c *Client) refreshInstrumentMaster(ctx context.Context) error {
-	token, err := c.marketDataToken(ctx)
-	if err != nil {
-		return err
+func extractFloat(obj map[string]any, candidates ...string) float64 {
+	v, ok := extractField(obj, candidates...)
+	if !ok {
+		return 0
 	}
-
-	body := map[string]any{"exchangeSegmentList": []string{"NSECM"}}
-	respBody, err := c.do(ctx, http.MethodPost, "/apimarketdata/instruments/master", body, token)
-	if err != nil {
-		return fmt.Errorf("motilaloswal: fetching instrument master: %w", err)
+	switch t := v.(type) {
+	case float64:
+		return t
+	case string:
+		var f float64
+		fmt.Sscanf(t, "%f", &f)
+		return f
+	default:
+		return 0
 	}
-
-	var env xtsEnvelope
-	var raw string
-	if err := json.Unmarshal(respBody, &env); err == nil && len(env.Result) > 0 {
-		_ = json.Unmarshal(env.Result, &raw)
-		if raw == "" {
-			raw = string(env.Result)
-		}
-	} else {
-		raw = string(respBody)
-	}
-
-	parsed, err := parseInstrumentMaster(raw)
-	if err != nil {
-		return err
-	}
-	if len(parsed) == 0 {
-		return fmt.Errorf("motilaloswal: instrument master response parsed to zero rows")
-	}
-
-	c.instrMu.Lock()
-	c.instrBySym = parsed
-	c.instrAt = time.Now()
-	c.instrMu.Unlock()
-
-	zap.L().Info("motilaloswal: instrument master refreshed", zap.Int("symbols", len(parsed)))
-	return nil
-}
-
-var defaultMasterColumns = []string{"ExchangeSegment", "ExchangeInstrumentID", "InstrumentType", "Name"}
-
-func parseInstrumentMaster(raw string) (map[string]instrument, error) {
-	out := make(map[string]instrument)
-	scanner := bufio.NewScanner(strings.NewReader(raw))
-	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
-
-	var columns []string
-	first := true
-
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		if line == "" {
-			continue
-		}
-		fields := strings.Split(line, "|")
-
-		if first {
-			first = false
-			zap.L().Debug("motilaloswal: instrument master first line", zap.String("line", line))
-			if looksLikeHeader(fields) {
-				columns = fields
-				continue // header consumed, not a data row
-			}
-			columns = defaultMasterColumns // no header present; use documented default order
-		}
-
-		idx := columnIndex(columns)
-		if idx.segment < 0 || idx.instrumentID < 0 || idx.name < 0 {
-			continue
-		}
-		if idx.segment >= len(fields) || idx.instrumentID >= len(fields) || idx.name >= len(fields) {
-			continue
-		}
-
-		segment, err := strconv.Atoi(strings.TrimSpace(fields[idx.segment]))
-		if err != nil {
-			continue
-		}
-		name := strings.ToUpper(strings.TrimSpace(fields[idx.name]))
-		if name == "" {
-			continue
-		}
-		out[name] = instrument{
-			ExchangeSegment: segment,
-			InstrumentID:    strings.TrimSpace(fields[idx.instrumentID]),
-		}
-	}
-	if err := scanner.Err(); err != nil {
-		return nil, fmt.Errorf("motilaloswal: scanning instrument master: %w", err)
-	}
-	return out, nil
-}
-
-func looksLikeHeader(fields []string) bool {
-	for _, f := range fields {
-		if strings.EqualFold(strings.TrimSpace(f), "ExchangeInstrumentID") {
-			return true
-		}
-	}
-	return false
-}
-
-type columnIndices struct {
-	segment      int
-	instrumentID int
-	name         int
-}
-
-func columnIndex(columns []string) columnIndices {
-	idx := columnIndices{segment: -1, instrumentID: -1, name: -1}
-	for i, col := range columns {
-		switch strings.ToLower(strings.TrimSpace(col)) {
-		case "exchangesegment":
-			idx.segment = i
-		case "exchangeinstrumentid":
-			idx.instrumentID = i
-		case "name":
-			if idx.name == -1 { // prefer the first "Name"-labeled column over e.g. "NameWithSeries"
-				idx.name = i
-			}
-		}
-	}
-	return idx
 }

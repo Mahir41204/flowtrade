@@ -21,22 +21,29 @@ type Config struct {
 	// key at https://twelvedata.com/pricing.
 	TwelveDataAPIKey string `mapstructure:"TWELVE_DATA_API_KEY"`
 
-	// Motilal Oswal broker integration (see internal/broker/motilaloswal).
-	// MO's OpenAPI is built on Symphony Fintech's XTS framework, which
-	// splits credentials into two independent pairs:
-	//   - Market Data API key/secret: quotes, candles, instrument master.
-	//     Read-only, no trading-account access.
-	//   - Interactive API key/secret: everything account-shaped (orders,
-	//     positions, holdings, balance). Real order placement requires this.
-	// Get MotilalBaseURL from your MO OpenAPI developer portal/docs -- it is
-	// broker-specific (white-labeled per XTS deployment) and deliberately
-	// has no hardcoded default here.
-	MotilalBaseURL              string `mapstructure:"MOTILAL_BASE_URL"`
-	MotilalAppKey               string `mapstructure:"MOTILAL_APP_KEY"`
-	MotilalAppSecret            string `mapstructure:"MOTILAL_APP_SECRET"`
-	MotilalInteractiveAPIKey    string `mapstructure:"MOTILAL_INTERACTIVE_API_KEY"`
-	MotilalInteractiveAPISecret string `mapstructure:"MOTILAL_INTERACTIVE_API_SECRET"`
-	MotilalClientCode           string `mapstructure:"MOTILAL_CLIENT_CODE"`
+	// Motilal Oswal broker integration (see internal/broker/motilaloswal and
+	// docs/motilal-oswal-openapi-reference.md). Unlike an XTS-style split,
+	// MO's actual OpenAPI has ONE app key/secret pair -- issued to this app
+	// as a vendor, used by every user's login -- while the userid/password/
+	// 2FA/TOTP secret are per-user and captured through the broker Connect
+	// flow (models.BrokerCredential, encrypted with CredentialEncryptionKey
+	// below), never from env vars.
+	MotilalAppKey    string `mapstructure:"MOTILAL_APP_KEY"`
+	MotilalAppSecret string `mapstructure:"MOTILAL_APP_SECRET"`
+	// "uat" (openapi.motilaloswaluat.com) or "production"
+	// (openapi.motilaloswal.com). Defaults to "uat" -- switching to
+	// production trades a real account's real money and should be a
+	// deliberate choice, not a default.
+	MotilalEnvironment string `mapstructure:"MOTILAL_ENVIRONMENT"`
+
+	// CredentialEncryptionKey (AES-256, base64-encoded 32 bytes) encrypts
+	// per-user broker credentials at rest (see internal/crypto,
+	// models.BrokerCredential). Generate with: openssl rand -base64 32.
+	// Deliberately no default of any kind (dev included): a real brokerage
+	// password sitting behind a well-known fallback key is a materially
+	// different risk than JWT_SECRET's dev default, which only protects
+	// this app's own session tokens.
+	CredentialEncryptionKey string `mapstructure:"CREDENTIAL_ENCRYPTION_KEY"`
 }
 
 var AppConfig Config
@@ -56,6 +63,14 @@ func LoadConfig() {
 	viper.SetDefault("PORT", "3000")
 	viper.SetDefault("ENVIRONMENT", "development")
 	viper.SetDefault("CORS_ALLOWED_ORIGINS", "http://localhost:8080")
+
+	// JWT_SECRET and DATABASE_URL have no default, so unlike the keys above,
+	// AutomaticEnv alone won't make Unmarshal see them -- viper only
+	// unmarshals keys it already knows about (from a default, a config file
+	// entry, or an explicit bind). Without this, a real env var goes
+	// unnoticed and AppConfig.JWTSecret/DatabaseURL come back empty.
+	_ = viper.BindEnv("JWT_SECRET")
+	_ = viper.BindEnv("DATABASE_URL")
 
 	if err := viper.ReadInConfig(); err != nil {
 		zap.L().Warn("No .env file found, relying on environment variables")
@@ -81,13 +96,12 @@ func LoadConfig() {
 			zap.Int("minimum_required", minJWTSecretLength))
 	}
 
-	if AppConfig.MotilalAppKey != "" && AppConfig.MotilalBaseURL == "" {
-		zap.L().Warn("MOTILAL_APP_KEY is set but MOTILAL_BASE_URL is not -- " +
-			"Motilal Oswal market data will stay unconfigured until you set it (see your MO OpenAPI developer portal).")
+	if AppConfig.MotilalEnvironment == "" {
+		AppConfig.MotilalEnvironment = "uat"
 	}
-	if AppConfig.MotilalInteractiveAPIKey == "" {
-		zap.L().Info("MOTILAL_INTERACTIVE_API_KEY not set -- Motilal Oswal trading " +
-			"(orders/positions/holdings/balance) stays disabled; market data can still work independently.")
+	if AppConfig.MotilalAppKey != "" && AppConfig.CredentialEncryptionKey == "" {
+		zap.L().Warn("MOTILAL_APP_KEY is set but CREDENTIAL_ENCRYPTION_KEY is not -- " +
+			"users won't be able to connect a Motilal Oswal account until it's set (see internal/crypto).")
 	}
 
 	if AppConfig.DatabaseURL == "" {

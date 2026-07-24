@@ -4,6 +4,8 @@ import (
 	"errors"
 	"net/http"
 	"ruleforge/internal/broker"
+	"ruleforge/internal/database"
+	"ruleforge/internal/models"
 	"strconv"
 	"strings"
 
@@ -15,16 +17,41 @@ import (
 // watchlist feed -- see internal/livemarket). Kept as its own namespace
 // rather than merged into /api/market so that feed's documented
 // live/synthetic source contract doesn't quietly grow a third source.
+//
+// Both endpoints are scoped to a specific connection (:id), not global --
+// unlike a pure market-data vendor, Motilal Oswal requires a completed
+// per-user login for market data too (see internal/broker/motilaloswal),
+// so there's no server-wide credential path to read quotes without one.
 type MotilalHandler struct{}
 
-const motilalBrokerCode = "motilal_oswal"
+func (h *MotilalHandler) loadConnection(c *gin.Context) (models.BrokerConnection, broker.Broker, bool) {
+	userID, _ := c.Get("user_id")
+	id := c.Param("id")
+
+	var conn models.BrokerConnection
+	if err := database.DB.Where("id = ? AND user_id = ?", id, userID).First(&conn).Error; err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "broker connection not found"})
+		return conn, nil, false
+	}
+	b, ok := broker.Get(conn.Broker)
+	if !ok {
+		c.JSON(http.StatusNotFound, gin.H{"error": "no adapter registered for this broker"})
+		return conn, nil, false
+	}
+	return conn, b, true
+}
 
 func (h *MotilalHandler) GetQuotes(c *gin.Context) {
-	b, ok := broker.Get(motilalBrokerCode)
+	conn, b, ok := h.loadConnection(c)
 	if !ok {
-		c.JSON(http.StatusNotFound, gin.H{"error": "motilal oswal adapter not registered"})
 		return
 	}
+	session, err := resolveSession(c, conn)
+	if err != nil {
+		c.JSON(http.StatusUnprocessableEntity, gin.H{"error": err.Error()})
+		return
+	}
+
 	symbolsParam := c.Query("symbols")
 	if symbolsParam == "" {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "symbols query param is required"})
@@ -32,7 +59,7 @@ func (h *MotilalHandler) GetQuotes(c *gin.Context) {
 	}
 	symbols := strings.Split(symbolsParam, ",")
 
-	quotes, err := b.Quotes(c.Request.Context(), symbols)
+	quotes, err := b.Quotes(c.Request.Context(), session, symbols)
 	if err != nil {
 		writeMarketDataError(c, err)
 		return
@@ -41,11 +68,16 @@ func (h *MotilalHandler) GetQuotes(c *gin.Context) {
 }
 
 func (h *MotilalHandler) GetCandles(c *gin.Context) {
-	b, ok := broker.Get(motilalBrokerCode)
+	conn, b, ok := h.loadConnection(c)
 	if !ok {
-		c.JSON(http.StatusNotFound, gin.H{"error": "motilal oswal adapter not registered"})
 		return
 	}
+	session, err := resolveSession(c, conn)
+	if err != nil {
+		c.JSON(http.StatusUnprocessableEntity, gin.H{"error": err.Error()})
+		return
+	}
+
 	symbol := c.Query("symbol")
 	if symbol == "" {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "symbol query param is required"})
@@ -59,7 +91,7 @@ func (h *MotilalHandler) GetCandles(c *gin.Context) {
 		}
 	}
 
-	candles, err := b.Candles(c.Request.Context(), symbol, interval, outputSize)
+	candles, err := b.Candles(c.Request.Context(), session, symbol, interval, outputSize)
 	if err != nil {
 		writeMarketDataError(c, err)
 		return
@@ -71,7 +103,7 @@ func writeMarketDataError(c *gin.Context, err error) {
 	switch {
 	case errors.Is(err, broker.ErrNotConfigured):
 		c.JSON(http.StatusServiceUnavailable, gin.H{
-			"error": "Motilal Oswal market data isn't configured yet (missing MOTILAL_BASE_URL/APP_KEY/APP_SECRET).",
+			"error": "Motilal Oswal isn't configured yet (missing MOTILAL_APP_KEY/APP_SECRET).",
 		})
 	case errors.Is(err, broker.ErrNotImplemented):
 		c.JSON(http.StatusNotImplemented, gin.H{"error": "This broker doesn't have a real integration yet."})

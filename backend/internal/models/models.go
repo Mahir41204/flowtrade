@@ -76,6 +76,39 @@ type BrokerConnection struct {
 	LastPingAt         time.Time `gorm:"default:now();not null" json:"last_ping_at"`
 }
 
+// BrokerCredential holds a real broker's per-user login material -- kept in
+// its own table (not on BrokerConnection) so it can eventually get tighter
+// access control, matching db-design.md's original broker_credentials
+// design ("no role has broad SELECT"). Every `json:"-"` field must never
+// serialize into an API response -- handlers should never return this
+// struct directly.
+type BrokerCredential struct {
+	ID                 uuid.UUID `gorm:"type:uuid;primaryKey;default:gen_random_uuid()" json:"-"`
+	BrokerConnectionID uuid.UUID `gorm:"type:uuid;not null;uniqueIndex" json:"-"`
+	// ExternalUserID is the broker's own account/client identifier (e.g.
+	// Motilal Oswal's userid) -- not secret, just an identifier.
+	ExternalUserID string `gorm:"type:text;not null" json:"-"`
+	// Encrypted via internal/crypto (AES-256-GCM, CREDENTIAL_ENCRYPTION_KEY).
+	// DOB is the broker's "2FA" value (date of birth); TOTPSecret is the
+	// base32 authenticator-app secret used to generate login codes for
+	// automatic daily re-auth (see internal/broker/motilaloswal).
+	PasswordEncrypted   string `gorm:"type:text;not null" json:"-"`
+	DOBEncrypted        string `gorm:"type:text;not null" json:"-"`
+	TOTPSecretEncrypted string `gorm:"type:text" json:"-"`
+	// Cached session -- short-lived (Motilal Oswal's expires daily at 6 AM
+	// exchange time) and re-derived from the encrypted credentials above
+	// whenever it lapses, so it's stored in plaintext: it grants no more
+	// access than those credentials already would, and rotates on its own.
+	SessionToken string `gorm:"type:text" json:"-"`
+	// SessionExtra is a JSON-encoded map[string]string for broker-specific
+	// secondary session state (e.g. Motilal Oswal's separately-issued
+	// accesstoken) -- see broker.Session.Extra.
+	SessionExtra     string     `gorm:"type:jsonb;default:'{}'" json:"-"`
+	SessionExpiresAt *time.Time `json:"-"`
+	CreatedAt        time.Time  `gorm:"default:now();not null" json:"-"`
+	UpdatedAt        time.Time  `gorm:"default:now();not null" json:"-"`
+}
+
 type Portfolio struct {
 	ID          uuid.UUID `gorm:"type:uuid;primaryKey;default:gen_random_uuid()" json:"id"`
 	UserID      uuid.UUID `gorm:"type:uuid;not null;uniqueIndex:idx_user_mode" json:"user_id"`
@@ -221,6 +254,7 @@ func Migrate(db *gorm.DB) error {
 		&Strategy{},
 		&UserStrategy{},
 		&BrokerConnection{},
+		&BrokerCredential{},
 		&Portfolio{},
 		&Position{},
 		&Automation{},

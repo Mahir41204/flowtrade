@@ -61,9 +61,10 @@ func SetupRoutes(r *gin.Engine) {
 			protected.PATCH("/brokers/:id/auto-trading", brokerHandler.ToggleAutoTrading)
 
 			// Motilal Oswal's own market data (separate from /market/* --
-			// see handlers/motilal.go).
+			// see handlers/motilal.go). Scoped to a connection (:id), not
+			// global -- MO requires a per-user login for market data too.
 			motilalHandler := &handlers.MotilalHandler{}
-			motilalGroup := protected.Group("/brokers/motilal-oswal")
+			motilalGroup := protected.Group("/brokers/:id")
 			motilalGroup.Use(middleware.RateLimit(30, time.Minute))
 			{
 				motilalGroup.GET("/quotes", motilalHandler.GetQuotes)

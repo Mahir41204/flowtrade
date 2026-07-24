@@ -19,37 +19,39 @@ func NewStub(code, displayName string) Broker {
 func (s *stubBroker) Code() string        { return s.code }
 func (s *stubBroker) DisplayName() string { return s.displayName }
 
-func (s *stubBroker) Connect(ctx context.Context) error { return ErrNotImplemented }
+func (s *stubBroker) Login(ctx context.Context, creds Credentials) (Session, error) {
+	return Session{}, ErrNotImplemented
+}
 
-func (s *stubBroker) Quotes(ctx context.Context, symbols []string) (map[string]Quote, error) {
+func (s *stubBroker) Quotes(ctx context.Context, session Session, symbols []string) (map[string]Quote, error) {
 	return nil, ErrNotImplemented
 }
 
-func (s *stubBroker) Candles(ctx context.Context, symbol string, interval string, outputSize int) ([]Candle, error) {
+func (s *stubBroker) Candles(ctx context.Context, session Session, symbol string, interval string, outputSize int) ([]Candle, error) {
 	return nil, ErrNotImplemented
 }
 
-func (s *stubBroker) Positions(ctx context.Context) ([]Position, error) {
+func (s *stubBroker) Positions(ctx context.Context, session Session) ([]Position, error) {
 	return nil, ErrNotImplemented
 }
 
-func (s *stubBroker) Holdings(ctx context.Context) ([]Holding, error) {
+func (s *stubBroker) Holdings(ctx context.Context, session Session) ([]Holding, error) {
 	return nil, ErrNotImplemented
 }
 
-func (s *stubBroker) Balance(ctx context.Context) (Balance, error) {
+func (s *stubBroker) Balance(ctx context.Context, session Session) (Balance, error) {
 	return Balance{}, ErrNotImplemented
 }
 
-func (s *stubBroker) PlaceOrder(ctx context.Context, req OrderRequest) (OrderResult, error) {
+func (s *stubBroker) PlaceOrder(ctx context.Context, session Session, req OrderRequest) (OrderResult, error) {
 	return OrderResult{}, ErrNotImplemented
 }
 
-func (s *stubBroker) CancelOrder(ctx context.Context, brokerOrderID string) error {
+func (s *stubBroker) CancelOrder(ctx context.Context, session Session, brokerOrderID string) error {
 	return ErrNotImplemented
 }
 
-func (s *stubBroker) OrderBook(ctx context.Context) ([]OrderResult, error) {
+func (s *stubBroker) OrderBook(ctx context.Context, session Session) ([]OrderResult, error) {
 	return nil, ErrNotImplemented
 }
 

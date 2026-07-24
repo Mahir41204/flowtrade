@@ -1,7 +1,7 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { brokersApi, motilalApi } from "@/lib/api/resources";
+import { brokersApi, motilalApi, type MotilalOswalLogin } from "@/lib/api/resources";
 import { ApiError } from "@/lib/api/http";
 import type { BrokerConnection } from "@/lib/api/types";
 import { useAuthUser } from "@/lib/use-auth";
@@ -25,6 +25,7 @@ function Brokers() {
   const qc = useQueryClient();
   const [connecting, setConnecting] = useState<string | null>(null);
   const [expanded, setExpanded] = useState<string | null>(null);
+  const [showMotilalForm, setShowMotilalForm] = useState(false);
 
   const { data: connections } = useQuery({
     queryKey: ["brokers", user?.id],
@@ -49,16 +50,19 @@ function Brokers() {
   }
 
   // Motilal Oswal has a real adapter (see backend/internal/broker/motilaloswal),
-  // so unlike the simulated brokers above, this calls the backend directly --
-  // no client-side fake handshake. A failure here is a real login failure
-  // (bad/missing app key, unset base URL), not a coin flip.
-  async function connectMotilalOswal() {
+  // so unlike the simulated brokers above, this actually logs into MO with
+  // the credentials below -- captured here in the browser and sent once to
+  // the backend, never stored in an env var (see models.BrokerCredential,
+  // encrypted at rest). A failure here is a real login failure (bad
+  // password/2FA/TOTP), not a coin flip.
+  async function connectMotilalOswal(login: MotilalOswalLogin) {
     if (!user) return;
     setConnecting("motilal_oswal");
     try {
-      await brokersApi.connect("motilal_oswal", MOTILAL_OSWAL_NAME);
+      await brokersApi.connect("motilal_oswal", MOTILAL_OSWAL_NAME, login);
       qc.invalidateQueries();
       toast.success(`${MOTILAL_OSWAL_NAME} connected`);
+      setShowMotilalForm(false);
     } catch (err) {
       qc.invalidateQueries(); // still record the failed attempt's error state
       toast.error(err instanceof ApiError ? err.message : "Connection failed");
@@ -95,28 +99,32 @@ function Brokers() {
       <PageBody>
         <Section
           title="Motilal Oswal"
-          subtitle="Live market data via MO's OpenAPI. Trading requires Interactive API credentials (see backend/.env)."
+          subtitle="Real market data and trading via MO's OpenAPI -- connect with your own MO login below."
         >
           <div className="p-5">
             {motilalConnections.length === 0 ? (
-              <div className="flex items-center justify-between rounded-lg border border-border bg-surface p-4">
-                <div className="flex items-center gap-3">
-                  <div className="grid h-10 w-10 place-items-center rounded-md bg-primary/10 text-primary">
-                    <Plug className="h-4 w-4" />
+              !showMotilalForm ? (
+                <div className="flex items-center justify-between rounded-lg border border-border bg-surface p-4">
+                  <div className="flex items-center gap-3">
+                    <div className="grid h-10 w-10 place-items-center rounded-md bg-primary/10 text-primary">
+                      <Plug className="h-4 w-4" />
+                    </div>
+                    <div>
+                      <p className="text-sm font-medium">{MOTILAL_OSWAL_NAME}</p>
+                      <p className="text-xs text-muted-foreground">Not connected</p>
+                    </div>
                   </div>
-                  <div>
-                    <p className="text-sm font-medium">{MOTILAL_OSWAL_NAME}</p>
-                    <p className="text-xs text-muted-foreground">Not connected</p>
-                  </div>
+                  <Button size="sm" onClick={() => setShowMotilalForm(true)}>
+                    Connect
+                  </Button>
                 </div>
-                <Button
-                  size="sm"
-                  onClick={connectMotilalOswal}
-                  disabled={connecting === "motilal_oswal"}
-                >
-                  {connecting === "motilal_oswal" ? "Connecting…" : "Connect"}
-                </Button>
-              </div>
+              ) : (
+                <MotilalConnectForm
+                  connecting={connecting === "motilal_oswal"}
+                  onSubmit={connectMotilalOswal}
+                  onCancel={() => setShowMotilalForm(false)}
+                />
+              )
             ) : (
               <div className="space-y-3">
                 {motilalConnections.map((c) => (
@@ -168,7 +176,7 @@ function Brokers() {
                       />
                     </div>
 
-                    {c.status === "connected" && <MotilalQuoteLookup />}
+                    {c.status === "connected" && <MotilalQuoteLookup connectionId={c.id} />}
                     {expanded === c.id && <MotilalAccountPanel connectionId={c.id} />}
                   </div>
                 ))}
@@ -246,19 +254,106 @@ function Brokers() {
   );
 }
 
+// MotilalConnectForm collects Motilal Oswal's per-user login in-app --
+// userid, password, 2FA (DOB), and a TOTP secret for unattended daily
+// re-auth (MO's token expires every day at 6 AM). None of this goes into an
+// env var; it's sent once to POST /api/brokers and stored encrypted
+// server-side (see models.BrokerCredential).
+function MotilalConnectForm({
+  connecting,
+  onSubmit,
+  onCancel,
+}: {
+  connecting: boolean;
+  onSubmit: (login: MotilalOswalLogin) => void;
+  onCancel: () => void;
+}) {
+  const [externalUserId, setExternalUserId] = useState("");
+  const [password, setPassword] = useState("");
+  const [dob, setDob] = useState("");
+  const [totpSecret, setTotpSecret] = useState("");
+
+  const canSubmit = externalUserId && password && dob && totpSecret && !connecting;
+
+  return (
+    <form
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (!canSubmit) return;
+        onSubmit({ externalUserId, password, dob, totpSecret });
+      }}
+      className="space-y-3 rounded-lg border border-border bg-surface p-4"
+    >
+      <p className="text-sm font-medium">Connect your Motilal Oswal account</p>
+      <p className="text-xs text-muted-foreground">
+        Sent once to log in, then stored encrypted so re-auth after the daily 6 AM token expiry
+        happens automatically.
+      </p>
+      <div className="grid gap-3 sm:grid-cols-2">
+        <div>
+          <label className="text-xs text-muted-foreground">User ID / client code</label>
+          <Input
+            value={externalUserId}
+            onChange={(e) => setExternalUserId(e.target.value)}
+            className="mt-1"
+            autoComplete="off"
+          />
+        </div>
+        <div>
+          <label className="text-xs text-muted-foreground">Password</label>
+          <Input
+            type="password"
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+            className="mt-1"
+            autoComplete="off"
+          />
+        </div>
+        <div>
+          <label className="text-xs text-muted-foreground">Date of birth (2FA, dd/mm/yyyy)</label>
+          <Input
+            value={dob}
+            onChange={(e) => setDob(e.target.value)}
+            placeholder="01/01/1990"
+            className="mt-1"
+            autoComplete="off"
+          />
+        </div>
+        <div>
+          <label className="text-xs text-muted-foreground">TOTP secret (authenticator app)</label>
+          <Input
+            value={totpSecret}
+            onChange={(e) => setTotpSecret(e.target.value)}
+            className="mt-1 font-mono"
+            autoComplete="off"
+          />
+        </div>
+      </div>
+      <div className="flex gap-2 pt-1">
+        <Button type="submit" size="sm" disabled={!canSubmit}>
+          {connecting ? "Connecting…" : "Connect"}
+        </Button>
+        <Button type="button" size="sm" variant="ghost" onClick={onCancel} disabled={connecting}>
+          Cancel
+        </Button>
+      </div>
+    </form>
+  );
+}
+
 // MotilalQuoteLookup surfaces MO's own market data (independent of trading
 // credentials -- see MOTILAL_APP_KEY/SECRET vs. the Interactive keys) so a
 // connected user can pull a real quote for a symbol and analyse it, per the
 // "let the user analyse the stocks" ask -- this is the one place in the app
 // that reads MO's feed directly rather than the TwelveData/synthetic one
 // (see /api/market/* for that).
-function MotilalQuoteLookup() {
+function MotilalQuoteLookup({ connectionId }: { connectionId: string }) {
   const [symbol, setSymbol] = useState("RELIANCE");
   const [submitted, setSubmitted] = useState("");
 
   const { data, isFetching, error } = useQuery({
-    queryKey: ["motilal", "quote", submitted],
-    queryFn: () => motilalApi.quotes([submitted]),
+    queryKey: ["motilal", "quote", connectionId, submitted],
+    queryFn: () => motilalApi.quotes(connectionId, [submitted]),
     enabled: submitted.length > 0,
   });
   const quote = data?.[submitted.toUpperCase()];

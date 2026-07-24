@@ -188,18 +188,30 @@ func placeViaBroker(c *gin.Context, userID uuid.UUID, req PlaceManualTradeReques
 		return
 	}
 
+	session, err := resolveSession(c, conn)
+	if err != nil {
+		order := models.Order{
+			ID: uuid.New(), UserID: userID, Mode: "live", Symbol: req.Symbol, Side: req.Side,
+			OrderType: req.OrderType, Qty: req.Qty, LimitPrice: req.LimitPrice,
+			BrokerConnectionID: &conn.ID, Status: "rejected", Reason: err.Error(),
+		}
+		database.DB.Create(&order)
+		c.JSON(http.StatusUnprocessableEntity, gin.H{"error": err.Error(), "order": order})
+		return
+	}
+
 	orderReq := broker.OrderRequest{
 		Symbol:    req.Symbol,
 		Side:      req.Side,
 		Qty:       req.Qty,
 		OrderType: req.OrderType,
-		Product:   "CNC",
+		Product:   "DELIVERY",
 	}
 	if req.LimitPrice != nil {
 		orderReq.Price = *req.LimitPrice
 	}
 
-	result, err := b.PlaceOrder(c.Request.Context(), orderReq)
+	result, err := b.PlaceOrder(c.Request.Context(), session, orderReq)
 	if err != nil {
 		order := models.Order{
 			ID: uuid.New(), UserID: userID, Mode: "live", Symbol: req.Symbol, Side: req.Side,

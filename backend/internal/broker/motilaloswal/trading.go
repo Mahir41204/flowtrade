@@ -4,310 +4,200 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"net/http"
-	"net/url"
 	"ruleforge/internal/broker"
 	"strings"
-	"time"
 
 	"go.uber.org/zap"
 )
 
-// Everything in this file talks to XTS's Interactive API -- the trading/
-// account side, gated behind MOTILAL_INTERACTIVE_API_KEY/SECRET (a
-// separate credential pair from the Market Data API in client.go/
-// marketdata.go). Until those are configured, every method here returns
-// broker.ErrTradingNotConfigured without making a network call.
-//
-// Endpoint paths and payload shapes follow the standard, publicly
-// documented XTS Interactive API contract. This is less battle-tested in
-// this codebase than the Market Data side (client.go) since it can't be
-// exercised without real interactive credentials -- verify against your MO
-// developer portal docs/Postman collection once you have them, starting
-// with placeOrder (the highest-stakes call) before relying on it for real
-// money.
+// Everything in this file is account-shaped: positions, holdings, balance,
+// and orders. Per docs/motilal-oswal-openapi-reference.md, response field
+// names for positions/holdings/balance/order-book aren't fully specified
+// (only Place Order's request body is) -- parsed defensively via
+// extractField/extractString/extractFloat, with a zap.Debug log of the raw
+// row on a parse miss. Place Order's fields ARE documented and implemented
+// with higher confidence; still worth a small test order before relying on
+// it for size.
 
-// TradingConfigured reports whether interactive (trading) credentials are
-// present. Market data can be fully configured while this is false.
-func (c *Client) TradingConfigured() bool {
-	return c.cfg.BaseURL != "" && c.cfg.InteractiveAPIKey != "" && c.cfg.InteractiveAPISecret != ""
-}
-
-const interactiveSessionTTL = 6 * time.Hour
-
-func (c *Client) interactiveToken(ctx context.Context) (string, error) {
-	if !c.TradingConfigured() {
-		return "", broker.ErrTradingNotConfigured
-	}
-
-	c.interactiveMu.Lock()
-	defer c.interactiveMu.Unlock()
-
-	if c.interactiveSessionToken != "" && time.Now().Before(c.interactiveExpiry) {
-		return c.interactiveSessionToken, nil
-	}
-
-	loginBody := map[string]string{
-		"appKey":    c.cfg.InteractiveAPIKey,
-		"secretKey": c.cfg.InteractiveAPISecret,
-		"source":    "WebAPI",
-	}
-	respBody, err := c.do(ctx, http.MethodPost, "/interactive/user/session", loginBody, "")
-	if err != nil {
-		return "", fmt.Errorf("motilaloswal: interactive login: %w", err)
-	}
-	var env xtsEnvelope
-	if err := json.Unmarshal(respBody, &env); err != nil {
-		return "", fmt.Errorf("motilaloswal: decoding interactive login response: %w", err)
-	}
-	var result struct {
-		Token string `json:"token"`
-	}
-	if err := json.Unmarshal(env.Result, &result); err != nil || result.Token == "" {
-		zap.L().Debug("motilaloswal: interactive login result missing token", zap.ByteString("result", env.Result))
-		return "", fmt.Errorf("motilaloswal: interactive login response had no token")
-	}
-
-	c.interactiveSessionToken = result.Token
-	c.interactiveExpiry = time.Now().Add(interactiveSessionTTL)
-	zap.L().Info("motilaloswal: interactive (trading) session established")
-	return c.interactiveSessionToken, nil
-}
-
-func (c *Client) Positions(ctx context.Context) ([]broker.Position, error) {
-	token, err := c.interactiveToken(ctx)
-	if err != nil {
-		return nil, err
-	}
-	path := "/interactive/portfolio/positions?" + url.Values{
-		"dayOrNet": {"NetWise"},
-		"clientID": {c.cfg.ClientCode},
-	}.Encode()
-	respBody, err := c.do(ctx, http.MethodGet, path, nil, token)
+func (c *Client) Positions(ctx context.Context, session broker.Session) ([]broker.Position, error) {
+	body := map[string]any{"userid": session.ExternalUserID}
+	data, err := c.do(ctx, "/rest/book/v4/getposition", body, &session)
 	if err != nil {
 		return nil, fmt.Errorf("motilaloswal: fetching positions: %w", err)
 	}
-	var env xtsEnvelope
-	if err := json.Unmarshal(respBody, &env); err != nil {
-		return nil, fmt.Errorf("motilaloswal: decoding positions response: %w", err)
-	}
-	var result struct {
-		PositionList []struct {
-			TradingSymbol   string `json:"TradingSymbol"`
-			Quantity        string `json:"Quantity"`
-			AvgPrice        string `json:"AveragePrice"`
-			LastTradedPrice string `json:"LastTradedPrice"`
-			ProductType     string `json:"ProductType"`
-		} `json:"positionList"`
-	}
-	if err := json.Unmarshal(env.Result, &result); err != nil {
-		zap.L().Debug("motilaloswal: unexpected positions result shape", zap.ByteString("result", env.Result))
-		return nil, fmt.Errorf("motilaloswal: decoding positions result: %w", err)
+
+	var rows []map[string]any
+	if err := json.Unmarshal(data, &rows); err != nil {
+		zap.L().Debug("motilaloswal: unexpected positions shape", zap.ByteString("data", truncate(data, 500)))
+		return nil, fmt.Errorf("motilaloswal: decoding positions: %w", err)
 	}
 
-	out := make([]broker.Position, 0, len(result.PositionList))
-	for _, p := range result.PositionList {
+	out := make([]broker.Position, 0, len(rows))
+	for _, row := range rows {
+		symbol := extractString(row, "symbol", "tradingsymbol", "scripname")
+		if symbol == "" {
+			continue
+		}
 		out = append(out, broker.Position{
-			Symbol:   bareTradingSymbol(p.TradingSymbol),
-			Qty:      parseFloatSafe(p.Quantity),
-			AvgPrice: parseFloatSafe(p.AvgPrice),
-			LTP:      parseFloatSafe(p.LastTradedPrice),
-			Product:  p.ProductType,
+			Symbol:   bareSymbol(symbol),
+			Qty:      extractFloat(row, "quantity", "netquantity", "buyquantity"),
+			AvgPrice: extractFloat(row, "averageprice", "buyavgprice", "avgprice"),
+			LTP:      extractFloat(row, "ltp", "lasttradedprice"),
+			Product:  extractString(row, "producttype", "product"),
 		})
 	}
 	return out, nil
 }
 
-func (c *Client) Holdings(ctx context.Context) ([]broker.Holding, error) {
-	token, err := c.interactiveToken(ctx)
-	if err != nil {
-		return nil, err
-	}
-	path := "/interactive/portfolio/holdings?" + url.Values{"clientID": {c.cfg.ClientCode}}.Encode()
-	respBody, err := c.do(ctx, http.MethodGet, path, nil, token)
+func (c *Client) Holdings(ctx context.Context, session broker.Session) ([]broker.Holding, error) {
+	body := map[string]any{"userid": session.ExternalUserID}
+	data, err := c.do(ctx, "/rest/report/v3/getdpholding", body, &session)
 	if err != nil {
 		return nil, fmt.Errorf("motilaloswal: fetching holdings: %w", err)
 	}
-	var env xtsEnvelope
-	if err := json.Unmarshal(respBody, &env); err != nil {
-		return nil, fmt.Errorf("motilaloswal: decoding holdings response: %w", err)
-	}
-	var result struct {
-		HoldingsList []struct {
-			TradingSymbol   string `json:"TradingSymbol"`
-			Quantity        string `json:"Quantity"`
-			AvgPrice        string `json:"AveragePrice"`
-			LastTradedPrice string `json:"LastTradedPrice"`
-		} `json:"holdingsList"`
-	}
-	if err := json.Unmarshal(env.Result, &result); err != nil {
-		zap.L().Debug("motilaloswal: unexpected holdings result shape", zap.ByteString("result", env.Result))
-		return nil, fmt.Errorf("motilaloswal: decoding holdings result: %w", err)
+
+	var rows []map[string]any
+	if err := json.Unmarshal(data, &rows); err != nil {
+		zap.L().Debug("motilaloswal: unexpected holdings shape", zap.ByteString("data", truncate(data, 500)))
+		return nil, fmt.Errorf("motilaloswal: decoding holdings: %w", err)
 	}
 
-	out := make([]broker.Holding, 0, len(result.HoldingsList))
-	for _, h := range result.HoldingsList {
+	out := make([]broker.Holding, 0, len(rows))
+	for _, row := range rows {
+		symbol := extractString(row, "symbol", "scripname", "isin")
+		if symbol == "" {
+			continue
+		}
 		out = append(out, broker.Holding{
-			Symbol:   bareTradingSymbol(h.TradingSymbol),
-			Qty:      parseFloatSafe(h.Quantity),
-			AvgPrice: parseFloatSafe(h.AvgPrice),
-			LTP:      parseFloatSafe(h.LastTradedPrice),
+			Symbol:   bareSymbol(symbol),
+			Qty:      extractFloat(row, "dpquantity", "quantity", "holdingquantity"),
+			AvgPrice: extractFloat(row, "averageprice", "buyavgprice", "avgprice"),
+			LTP:      extractFloat(row, "ltp", "lasttradedprice"),
 		})
 	}
 	return out, nil
 }
 
-func (c *Client) Balance(ctx context.Context) (broker.Balance, error) {
-	token, err := c.interactiveToken(ctx)
-	if err != nil {
-		return broker.Balance{}, err
-	}
-	path := "/interactive/user/balance?" + url.Values{"clientID": {c.cfg.ClientCode}}.Encode()
-	respBody, err := c.do(ctx, http.MethodGet, path, nil, token)
+func (c *Client) Balance(ctx context.Context, session broker.Session) (broker.Balance, error) {
+	body := map[string]any{"userid": session.ExternalUserID}
+	data, err := c.do(ctx, "/rest/report/v3/getreportmarginsummary", body, &session)
 	if err != nil {
 		return broker.Balance{}, fmt.Errorf("motilaloswal: fetching balance: %w", err)
 	}
-	var env xtsEnvelope
-	if err := json.Unmarshal(respBody, &env); err != nil {
-		return broker.Balance{}, fmt.Errorf("motilaloswal: decoding balance response: %w", err)
+
+	// Some MO report endpoints return a single object, others a one-element
+	// array for the same shape of data -- handle both.
+	var obj map[string]any
+	if err := json.Unmarshal(data, &obj); err != nil {
+		var rows []map[string]any
+		if err := json.Unmarshal(data, &rows); err != nil || len(rows) == 0 {
+			zap.L().Debug("motilaloswal: unexpected balance shape", zap.ByteString("data", truncate(data, 500)))
+			return broker.Balance{}, fmt.Errorf("motilaloswal: decoding balance")
+		}
+		obj = rows[0]
 	}
-	var result struct {
-		AvailableCash      string `json:"AvailableCash"`
-		MarginUsed         string `json:"MarginUtilized"`
-		NetMarginAvailable string `json:"NetMarginAvailable"`
-	}
-	if err := json.Unmarshal(env.Result, &result); err != nil {
-		zap.L().Debug("motilaloswal: unexpected balance result shape", zap.ByteString("result", env.Result))
-		return broker.Balance{}, fmt.Errorf("motilaloswal: decoding balance result: %w", err)
-	}
+
 	return broker.Balance{
-		AvailableCash: parseFloatSafe(result.AvailableCash),
-		MarginUsed:    parseFloatSafe(result.MarginUsed),
-		Total:         parseFloatSafe(result.NetMarginAvailable),
+		AvailableCash: extractFloat(obj, "availablecash", "cashavailable", "netavailablemargin"),
+		MarginUsed:    extractFloat(obj, "marginused", "utilizedmargin", "marginutilized"),
+		Total:         extractFloat(obj, "totalmargin", "netmarginavailable", "total"),
 	}, nil
 }
 
-func (c *Client) PlaceOrder(ctx context.Context, req broker.OrderRequest) (broker.OrderResult, error) {
-	token, err := c.interactiveToken(ctx)
-	if err != nil {
-		return broker.OrderResult{}, err
-	}
-	inst, err := c.resolveInstrument(ctx, req.Symbol)
+func (c *Client) PlaceOrder(ctx context.Context, session broker.Session, req broker.OrderRequest) (broker.OrderResult, error) {
+	scrip, err := c.resolveScrip(ctx, session, req.Symbol)
 	if err != nil {
 		return broker.OrderResult{}, err
 	}
 
 	product := req.Product
 	if product == "" {
-		product = "CNC" // delivery -- the safest default for a manual equity order
+		product = "DELIVERY" // equity-cash default -- MO's equivalent of a plain delivery buy
 	}
 
 	body := map[string]any{
-		"exchangeSegment":       inst.ExchangeSegment,
-		"exchangeInstrumentID":  inst.InstrumentID,
-		"orderSide":             strings.ToUpper(req.Side),
-		"orderType":             xtsOrderType(req.OrderType),
-		"productType":           product,
-		"orderQuantity":         req.Qty,
-		"limitPrice":            req.Price,
-		"stopPrice":             req.TriggerPrice,
-		"timeInForce":           "DAY",
-		"disclosedQuantity":     0,
-		"clientID":              c.cfg.ClientCode,
-		"orderUniqueIdentifier": fmt.Sprintf("rf-%d", time.Now().UnixNano()),
+		"exchange":          scrip.Exchange,
+		"symboltoken":       scrip.SymbolToken,
+		"buyorsell":         strings.ToUpper(req.Side),
+		"ordertype":         moOrderType(req.OrderType),
+		"producttype":       product,
+		"orderduration":     "DAY",
+		"price":             req.Price,
+		"triggerprice":      req.TriggerPrice,
+		"quantityinlot":     req.Qty,
+		"disclosedquantity": 0,
+		"amoorder":          "N",
+		"tag":               "ruleforge-manual",
 	}
-
-	respBody, err := c.do(ctx, http.MethodPost, "/interactive/orders", body, token)
+	data, err := c.do(ctx, "/rest/trans/v2/placeorder", body, &session)
 	if err != nil {
 		return broker.OrderResult{}, fmt.Errorf("motilaloswal: placing order: %w", err)
 	}
-	var env xtsEnvelope
-	if err := json.Unmarshal(respBody, &env); err != nil {
+
+	var obj map[string]any
+	if err := json.Unmarshal(data, &obj); err != nil {
+		zap.L().Debug("motilaloswal: unexpected place-order response shape", zap.ByteString("data", truncate(data, 500)))
 		return broker.OrderResult{}, fmt.Errorf("motilaloswal: decoding place-order response: %w", err)
 	}
-	var result struct {
-		AppOrderID json.Number `json:"AppOrderID"`
-	}
-	if err := json.Unmarshal(env.Result, &result); err != nil {
-		zap.L().Debug("motilaloswal: unexpected place-order result shape", zap.ByteString("result", env.Result))
-		return broker.OrderResult{}, fmt.Errorf("motilaloswal: decoding place-order result: %w", err)
+	uniqueOrderID := extractString(obj, "uniqueorderid", "orderid")
+	if uniqueOrderID == "" {
+		return broker.OrderResult{}, fmt.Errorf("motilaloswal: place-order response had no uniqueorderid")
 	}
 
 	return broker.OrderResult{
-		BrokerOrderID: result.AppOrderID.String(),
-		Status:        "submitted", // XTS confirms acceptance here; fill status comes via order book/callback
+		BrokerOrderID: uniqueOrderID,
+		Status:        "submitted", // MO confirms acceptance here; fill status comes via the order book
 	}, nil
 }
 
-func (c *Client) CancelOrder(ctx context.Context, brokerOrderID string) error {
-	token, err := c.interactiveToken(ctx)
-	if err != nil {
-		return err
+func (c *Client) CancelOrder(ctx context.Context, session broker.Session, brokerOrderID string) error {
+	body := map[string]any{
+		"uniqueorderid": brokerOrderID,
+		"userid":        session.ExternalUserID,
 	}
-	path := "/interactive/orders?" + url.Values{
-		"appOrderID": {brokerOrderID},
-		"clientID":   {c.cfg.ClientCode},
-	}.Encode()
-	_, err = c.do(ctx, http.MethodDelete, path, nil, token)
-	if err != nil {
+	if _, err := c.do(ctx, "/rest/trans/v2/cancelorder", body, &session); err != nil {
 		return fmt.Errorf("motilaloswal: cancelling order %s: %w", brokerOrderID, err)
 	}
 	return nil
 }
 
-func (c *Client) OrderBook(ctx context.Context) ([]broker.OrderResult, error) {
-	token, err := c.interactiveToken(ctx)
-	if err != nil {
-		return nil, err
-	}
-	path := "/interactive/orders?" + url.Values{"clientID": {c.cfg.ClientCode}}.Encode()
-	respBody, err := c.do(ctx, http.MethodGet, path, nil, token)
+func (c *Client) OrderBook(ctx context.Context, session broker.Session) ([]broker.OrderResult, error) {
+	body := map[string]any{"userid": session.ExternalUserID}
+	data, err := c.do(ctx, "/rest/book/v5/getorderbook", body, &session)
 	if err != nil {
 		return nil, fmt.Errorf("motilaloswal: fetching order book: %w", err)
 	}
-	var env xtsEnvelope
-	if err := json.Unmarshal(respBody, &env); err != nil {
-		return nil, fmt.Errorf("motilaloswal: decoding order book response: %w", err)
-	}
-	var rows []struct {
-		AppOrderID              json.Number `json:"AppOrderID"`
-		OrderStatus             string      `json:"OrderStatus"`
-		OrderQuantity           string      `json:"OrderQuantity"`
-		OrderAverageTradedPrice string      `json:"OrderAverageTradedPrice"`
-		CancelRejectReason      string      `json:"CancelRejectReason"`
-	}
-	if err := json.Unmarshal(env.Result, &rows); err != nil {
-		zap.L().Debug("motilaloswal: unexpected order book result shape", zap.ByteString("result", env.Result))
-		return nil, fmt.Errorf("motilaloswal: decoding order book result: %w", err)
+
+	var rows []map[string]any
+	if err := json.Unmarshal(data, &rows); err != nil {
+		zap.L().Debug("motilaloswal: unexpected order book shape", zap.ByteString("data", truncate(data, 500)))
+		return nil, fmt.Errorf("motilaloswal: decoding order book: %w", err)
 	}
 
 	out := make([]broker.OrderResult, 0, len(rows))
-	for _, r := range rows {
+	for _, row := range rows {
+		id := extractString(row, "uniqueorderid", "orderid")
+		if id == "" {
+			continue
+		}
 		out = append(out, broker.OrderResult{
-			BrokerOrderID: r.AppOrderID.String(),
-			Status:        r.OrderStatus,
-			FilledQty:     parseFloatSafe(r.OrderQuantity),
-			AvgPrice:      parseFloatSafe(r.OrderAverageTradedPrice),
-			Reason:        r.CancelRejectReason,
+			BrokerOrderID: id,
+			Status:        extractString(row, "orderstatus", "status"),
+			FilledQty:     extractFloat(row, "filledquantity", "tradedquantity"),
+			AvgPrice:      extractFloat(row, "averagetradedprice", "avgprice"),
+			Reason:        extractString(row, "rejectionreason", "reason"),
 		})
 	}
 	return out, nil
 }
 
-func xtsOrderType(platformType string) string {
+func moOrderType(platformType string) string {
 	switch platformType {
 	case "limit":
 		return "LIMIT"
 	case "stop":
-		return "STOPMARKET"
+		return "STOPLOSS"
 	default:
 		return "MARKET"
 	}
-}
-
-// bareTradingSymbol strips XTS's series suffix ("RELIANCE-EQ" -> "RELIANCE")
-// so positions/holdings key against the same bare symbols used everywhere
-// else in this codebase (see internal/marketdata.NSESymbols).
-func bareTradingSymbol(tradingSymbol string) string {
-	return strings.TrimSuffix(strings.ToUpper(tradingSymbol), "-EQ")
 }

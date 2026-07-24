@@ -44,12 +44,9 @@ func main() {
 	// broker.ErrNotImplemented until a real adapter is built for it.
 	broker.RegisterStubs()
 	broker.Register(motilaloswal.New(motilaloswal.Config{
-		BaseURL:              config.AppConfig.MotilalBaseURL,
-		AppKey:               config.AppConfig.MotilalAppKey,
-		AppSecret:            config.AppConfig.MotilalAppSecret,
-		InteractiveAPIKey:    config.AppConfig.MotilalInteractiveAPIKey,
-		InteractiveAPISecret: config.AppConfig.MotilalInteractiveAPISecret,
-		ClientCode:           config.AppConfig.MotilalClientCode,
+		AppKey:      config.AppConfig.MotilalAppKey,
+		AppSecret:   config.AppConfig.MotilalAppSecret,
+		Environment: config.AppConfig.MotilalEnvironment,
 	}))
 
 	// 5. Start the simulation engine now that the database is ready.

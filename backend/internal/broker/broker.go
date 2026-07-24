@@ -14,21 +14,57 @@ import (
 	"time"
 )
 
-// ErrNotConfigured is returned when a broker has no credentials at all.
+// ErrNotConfigured is returned when a broker has no app-level credentials
+// configured at all (e.g. Motilal Oswal with no MOTILAL_APP_KEY set).
 var ErrNotConfigured = errors.New("broker: not configured")
 
-// ErrTradingNotConfigured is returned by any account-shaped operation
-// (positions, holdings, balance, orders) when a broker has market-data
-// credentials but not trading credentials yet -- distinct from
-// ErrNotConfigured because for XTS-based brokers (Motilal Oswal) these are
-// two independent credential pairs, and market data can work while trading
-// stays disabled.
-var ErrTradingNotConfigured = errors.New("broker: trading credentials not configured yet")
+// ErrTradingNotConfigured is returned when a user hasn't connected this
+// broker (no valid Session/Credentials yet) -- e.g. calling Positions
+// before Login has ever succeeded for this connection.
+var ErrTradingNotConfigured = errors.New("broker: this connection hasn't completed login yet")
 
 // ErrNotImplemented is returned by every method on a broker that has no
 // real adapter yet -- a placeholder registered so the broker is selectable
 // ahead of a real integration being built (see stub.go).
 var ErrNotImplemented = errors.New("broker: not implemented for this broker yet")
+
+// Credentials is what a user supplies once, through the Connect flow (never
+// from env vars -- see models.BrokerCredential, which stores these
+// encrypted). Not every field applies to every broker; Motilal Oswal uses
+// all four (see internal/broker/motilaloswal).
+type Credentials struct {
+	ExternalUserID string // the broker's own account/client identifier
+	Password       string
+	// DOB is Motilal Oswal's "2FA" value (date of birth, dd/mm/yyyy).
+	// Renamed generically since other brokers may use a different
+	// second-factor value in this slot.
+	DOB string
+	// TOTPSecret is a base32 authenticator-app secret. When present, the
+	// adapter generates login codes itself (RFC 6238) for unattended daily
+	// re-auth; when empty, Login may fall back to an OTP-based flow if the
+	// broker supports one (not implemented for Motilal Oswal yet).
+	TOTPSecret string
+}
+
+// Session is what Login returns and every other method requires. Callers
+// (see api/handlers/broker.go's resolveSession) are responsible for
+// persisting it and re-calling Login via the stored Credentials once
+// ExpiresAt has passed -- adapters are stateless with respect to any single
+// user's session, since one adapter instance is shared process-wide across
+// every connected user.
+type Session struct {
+	Token     string
+	ExpiresAt time.Time
+	// ExternalUserID echoes Credentials.ExternalUserID -- several endpoints'
+	// request bodies redundantly require the client/user identifier
+	// alongside the auth headers.
+	ExternalUserID string
+	// Extra carries broker-specific secondary session state that doesn't
+	// fit "one token" -- e.g. Motilal Oswal needs both an authtoken (Token)
+	// and a separately-issued accesstoken (Extra["accesstoken"]) sent as
+	// distinct headers on every call.
+	Extra map[string]string
+}
 
 type Quote struct {
 	Symbol        string    `json:"symbol"`
@@ -93,23 +129,28 @@ type OrderResult struct {
 	Reason        string  `json:"reason"`
 }
 
-// Broker is the platform's single broker adapter contract.
+// Broker is the platform's single broker adapter contract. Every method
+// past Login takes the Session it returned -- for brokers like Motilal
+// Oswal, even market data requires a completed per-user login, so there is
+// no "server-wide" credential path the way a pure market-data vendor
+// (see internal/livemarket) can have.
 type Broker interface {
 	Code() string
 	DisplayName() string
 
-	// Connect establishes/validates a session. Called when a user connects
-	// the broker, and safe to call again to re-validate credentials.
-	Connect(ctx context.Context) error
+	// Login authenticates with the given per-user Credentials and returns a
+	// Session. Called on Connect, and again internally by callers whenever
+	// a cached Session has expired.
+	Login(ctx context.Context, creds Credentials) (Session, error)
 
-	Quotes(ctx context.Context, symbols []string) (map[string]Quote, error)
-	Candles(ctx context.Context, symbol string, interval string, outputSize int) ([]Candle, error)
+	Quotes(ctx context.Context, session Session, symbols []string) (map[string]Quote, error)
+	Candles(ctx context.Context, session Session, symbol string, interval string, outputSize int) ([]Candle, error)
 
-	Positions(ctx context.Context) ([]Position, error)
-	Holdings(ctx context.Context) ([]Holding, error)
-	Balance(ctx context.Context) (Balance, error)
+	Positions(ctx context.Context, session Session) ([]Position, error)
+	Holdings(ctx context.Context, session Session) ([]Holding, error)
+	Balance(ctx context.Context, session Session) (Balance, error)
 
-	PlaceOrder(ctx context.Context, req OrderRequest) (OrderResult, error)
-	CancelOrder(ctx context.Context, brokerOrderID string) error
-	OrderBook(ctx context.Context) ([]OrderResult, error)
+	PlaceOrder(ctx context.Context, session Session, req OrderRequest) (OrderResult, error)
+	CancelOrder(ctx context.Context, session Session, brokerOrderID string) error
+	OrderBook(ctx context.Context, session Session) ([]OrderResult, error)
 }

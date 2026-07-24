@@ -131,11 +131,33 @@ func synthesizeQuote(symbol string, ts time.Time) Quote {
 	if prevPrice > 0 {
 		changePct = (change / prevPrice) * 100
 	}
+
+	// Open/High/Low: derived from the last 24 hourly synthetic bars rather
+	// than left at zero -- a manual-trade decision needs today's range, and
+	// this is the one quote shape (unlike Candles) that previously had no
+	// way to show it at all when running without a live provider.
+	open, high, low := price, price, price
+	if bars := marketdata.GetCandlesAny(symbol, 24, 60*60*1000); len(bars) > 0 {
+		open = bars[0].Open
+		high, low = bars[0].High, bars[0].Low
+		for _, b := range bars[1:] {
+			if b.High > high {
+				high = b.High
+			}
+			if b.Low < low {
+				low = b.Low
+			}
+		}
+	}
+
 	return Quote{
 		Symbol:        symbol,
 		Price:         price,
 		Change:        change,
 		ChangePercent: changePct,
+		Open:          open,
+		High:          high,
+		Low:           low,
 		PreviousClose: prevPrice,
 		Timestamp:     ts,
 		Source:        "synthetic",
@@ -169,14 +191,23 @@ func (s *Service) Quotes(ctx context.Context, symbols []string) (map[string]Quot
 		return result, nil
 	}
 
-	if !s.limiter.allow(float64(len(needFetch))) {
-		for _, sym := range needFetch {
+	// Tokens are consumed per-symbol (see rateLimiter doc comment), so a
+	// batch that partially exceeds capacity should still admit as many
+	// symbols as there are tokens for, not fail the whole batch.
+	var admitted []string
+	for _, sym := range needFetch {
+		if s.limiter.allow(1) {
+			admitted = append(admitted, sym)
+		} else {
 			result[sym] = synthesizeQuote(sym, now)
 		}
+	}
+
+	if len(admitted) == 0 {
 		return result, nil
 	}
 
-	live, err := s.provider.Quotes(ctx, needFetch)
+	live, err := s.provider.Quotes(ctx, admitted)
 	if err != nil {
 		// Any provider error (rate limited, not configured, network
 		// blip, unexpected upstream shape) degrades to synthetic per
@@ -186,7 +217,7 @@ func (s *Service) Quotes(ctx context.Context, symbols []string) (map[string]Quot
 	}
 
 	s.mu.Lock()
-	for _, sym := range needFetch {
+	for _, sym := range admitted {
 		if q, ok := live[sym]; ok {
 			s.quoteCache[sym] = cachedQuote{quote: q, expiresAt: now.Add(s.quoteTTL)}
 			result[sym] = q

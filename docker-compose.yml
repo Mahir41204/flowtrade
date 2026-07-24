@@ -41,17 +41,17 @@ services:
       # fine too, it just runs on synthetic data (see backend/.env.example).
       TWELVE_DATA_API_KEY: ${TWELVE_DATA_API_KEY:-7ae9f85193f147f1b20a4f6189243088}
       # Motilal Oswal broker integration -- unlike the two defaults above,
-      # these have NO committed fallback: they're real brokerage
-      # credentials, not a free-tier demo key. Set them in your shell or a
-      # root-level .env next to this file before `docker compose up`; unset
-      # is fine too, MO integration just stays unconfigured (see
-      # backend/.env.example).
-      MOTILAL_BASE_URL: ${MOTILAL_BASE_URL:-}
+      # these have NO committed fallback: they're real vendor credentials
+      # and a real encryption key, not a free-tier demo key. Set them in
+      # your shell or a root-level .env next to this file before
+      # `docker compose up`; unset is fine too, MO integration just stays
+      # unconfigured (see backend/.env.example). Per-user MO login
+      # credentials (userid/password/2FA/TOTP) are never env vars -- they're
+      # entered through the in-app broker Connect flow.
       MOTILAL_APP_KEY: ${MOTILAL_APP_KEY:-}
       MOTILAL_APP_SECRET: ${MOTILAL_APP_SECRET:-}
-      MOTILAL_INTERACTIVE_API_KEY: ${MOTILAL_INTERACTIVE_API_KEY:-}
-      MOTILAL_INTERACTIVE_API_SECRET: ${MOTILAL_INTERACTIVE_API_SECRET:-}
-      MOTILAL_CLIENT_CODE: ${MOTILAL_CLIENT_CODE:-}
+      MOTILAL_ENVIRONMENT: ${MOTILAL_ENVIRONMENT:-uat}
+      CREDENTIAL_ENCRYPTION_KEY: ${CREDENTIAL_ENCRYPTION_KEY:-}
     ports:
       - "3000:3000"
 

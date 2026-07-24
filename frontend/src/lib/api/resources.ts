@@ -130,12 +130,32 @@ export const positionsApi = {
     apiRequest<Position[]>("/api/positions", { query: { portfolio_id: portfolioId } }),
 };
 
+/** Motilal Oswal login fields, captured in-app (never env vars) -- see
+ * models.BrokerCredential, encrypted at rest server-side. */
+export interface MotilalOswalLogin {
+  externalUserId: string;
+  password: string;
+  dob: string;
+  totpSecret: string;
+}
+
 export const brokersApi = {
   list: async () => (await apiRequest<BrokerConnection[]>("/api/brokers")).map(mapBrokerConnection),
-  connect: (broker: BrokerKind, accountLabel: string) =>
+  connect: (broker: BrokerKind, accountLabel: string, motilalLogin?: MotilalOswalLogin) =>
     apiRequest<BrokerConnection>("/api/brokers", {
       method: "POST",
-      body: { broker, accountLabel },
+      body: {
+        broker,
+        accountLabel,
+        ...(motilalLogin
+          ? {
+              external_user_id: motilalLogin.externalUserId,
+              password: motilalLogin.password,
+              dob: motilalLogin.dob,
+              totp_secret: motilalLogin.totpSecret,
+            }
+          : {}),
+      },
     }).then(mapBrokerConnection),
   disconnect: (id: string) =>
     apiRequest<{ success: boolean }>(`/api/brokers/${id}`, { method: "DELETE" }),
@@ -148,14 +168,16 @@ export const brokersApi = {
 };
 
 /** Motilal Oswal's own market data -- separate from marketApi (TwelveData/
- * synthetic, see /api/market/*): this hits MO's Market Data API directly. */
+ * synthetic, see /api/market/*): this hits MO's Market Data API directly.
+ * Scoped to a specific connection -- MO requires a per-user login for
+ * market data too, there's no connection-less server-wide path. */
 export const motilalApi = {
-  quotes: (symbols: string[]) =>
-    apiRequest<Record<string, BrokerQuote>>("/api/brokers/motilal-oswal/quotes", {
+  quotes: (connectionId: string, symbols: string[]) =>
+    apiRequest<Record<string, BrokerQuote>>(`/api/brokers/${connectionId}/quotes`, {
       query: { symbols: symbols.join(",") },
     }),
-  candles: (symbol: string, interval = "1day", outputsize = 30) =>
-    apiRequest<BrokerCandle[]>("/api/brokers/motilal-oswal/candles", {
+  candles: (connectionId: string, symbol: string, interval = "1day", outputsize = 30) =>
+    apiRequest<BrokerCandle[]>(`/api/brokers/${connectionId}/candles`, {
       query: { symbol, interval, outputsize },
     }),
 };

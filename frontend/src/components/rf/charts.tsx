@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { AreaChart, Area, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { marketFeed } from "@/lib/providers/market/simulated";
-import { marketApi } from "@/lib/api/resources";
+import { marketApi, motilalApi } from "@/lib/api/resources";
 import type { Candle } from "@/lib/providers/market/types";
 
 export function PriceSpark({
@@ -228,6 +228,104 @@ export function LivePriceChart({
           stroke="oklch(0.78 0.13 170)"
           strokeWidth={2}
           fill="url(#live-pc)"
+        />
+      </AreaChart>
+    </ResponsiveContainer>
+  );
+}
+
+/**
+ * Motilal Oswal-backed chart for the Manual Trade page's NIFTY 50 universe
+ * (see routes/_authenticated/app/trade.tsx). Deliberately separate from
+ * LivePriceChart above: that one reads TwelveData/synthetic via
+ * GET /api/market/candles, which doesn't carry NSE equities on its free
+ * tier -- this reads real data via the connected broker instead
+ * (GET /api/brokers/:id/candles), and requires a connectionId because MO
+ * needs a completed per-user login for market data, not just an API key.
+ */
+export function MotilalPriceChart({
+  connectionId,
+  symbol,
+  height = 320,
+}: {
+  connectionId: string;
+  symbol: string;
+  height?: number;
+}) {
+  const { data, isLoading, error } = useQuery({
+    queryKey: ["motilal-candles", connectionId, symbol],
+    queryFn: () => motilalApi.candles(connectionId, symbol, "1day", 60),
+  });
+  const candles = data ?? [];
+
+  if (isLoading) {
+    return (
+      <div
+        style={{ height }}
+        className="flex items-center justify-center text-xs text-muted-foreground"
+      >
+        Loading chart…
+      </div>
+    );
+  }
+  if (error || candles.length === 0) {
+    return (
+      <div
+        style={{ height }}
+        className="flex items-center justify-center text-xs text-muted-foreground"
+      >
+        No chart data available yet for {symbol}.
+      </div>
+    );
+  }
+
+  return (
+    <ResponsiveContainer width="100%" height={height}>
+      <AreaChart
+        data={candles.map((c) => ({
+          ts: new Date(c.time).toLocaleDateString("en-IN"),
+          v: c.close,
+        }))}
+        margin={{ left: 8, right: 8, top: 8, bottom: 0 }}
+      >
+        <defs>
+          <linearGradient id="mo-pc" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stopColor="oklch(0.78 0.13 170)" stopOpacity={0.35} />
+            <stop offset="100%" stopColor="oklch(0.78 0.13 170)" stopOpacity={0} />
+          </linearGradient>
+        </defs>
+        <XAxis
+          dataKey="ts"
+          stroke="oklch(0.5 0.02 260)"
+          fontSize={10}
+          tickLine={false}
+          axisLine={false}
+          interval={Math.max(1, Math.floor(candles.length / 6))}
+        />
+        <YAxis
+          stroke="oklch(0.5 0.02 260)"
+          fontSize={10}
+          tickLine={false}
+          axisLine={false}
+          domain={["auto", "auto"]}
+          width={50}
+        />
+        <Tooltip
+          contentStyle={{
+            background: "oklch(0.21 0.013 260)",
+            border: "1px solid oklch(1 0 0 / 12%)",
+            borderRadius: 8,
+            fontSize: 12,
+          }}
+          labelStyle={{ color: "oklch(0.66 0.02 260)" }}
+          formatter={(v: number) => [`₹${v.toFixed(2)}`, "Close"]}
+        />
+        <Area
+          type="monotone"
+          dataKey="v"
+          stroke="oklch(0.78 0.13 170)"
+          strokeWidth={2}
+          fill="url(#mo-pc)"
         />
       </AreaChart>
     </ResponsiveContainer>
