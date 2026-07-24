@@ -1,0 +1,255 @@
+import { apiRequest, tokenStore } from "./http";
+import type {
+  User,
+  Portfolio,
+  PortfolioHistoryPoint,
+  Position,
+  BrokerConnection,
+  BrokerKind,
+  BrokerAccount,
+  BrokerQuote,
+  BrokerCandle,
+  RiskSettings,
+  Strategy,
+  UserStrategyFavorite,
+  Automation,
+  Order,
+  Trade,
+  Notification,
+  RiskEvent,
+  ManualTradeResult,
+  AdminDashboard,
+  LiveQuote,
+  LiveCandle,
+  WatchlistItem,
+} from "./types";
+
+/** Safely parse a field the Go API sends as a raw JSON string (jsonb columns are typed `string` in Go). */
+function parseJsonField<T>(raw: unknown, fallback: T): T {
+  if (typeof raw !== "string" || raw === "") return fallback;
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+function mapStrategy(s: Strategy): Strategy {
+  return {
+    ...s,
+    config: parseJsonField(s.config, {}),
+    stats: parseJsonField(s.stats, {}),
+  };
+}
+
+function mapAutomation(a: Automation): Automation {
+  return {
+    ...a,
+    risk_config: parseJsonField(a.risk_config, {}),
+    strategies: a.strategies ? mapStrategy(a.strategies) : a.strategies,
+  };
+}
+
+function mapTrade(t: Trade): Trade {
+  return { ...t, explanation: parseJsonField(t.explanation, {}) };
+}
+
+function mapNotification(n: Notification): Notification {
+  return { ...n, meta: parseJsonField(n.meta, null) };
+}
+
+function mapRiskEvent(e: RiskEvent): RiskEvent {
+  return { ...e, payload: parseJsonField(e.payload, null) };
+}
+
+function mapBrokerConnection(b: BrokerConnection): BrokerConnection {
+  return { ...b, permissions: parseJsonField(b.permissions, ["read"]) };
+}
+
+export const authApi = {
+  async register(email: string, password: string, fullName?: string) {
+    const data = await apiRequest<{
+      access_token: string;
+      refresh_token: string;
+      user: { id: string; email: string; role: string };
+    }>("/api/auth/register", {
+      method: "POST",
+      body: { email, password, full_name: fullName },
+      anonymous: true,
+    });
+    tokenStore.set(data.access_token, data.refresh_token);
+    return data.user;
+  },
+
+  async login(email: string, password: string) {
+    const data = await apiRequest<{
+      access_token: string;
+      refresh_token: string;
+      user: { id: string; email: string; role: string };
+    }>("/api/auth/login", {
+      method: "POST",
+      body: { email, password },
+      anonymous: true,
+    });
+    tokenStore.set(data.access_token, data.refresh_token);
+    return data.user;
+  },
+
+  logout() {
+    tokenStore.clear();
+  },
+
+  isAuthenticated() {
+    return !!tokenStore.getAccess();
+  },
+};
+
+export const userApi = {
+  async me() {
+    const [me, profile] = await Promise.all([
+      apiRequest<{ user_id: string; role: string }>("/api/me"),
+      apiRequest<Omit<User, "id" | "role">>("/api/user/profile"),
+    ]);
+    const user: User = { ...profile, id: me.user_id, role: me.role };
+    return user;
+  },
+
+  updateProfile(updates: { full_name?: string; risk_profile?: string }) {
+    return apiRequest<User>("/api/user/profile", { method: "POST", body: updates });
+  },
+};
+
+export const portfoliosApi = {
+  list: () => apiRequest<Portfolio[]>("/api/portfolios"),
+  paper: () => apiRequest<Portfolio>("/api/portfolios/paper"),
+  history: () => apiRequest<PortfolioHistoryPoint[]>("/api/portfolios/history"),
+};
+
+export const positionsApi = {
+  list: (portfolioId?: string) =>
+    apiRequest<Position[]>("/api/positions", { query: { portfolio_id: portfolioId } }),
+};
+
+export const brokersApi = {
+  list: async () => (await apiRequest<BrokerConnection[]>("/api/brokers")).map(mapBrokerConnection),
+  connect: (broker: BrokerKind, accountLabel: string) =>
+    apiRequest<BrokerConnection>("/api/brokers", {
+      method: "POST",
+      body: { broker, accountLabel },
+    }).then(mapBrokerConnection),
+  disconnect: (id: string) =>
+    apiRequest<{ success: boolean }>(`/api/brokers/${id}`, { method: "DELETE" }),
+  account: (id: string) => apiRequest<BrokerAccount>(`/api/brokers/${id}/account`),
+  toggleAutoTrading: (id: string, enabled: boolean) =>
+    apiRequest<BrokerConnection>(`/api/brokers/${id}/auto-trading`, {
+      method: "PATCH",
+      body: { enabled },
+    }).then(mapBrokerConnection),
+};
+
+/** Motilal Oswal's own market data -- separate from marketApi (TwelveData/
+ * synthetic, see /api/market/*): this hits MO's Market Data API directly. */
+export const motilalApi = {
+  quotes: (symbols: string[]) =>
+    apiRequest<Record<string, BrokerQuote>>("/api/brokers/motilal-oswal/quotes", {
+      query: { symbols: symbols.join(",") },
+    }),
+  candles: (symbol: string, interval = "1day", outputsize = 30) =>
+    apiRequest<BrokerCandle[]>("/api/brokers/motilal-oswal/candles", {
+      query: { symbol, interval, outputsize },
+    }),
+};
+
+export const riskApi = {
+  get: () => apiRequest<RiskSettings>("/api/risk"),
+  update: (settings: RiskSettings) =>
+    apiRequest<RiskSettings>("/api/risk", { method: "POST", body: settings }),
+};
+
+export const strategiesApi = {
+  listPublic: async () => (await apiRequest<Strategy[]>("/api/strategies")).map(mapStrategy),
+  getById: (id: string) => apiRequest<Strategy>(`/api/strategies/${id}`).then(mapStrategy),
+  favorites: () => apiRequest<UserStrategyFavorite[]>("/api/strategies/favorites"),
+  toggleFavorite: (strategyId: string) =>
+    apiRequest<{ isFavorite: boolean }>("/api/strategies/favorites/toggle", {
+      method: "POST",
+      body: { strategyId },
+    }),
+};
+
+export const automationsApi = {
+  list: async () => (await apiRequest<Automation[]>("/api/automations")).map(mapAutomation),
+  create: (input: {
+    strategy_id: string;
+    broker_connection_id?: string | null;
+    mode: "paper" | "live_sim";
+    capital: number;
+    risk_config?: Record<string, unknown>;
+  }) =>
+    apiRequest<Automation>("/api/automations", {
+      method: "POST",
+      body: {
+        ...input,
+        risk_config: input.risk_config ? JSON.stringify(input.risk_config) : undefined,
+      },
+    }).then(mapAutomation),
+  updateStatus: (id: string, status: "running" | "paused" | "stopped") =>
+    apiRequest<Automation>(`/api/automations/${id}/status`, { method: "PATCH", body: { status } }),
+};
+
+export const tradesApi = {
+  list: async (opts: { mode?: string; limit?: number } = {}) =>
+    (await apiRequest<Trade[]>("/api/trades", { query: opts })).map(mapTrade),
+  placeManual: (input: {
+    symbol: string;
+    side: "buy" | "sell";
+    qty: number;
+    order_type: "market" | "limit" | "stop";
+    limit_price?: number;
+    broker_connection_id?: string | null;
+  }) => apiRequest<ManualTradeResult>("/api/trades/manual", { method: "POST", body: input }),
+};
+
+export const ordersApi = {
+  list: (opts: { mode?: string; limit?: number } = {}) =>
+    apiRequest<Order[]>("/api/orders", { query: opts }),
+};
+
+export const notificationsApi = {
+  list: async () => (await apiRequest<Notification[]>("/api/notifications")).map(mapNotification),
+  markAllRead: () =>
+    apiRequest<{ success: boolean }>("/api/notifications/mark-read", { method: "POST" }),
+};
+
+export const adminApi = {
+  dashboard: () => apiRequest<AdminDashboard>("/api/admin/dashboard"),
+  automations: async () =>
+    (await apiRequest<Automation[]>("/api/admin/automations")).map(mapAutomation),
+  trades: async () => (await apiRequest<Trade[]>("/api/admin/trades")).map(mapTrade),
+  brokers: async () =>
+    (await apiRequest<BrokerConnection[]>("/api/admin/brokers")).map(mapBrokerConnection),
+  riskEvents: async () =>
+    (await apiRequest<RiskEvent[]>("/api/admin/risk-events")).map(mapRiskEvent),
+  haltAutomations: () =>
+    apiRequest<{ success: boolean }>("/api/admin/halt-automations", { method: "POST" }),
+};
+
+export const marketApi = {
+  quote: (symbol: string) => apiRequest<LiveQuote>("/api/market/quote", { query: { symbol } }),
+  quotes: (symbols: string[]) =>
+    apiRequest<Record<string, LiveQuote>>("/api/market/quotes", {
+      query: { symbols: symbols.join(",") },
+    }),
+  candles: (symbol: string, interval = "1min", outputsize = 30) =>
+    apiRequest<LiveCandle[]>("/api/market/candles", {
+      query: { symbol, interval, outputsize },
+    }),
+};
+
+export const watchlistApi = {
+  list: () => apiRequest<WatchlistItem[]>("/api/watchlist"),
+  add: (symbol: string, notes?: string) =>
+    apiRequest<WatchlistItem>("/api/watchlist", { method: "POST", body: { symbol, notes } }),
+  remove: (symbol: string) =>
+    apiRequest<{ success: boolean }>(`/api/watchlist/${symbol}`, { method: "DELETE" }),
+};

@@ -1,0 +1,86 @@
+package handlers
+
+import (
+	"net/http"
+	"ruleforge/internal/database"
+	"ruleforge/internal/models"
+	"ruleforge/internal/risk"
+
+	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
+)
+
+type RiskHandler struct{}
+
+func (h *RiskHandler) GetSettings(c *gin.Context) {
+	userID, _ := c.Get("user_id")
+
+	var settings models.RiskSetting
+	err := database.DB.Where("user_id = ?", userID).First(&settings).Error
+	if err != nil {
+		// No settings row yet -- return the Balanced profile's defaults
+		// (Section 13) rather than a partially zero-valued struct. Not
+		// persisted here; UpdateSettings/first trade creates the real row.
+		settings = risk.DefaultRiskSetting(userID.(uuid.UUID), risk.ProfileBalanced)
+	}
+
+	c.JSON(http.StatusOK, settings)
+}
+
+// UpdateRiskSettingsRequest is deliberately separate from models.RiskSetting
+// (same pattern as UpdateProfile's inline struct): binding it directly to
+// the DB model previously let a client set any risk guard to any value at
+// all -- e.g. `{"max_daily_loss_pct": 100000}` -- which defeats the purpose
+// of a risk engine meant to protect the user from themselves. Every field
+// here has a bound that reflects what the value actually means.
+type UpdateRiskSettingsRequest struct {
+	RiskProfile                   string  `json:"risk_profile" binding:"omitempty,oneof=conservative balanced aggressive institutional growth income capital_preservation swing momentum long_term_investing"`
+	MaxDailyLossPct               float64 `json:"max_daily_loss_pct" binding:"required,gt=0,lte=20"`
+	MaxWeeklyLossPct              float64 `json:"max_weekly_loss_pct" binding:"required,gt=0,lte=40"`
+	MaxMonthlyLossPct             float64 `json:"max_monthly_loss_pct" binding:"required,gt=0,lte=60"`
+	MaxPositionPct                float64 `json:"max_position_pct" binding:"required,gt=0,lte=100"`
+	MaxSectorPct                  float64 `json:"max_sector_pct" binding:"required,gt=0,lte=100"`
+	CashReservePct                float64 `json:"cash_reserve_pct" binding:"gte=0,lte=100"`
+	MaxOpenPositions              int     `json:"max_open_positions" binding:"required,gte=1,lte=50"`
+	LeverageAllowed               bool    `json:"leverage_allowed"`
+	RiskPerTradePct               float64 `json:"risk_per_trade_pct" binding:"required,gt=0,lte=10"`
+	CorrelationThreshold          float64 `json:"correlation_threshold" binding:"gte=0,lte=1"`
+	MaxCorrelatedPositions        int     `json:"max_correlated_positions" binding:"required,gte=1,lte=20"`
+	AccountAutoSuspendDrawdownPct float64 `json:"account_auto_suspend_drawdown_pct" binding:"required,gt=0,lte=80"`
+	KillSwitch                    bool    `json:"kill_switch"`
+}
+
+func (h *RiskHandler) UpdateSettings(c *gin.Context) {
+	userID, _ := c.Get("user_id")
+
+	var req UpdateRiskSettingsRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+
+	updates := models.RiskSetting{
+		UserID:                        userID.(uuid.UUID),
+		RiskProfile:                   req.RiskProfile,
+		MaxDailyLossPct:               req.MaxDailyLossPct,
+		MaxWeeklyLossPct:              req.MaxWeeklyLossPct,
+		MaxMonthlyLossPct:             req.MaxMonthlyLossPct,
+		MaxPositionPct:                req.MaxPositionPct,
+		MaxSectorPct:                  req.MaxSectorPct,
+		CashReservePct:                req.CashReservePct,
+		MaxOpenPositions:              req.MaxOpenPositions,
+		LeverageAllowed:               req.LeverageAllowed,
+		RiskPerTradePct:               req.RiskPerTradePct,
+		CorrelationThreshold:          req.CorrelationThreshold,
+		MaxCorrelatedPositions:        req.MaxCorrelatedPositions,
+		AccountAutoSuspendDrawdownPct: req.AccountAutoSuspendDrawdownPct,
+		KillSwitch:                    req.KillSwitch,
+	}
+
+	if err := database.DB.Save(&updates).Error; err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to update risk settings"})
+		return
+	}
+
+	c.JSON(http.StatusOK, updates)
+}

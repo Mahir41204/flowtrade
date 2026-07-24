@@ -1,0 +1,90 @@
+package unit
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"time"
+
+	"ruleforge/internal/api/middleware"
+
+	"github.com/gin-gonic/gin"
+)
+
+func newTestRouter(mw gin.HandlerFunc) *gin.Engine {
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	r.Use(mw)
+	r.GET("/thing", func(c *gin.Context) { c.JSON(http.StatusOK, gin.H{"ok": true}) })
+	return r
+}
+
+func doRequestFrom(r *gin.Engine, ip string) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(http.MethodGet, "/thing", nil)
+	req.RemoteAddr = ip + ":12345"
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	return w
+}
+
+func TestRateLimitAllowsUpToTheLimit(t *testing.T) {
+	r := newTestRouter(middleware.RateLimit(3, time.Minute))
+
+	for i := 1; i <= 3; i++ {
+		w := doRequestFrom(r, "203.0.113.1")
+		if w.Code != http.StatusOK {
+			t.Fatalf("request %d: status = %d, want 200 (limit not yet reached)", i, w.Code)
+		}
+	}
+}
+
+func TestRateLimitBlocksOverTheLimit(t *testing.T) {
+	r := newTestRouter(middleware.RateLimit(3, time.Minute))
+
+	for i := 1; i <= 3; i++ {
+		doRequestFrom(r, "203.0.113.2")
+	}
+	w := doRequestFrom(r, "203.0.113.2")
+	if w.Code != http.StatusTooManyRequests {
+		t.Fatalf("4th request: status = %d, want 429", w.Code)
+	}
+}
+
+func TestRateLimitTracksIPsIndependently(t *testing.T) {
+	r := newTestRouter(middleware.RateLimit(1, time.Minute))
+
+	w1 := doRequestFrom(r, "203.0.113.10")
+	if w1.Code != http.StatusOK {
+		t.Fatalf("first IP's first request: status = %d, want 200", w1.Code)
+	}
+	// Same IP again should now be blocked...
+	w2 := doRequestFrom(r, "203.0.113.10")
+	if w2.Code != http.StatusTooManyRequests {
+		t.Fatalf("first IP's second request: status = %d, want 429", w2.Code)
+	}
+	// ...but a different IP must not be affected by the first IP's usage.
+	w3 := doRequestFrom(r, "203.0.113.11")
+	if w3.Code != http.StatusOK {
+		t.Fatalf("second IP's first request: status = %d, want 200 (must not share the first IP's bucket)", w3.Code)
+	}
+}
+
+func TestRateLimitResetsAfterTheWindowElapses(t *testing.T) {
+	r := newTestRouter(middleware.RateLimit(1, 50*time.Millisecond))
+
+	w1 := doRequestFrom(r, "203.0.113.20")
+	if w1.Code != http.StatusOK {
+		t.Fatalf("first request: status = %d, want 200", w1.Code)
+	}
+	w2 := doRequestFrom(r, "203.0.113.20")
+	if w2.Code != http.StatusTooManyRequests {
+		t.Fatalf("second request (same window): status = %d, want 429", w2.Code)
+	}
+
+	time.Sleep(75 * time.Millisecond)
+
+	w3 := doRequestFrom(r, "203.0.113.20")
+	if w3.Code != http.StatusOK {
+		t.Fatalf("request after window reset: status = %d, want 200", w3.Code)
+	}
+}

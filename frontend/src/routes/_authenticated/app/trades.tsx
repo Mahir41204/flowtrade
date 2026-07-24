@@ -1,0 +1,194 @@
+import { createFileRoute } from "@tanstack/react-router";
+import { useState } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { tradesApi } from "@/lib/api/resources";
+import { useAuthUser } from "@/lib/use-auth";
+import { PageBody, PageHeader, Section, Empty } from "@/components/rf/primitives";
+import { inr, relTime } from "@/lib/format";
+import { X } from "lucide-react";
+
+export const Route = createFileRoute("/_authenticated/app/trades")({
+  component: Trades,
+});
+
+function Trades() {
+  const { user } = useAuthUser();
+  const [modeFilter, setModeFilter] = useState<string>("all");
+  const [side, setSide] = useState<string>("all");
+  const [selected, setSelected] = useState<string | null>(null);
+
+  const { data: trades } = useQuery({
+    queryKey: ["trades-full", user?.id],
+    queryFn: () => tradesApi.list({ limit: 200 }),
+    enabled: !!user,
+  });
+
+  const filtered = (trades ?? []).filter(
+    (t) => (modeFilter === "all" || t.mode === modeFilter) && (side === "all" || t.side === side),
+  );
+  const selectedTrade = filtered.find((t) => t.id === selected);
+  const exp = selectedTrade?.explanation;
+
+  return (
+    <>
+      <PageHeader
+        title="Trade history"
+        subtitle="Every trade the engine made, with a full explanation."
+      />
+      <PageBody>
+        <div className="flex items-center gap-2 text-sm">
+          <select
+            value={modeFilter}
+            onChange={(e) => setModeFilter(e.target.value)}
+            className="rounded-md border border-input bg-surface px-3 py-1.5"
+          >
+            <option value="all">All modes</option>
+            <option value="paper">Paper</option>
+            <option value="live_sim">Live-sim</option>
+          </select>
+          <select
+            value={side}
+            onChange={(e) => setSide(e.target.value)}
+            className="rounded-md border border-input bg-surface px-3 py-1.5"
+          >
+            <option value="all">Buy & Sell</option>
+            <option value="buy">Buy only</option>
+            <option value="sell">Sell only</option>
+          </select>
+        </div>
+
+        <Section title={`${filtered.length} trades`}>
+          {filtered.length > 0 ? (
+            <div className="overflow-x-auto">
+              <table className="w-full text-sm">
+                <thead className="text-xs uppercase text-muted-foreground">
+                  <tr>
+                    <th className="px-5 py-3 text-left">Symbol</th>
+                    <th className="px-5 py-3">Side</th>
+                    <th className="px-5 py-3 text-right">Qty</th>
+                    <th className="px-5 py-3 text-right">Price</th>
+                    <th className="px-5 py-3 text-right">P/L</th>
+                    <th className="px-5 py-3">Mode</th>
+                    <th className="px-5 py-3 text-right">When</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-border">
+                  {filtered.map((t) => (
+                    <tr
+                      key={t.id}
+                      onClick={() => setSelected(t.id)}
+                      className="cursor-pointer hover:bg-surface-2"
+                    >
+                      <td className="px-5 py-3 font-medium">{t.symbol}</td>
+                      <td
+                        className={`px-5 py-3 uppercase ${t.side === "buy" ? "text-success" : "text-destructive"}`}
+                      >
+                        {t.side}
+                      </td>
+                      <td className="num px-5 py-3 text-right">{Number(t.qty)}</td>
+                      <td className="num px-5 py-3 text-right">₹{Number(t.price).toFixed(2)}</td>
+                      <td
+                        className={`num px-5 py-3 text-right ${Number(t.pnl) >= 0 ? "text-success" : "text-destructive"}`}
+                      >
+                        {Number(t.pnl) === 0
+                          ? "—"
+                          : inr(Number(t.pnl), { sign: true, compact: true })}
+                      </td>
+                      <td className="px-5 py-3 text-xs uppercase text-muted-foreground">
+                        {t.mode.replace("_", "-")}
+                      </td>
+                      <td className="px-5 py-3 text-right text-xs text-muted-foreground">
+                        {relTime(t.executed_at)}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ) : (
+            <Empty
+              title="No trades yet"
+              body="Deploy an automation or place a manual order to populate this list."
+            />
+          )}
+        </Section>
+
+        {selectedTrade && exp && (
+          <div
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
+            onClick={() => setSelected(null)}
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-lg rounded-xl border border-border bg-card p-6"
+            >
+              <div className="mb-4 flex items-center justify-between">
+                <p className="text-lg font-semibold">
+                  {selectedTrade.side.toUpperCase()} {Number(selectedTrade.qty)}{" "}
+                  {selectedTrade.symbol} @ ₹{Number(selectedTrade.price).toFixed(2)}
+                </p>
+                <button onClick={() => setSelected(null)}>
+                  <X className="h-5 w-5" />
+                </button>
+              </div>
+              <div className="space-y-4 text-sm">
+                <div>
+                  <p className="text-xs uppercase text-muted-foreground">Strategy</p>
+                  <p>{exp.strategy ?? "Manual"}</p>
+                </div>
+                <div>
+                  <p className="text-xs uppercase text-muted-foreground">Why this trade</p>
+                  <p>{exp.reason}</p>
+                  <p className="mt-1 text-xs text-muted-foreground">
+                    Triggered rule: <code>{exp.triggeredRule}</code>
+                  </p>
+                </div>
+                {exp.marketContext && (
+                  <div>
+                    <p className="text-xs uppercase text-muted-foreground">Market context</p>
+                    <div className="mt-1 grid grid-cols-2 gap-2 text-xs">
+                      <div>
+                        Close: <span className="num">₹{exp.marketContext.close?.toFixed(2)}</span>
+                      </div>
+                      <div>
+                        SMA20: <span className="num">₹{exp.marketContext.sma20?.toFixed(2)}</span>
+                      </div>
+                      <div>
+                        SMA50: <span className="num">₹{exp.marketContext.sma50?.toFixed(2)}</span>
+                      </div>
+                      <div>
+                        RSI14: <span className="num">{exp.marketContext.rsi14?.toFixed(1)}</span>
+                      </div>
+                    </div>
+                  </div>
+                )}
+                {exp.riskEvaluation && (
+                  <div>
+                    <p className="text-xs uppercase text-muted-foreground">Risk decision</p>
+                    <p className="text-xs text-muted-foreground">{exp.riskEvaluation.reason}</p>
+                    {exp.riskEvaluation.sizingReason && (
+                      <p className="text-xs text-muted-foreground">
+                        {exp.riskEvaluation.sizingReason}
+                      </p>
+                    )}
+                  </div>
+                )}
+                <div className="border-t border-border pt-3 text-xs text-muted-foreground">
+                  Realized P/L:{" "}
+                  <span
+                    className={`num ${Number(selectedTrade.pnl) >= 0 ? "text-success" : "text-destructive"}`}
+                  >
+                    {inr(Number(selectedTrade.pnl), { sign: true })}
+                  </span>
+                  {exp.executionTs && (
+                    <> · executed {new Date(exp.executionTs).toLocaleString("en-IN")}</>
+                  )}
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+      </PageBody>
+    </>
+  );
+}

@@ -1,0 +1,59 @@
+name: ruleforge
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ruleforge
+      POSTGRES_PASSWORD: ruleforge_dev_only
+      POSTGRES_DB: ruleforge
+    ports:
+      - "5433:5432"
+    volumes:
+      - ruleforge_postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ruleforge -d ruleforge"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      PORT: "3000"
+      ENVIRONMENT: development
+      DATABASE_URL: postgres://ruleforge:ruleforge_dev_only@postgres:5432/ruleforge?sslmode=disable
+      # Override with your own value (e.g. via a .env file next to this
+      # compose file, or `docker compose run -e JWT_SECRET=...`) -- this one
+      # is committed and public, which is fine for local-only use but never
+      # for anything internet-reachable.
+      JWT_SECRET: ${JWT_SECRET:-puKUTVZpRgD6ICwGd1MOJgrNiz+cFoorkaqgaGuNQPgnxUNdHzELZdYKyF2mBMHt}
+      CORS_ALLOWED_ORIGINS: http://localhost:8080
+      # Set this in your shell (`export TWELVE_DATA_API_KEY=...`) before
+      # `docker compose up` to get real watchlist/chart prices -- unset is
+      # fine too, it just runs on synthetic data (see backend/.env.example).
+      TWELVE_DATA_API_KEY: ${TWELVE_DATA_API_KEY:-7ae9f85193f147f1b20a4f6189243088}
+      # Motilal Oswal broker integration -- unlike the two defaults above,
+      # these have NO committed fallback: they're real brokerage
+      # credentials, not a free-tier demo key. Set them in your shell or a
+      # root-level .env next to this file before `docker compose up`; unset
+      # is fine too, MO integration just stays unconfigured (see
+      # backend/.env.example).
+      MOTILAL_BASE_URL: ${MOTILAL_BASE_URL:-}
+      MOTILAL_APP_KEY: ${MOTILAL_APP_KEY:-}
+      MOTILAL_APP_SECRET: ${MOTILAL_APP_SECRET:-}
+      MOTILAL_INTERACTIVE_API_KEY: ${MOTILAL_INTERACTIVE_API_KEY:-}
+      MOTILAL_INTERACTIVE_API_SECRET: ${MOTILAL_INTERACTIVE_API_SECRET:-}
+      MOTILAL_CLIENT_CODE: ${MOTILAL_CLIENT_CODE:-}
+    ports:
+      - "3000:3000"
+
+volumes:
+  ruleforge_postgres_data:

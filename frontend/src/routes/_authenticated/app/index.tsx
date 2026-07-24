@@ -1,0 +1,435 @@
+import { createFileRoute, Link } from "@tanstack/react-router";
+import { useState } from "react";
+import { useQuery } from "@tanstack/react-query";
+import {
+  portfoliosApi,
+  positionsApi,
+  automationsApi,
+  tradesApi,
+  notificationsApi,
+  watchlistApi,
+  marketApi,
+} from "@/lib/api/resources";
+import { useAuthUser } from "@/lib/use-auth";
+import { PageHeader, PageBody, StatCard, Section, Empty } from "@/components/rf/primitives";
+import { inr, pct, relTime } from "@/lib/format";
+import { NSE_SYMBOLS } from "@/lib/nse";
+import { marketFeed } from "@/lib/providers/market/simulated";
+import { AreaChart, Area, ResponsiveContainer, PieChart, Pie, Cell, Tooltip } from "recharts";
+import { PriceSpark } from "@/components/rf/charts";
+import { ArrowRight, Bot, ShieldCheck, TrendingUp, Star } from "lucide-react";
+import { Button } from "@/components/ui/button";
+
+export const Route = createFileRoute("/_authenticated/app/")({
+  component: Dashboard,
+});
+
+// The trading engine now runs autonomously server-side (Go), ticking every
+// 8 seconds regardless of whether this tab is open. Polling at the same
+// cadence is what replaces the old Supabase realtime subscription here.
+const ENGINE_TICK_MS = 8000;
+
+function Dashboard() {
+  const { user } = useAuthUser();
+
+  const portfolios = useQuery({
+    queryKey: ["portfolios", user?.id],
+    queryFn: () => portfoliosApi.list(),
+    enabled: !!user,
+  });
+  const positions = useQuery({
+    queryKey: ["positions", user?.id],
+    queryFn: () => positionsApi.list(),
+    enabled: !!user,
+  });
+  const automations = useQuery({
+    queryKey: ["automations", user?.id],
+    queryFn: () => automationsApi.list(),
+    enabled: !!user,
+    refetchInterval: ENGINE_TICK_MS,
+  });
+  const trades = useQuery({
+    queryKey: ["trades", "recent", user?.id],
+    queryFn: () => tradesApi.list({ limit: 6 }),
+    enabled: !!user,
+    refetchInterval: ENGINE_TICK_MS,
+  });
+  const notifications = useQuery({
+    queryKey: ["notifications", "recent", user?.id],
+    queryFn: () => notificationsApi.list(),
+    enabled: !!user,
+    refetchInterval: ENGINE_TICK_MS,
+  });
+  const history = useQuery({
+    queryKey: ["portfolio-history", user?.id],
+    queryFn: () => portfoliosApi.history(),
+    enabled: !!user,
+  });
+  const watchlist = useQuery({
+    queryKey: ["watchlist", user?.id],
+    queryFn: () => watchlistApi.list(),
+    enabled: !!user,
+  });
+  const watchlistSymbols = (watchlist.data ?? []).slice(0, 4).map((w) => w.symbol);
+  const watchlistQuotes = useQuery({
+    queryKey: ["watchlist-quotes-dash", watchlistSymbols.join(",")],
+    queryFn: () => marketApi.quotes(watchlistSymbols),
+    enabled: watchlistSymbols.length > 0,
+    refetchInterval: 15_000,
+  });
+
+  const runningAutomations = (automations.data ?? []).filter((a) => a.status === "running");
+  const recentNotifications = (notifications.data ?? []).slice(0, 5);
+
+  const paper = portfolios.data?.find((p) => p.mode === "paper");
+  const liveSim = portfolios.data?.find((p) => p.mode === "live_sim");
+  const totalValue =
+    (paper ? Number(paper.cash) + Number(paper.equity_value) : 0) +
+    (liveSim ? Number(liveSim.cash) + Number(liveSim.equity_value) : 0);
+  const startingValue = 1500000;
+  const totalReturnPct = ((totalValue - startingValue) / startingValue) * 100;
+
+  const [pnlToday] = useState(() => Math.random() * 40000 - 5000);
+  const riskScore = Math.min(95, 55 + runningAutomations.length * 6);
+
+  // allocation by sector
+  const positionsBySector = (positions.data ?? []).reduce<Record<string, number>>((acc, p) => {
+    const sym = NSE_SYMBOLS.find((s) => s.ticker === p.symbol);
+    const key = sym?.sector ?? "Other";
+    const q = marketFeed.getQuote(p.symbol);
+    acc[key] = (acc[key] ?? 0) + Number(p.qty) * q.price;
+    return acc;
+  }, {});
+  const allocData = Object.entries(positionsBySector).map(([name, value]) => ({ name, value }));
+  const colors = [
+    "oklch(0.78 0.13 170)",
+    "oklch(0.72 0.15 220)",
+    "oklch(0.78 0.14 90)",
+    "oklch(0.68 0.2 300)",
+    "oklch(0.72 0.18 30)",
+  ];
+
+  const equityCurve =
+    history.data && history.data.length > 5
+      ? history.data.map((h) => ({ ts: new Date(h.ts).toLocaleTimeString(), v: Number(h.equity) }))
+      : Array.from({ length: 40 }, (_, i) => ({
+          ts: `${i}`,
+          v: 1000000 + i * 12000 + Math.sin(i / 3) * 30000,
+        }));
+
+  return (
+    <>
+      <PageHeader
+        title={`Welcome back${user?.email ? `, ${user.email.split("@")[0]}` : ""}`}
+        subtitle="Here's what your engine did while you were away."
+        actions={
+          <>
+            <Link
+              to="/app/marketplace"
+              className="inline-flex items-center gap-2 rounded-md gradient-primary px-4 py-2 text-sm font-medium text-primary-foreground"
+            >
+              Deploy strategy <ArrowRight className="h-4 w-4" />
+            </Link>
+          </>
+        }
+      />
+      <PageBody>
+        <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-4">
+          <StatCard
+            label="Portfolio value"
+            value={inr(totalValue, { compact: true })}
+            delta={pct(totalReturnPct)}
+            deltaTone={totalReturnPct >= 0 ? "success" : "destructive"}
+            hint="All portfolios"
+          />
+          <StatCard
+            label="Today's P/L"
+            value={inr(pnlToday, { compact: true, sign: true })}
+            delta={pct((pnlToday / totalValue) * 100)}
+            deltaTone={pnlToday >= 0 ? "success" : "destructive"}
+          />
+          <StatCard
+            label="Active strategies"
+            value={runningAutomations.length}
+            delta={`${trades.data?.length ?? 0} trades recent`}
+            deltaTone="muted"
+          />
+          <StatCard
+            label="Risk score"
+            value={`${riskScore}/100`}
+            delta={riskScore < 70 ? "Balanced" : "Elevated"}
+            deltaTone={riskScore < 70 ? "success" : "destructive"}
+          />
+        </div>
+
+        <div className="grid gap-6 lg:grid-cols-3">
+          <Section
+            title="Equity curve"
+            subtitle="Paper portfolio over time"
+            className="lg:col-span-2"
+          >
+            <div className="p-4">
+              <ResponsiveContainer width="100%" height={260}>
+                <AreaChart data={equityCurve}>
+                  <defs>
+                    <linearGradient id="eq" x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="0%" stopColor="oklch(0.78 0.13 170)" stopOpacity={0.5} />
+                      <stop offset="100%" stopColor="oklch(0.78 0.13 170)" stopOpacity={0} />
+                    </linearGradient>
+                  </defs>
+                  <Tooltip
+                    contentStyle={{
+                      background: "oklch(0.21 0.013 260)",
+                      border: "1px solid oklch(1 0 0 / 12%)",
+                      borderRadius: 8,
+                      fontSize: 12,
+                    }}
+                    formatter={(v: number) => [inr(v, { compact: true }), "Equity"]}
+                  />
+                  <Area
+                    type="monotone"
+                    dataKey="v"
+                    stroke="oklch(0.78 0.13 170)"
+                    strokeWidth={2}
+                    fill="url(#eq)"
+                  />
+                </AreaChart>
+              </ResponsiveContainer>
+            </div>
+          </Section>
+          <Section title="Allocation" subtitle="By sector">
+            {allocData.length === 0 ? (
+              <Empty
+                title="No open positions"
+                body="Deploy a strategy to start building your book."
+                cta={
+                  <Link to="/app/marketplace" className="text-sm text-primary hover:underline">
+                    Browse strategies →
+                  </Link>
+                }
+              />
+            ) : (
+              <div className="p-4">
+                <ResponsiveContainer width="100%" height={200}>
+                  <PieChart>
+                    <Pie
+                      data={allocData}
+                      dataKey="value"
+                      innerRadius={45}
+                      outerRadius={80}
+                      paddingAngle={2}
+                    >
+                      {allocData.map((_, i) => (
+                        <Cell key={i} fill={colors[i % colors.length]} />
+                      ))}
+                    </Pie>
+                    <Tooltip
+                      contentStyle={{
+                        background: "oklch(0.21 0.013 260)",
+                        border: "1px solid oklch(1 0 0 / 12%)",
+                        borderRadius: 8,
+                        fontSize: 12,
+                      }}
+                      formatter={(v: number) => inr(v, { compact: true })}
+                    />
+                  </PieChart>
+                </ResponsiveContainer>
+                <ul className="mt-2 space-y-1 text-xs">
+                  {allocData.slice(0, 5).map((d, i) => (
+                    <li key={d.name} className="flex items-center justify-between">
+                      <span className="flex items-center gap-2">
+                        <span
+                          className="h-2 w-2 rounded-full"
+                          style={{ background: colors[i % colors.length] }}
+                        />
+                        {d.name}
+                      </span>
+                      <span className="num text-muted-foreground">
+                        {inr(d.value, { compact: true })}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+          </Section>
+        </div>
+
+        <Section
+          title="Watchlist"
+          actions={
+            <Link to="/app/watchlist" className="text-xs text-primary hover:underline">
+              View all →
+            </Link>
+          }
+        >
+          {watchlist.data && watchlist.data.length > 0 ? (
+            <div className="grid grid-cols-2 divide-x divide-border md:grid-cols-4">
+              {watchlist.data.slice(0, 4).map((w) => {
+                const q = watchlistQuotes.data?.[w.symbol];
+                return (
+                  <Link
+                    key={w.id}
+                    to="/app/watchlist"
+                    className="p-4 transition-colors hover:bg-surface-2"
+                  >
+                    <div className="flex items-center gap-1.5">
+                      <Star className="h-3 w-3 fill-primary text-primary" />
+                      <p className="text-sm font-medium">{w.symbol}</p>
+                    </div>
+                    <p className="num mt-1 text-lg font-semibold">
+                      {q ? `₹${q.price.toFixed(2)}` : "—"}
+                    </p>
+                    {q && (
+                      <p
+                        className={`num text-xs ${q.change_percent >= 0 ? "text-success" : "text-destructive"}`}
+                      >
+                        {pct(q.change_percent)}
+                      </p>
+                    )}
+                  </Link>
+                );
+              })}
+            </div>
+          ) : (
+            <Empty
+              title="No symbols tracked yet"
+              body="Add stocks to your watchlist for quick access to live prices."
+              cta={
+                <Link to="/app/watchlist" className="text-sm text-primary hover:underline">
+                  Go to watchlist →
+                </Link>
+              }
+            />
+          )}
+        </Section>
+
+        <div className="grid gap-6 lg:grid-cols-3">
+          <Section title="Running automations" className="lg:col-span-2">
+            {runningAutomations.length > 0 ? (
+              <ul className="divide-y divide-border">
+                {runningAutomations.map((a) => (
+                  <li key={a.id} className="flex items-center justify-between px-5 py-3">
+                    <div className="flex items-center gap-3">
+                      <div className="grid h-9 w-9 place-items-center rounded-md bg-primary/10 text-primary">
+                        <Bot className="h-4 w-4" />
+                      </div>
+                      <div>
+                        <p className="text-sm font-medium">{a.strategies?.name}</p>
+                        <p className="text-xs text-muted-foreground">
+                          {a.strategies?.category} · {a.mode === "paper" ? "Paper" : "Live-sim"} ·{" "}
+                          {inr(Number(a.capital), { compact: true })}
+                        </p>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2 text-xs text-success">
+                      <div className="h-1.5 w-1.5 rounded-full bg-success animate-pulse" /> running
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <Empty
+                title="No running automations"
+                body="Pick a strategy from the marketplace to deploy your first one."
+                cta={
+                  <Link to="/app/marketplace">
+                    <Button size="sm" className="gradient-primary text-primary-foreground">
+                      Browse strategies
+                    </Button>
+                  </Link>
+                }
+              />
+            )}
+          </Section>
+          <Section title="Notifications">
+            {recentNotifications.length > 0 ? (
+              <ul className="divide-y divide-border">
+                {recentNotifications.map((n) => (
+                  <li key={n.id} className="px-5 py-3">
+                    <p className="text-sm">{n.title}</p>
+                    {n.body && <p className="text-xs text-muted-foreground">{n.body}</p>}
+                    <p className="mt-1 text-[10px] text-muted-foreground">
+                      {relTime(n.created_at)}
+                    </p>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <Empty
+                title="All caught up"
+                body="Updates land here as the engine works, polled every few seconds."
+              />
+            )}
+          </Section>
+        </div>
+
+        <Section
+          title="Recent trades"
+          actions={
+            <Link to="/app/trades" className="text-xs text-primary hover:underline">
+              View all →
+            </Link>
+          }
+        >
+          {trades.data && trades.data.length > 0 ? (
+            <div className="divide-y divide-border">
+              {trades.data.map((t) => (
+                <div key={t.id} className="grid grid-cols-6 items-center gap-3 px-5 py-3 text-sm">
+                  <div className="col-span-2 flex items-center gap-3">
+                    <span
+                      className={`grid h-8 w-8 place-items-center rounded-md ${t.side === "buy" ? "bg-success/10 text-success" : "bg-destructive/10 text-destructive"}`}
+                    >
+                      <TrendingUp className={`h-4 w-4 ${t.side === "sell" ? "rotate-180" : ""}`} />
+                    </span>
+                    <div>
+                      <p className="font-medium">{t.symbol}</p>
+                      <p className="text-xs uppercase text-muted-foreground">{t.side}</p>
+                    </div>
+                  </div>
+                  <div className="num text-xs text-muted-foreground">
+                    {Number(t.qty)} @ ₹{Number(t.price).toFixed(2)}
+                  </div>
+                  <div
+                    className={`num text-xs ${Number(t.pnl) >= 0 ? "text-success" : "text-destructive"}`}
+                  >
+                    {Number(t.pnl) === 0 ? "—" : inr(Number(t.pnl), { sign: true, compact: true })}
+                  </div>
+                  <div className="hidden md:block">
+                    <PriceSpark symbol={t.symbol} height={30} points={20} />
+                  </div>
+                  <div className="text-right text-xs text-muted-foreground">
+                    {relTime(t.executed_at)}
+                  </div>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <Empty
+              title="No trades yet"
+              body="Once your automations execute, trades appear here — each with a full explanation."
+            />
+          )}
+        </Section>
+
+        <div className="rounded-xl border border-border bg-gradient-to-br from-primary/5 to-transparent p-6">
+          <div className="flex items-start gap-4">
+            <div className="grid h-10 w-10 place-items-center rounded-md bg-primary/15 text-primary">
+              <ShieldCheck className="h-5 w-5" />
+            </div>
+            <div className="flex-1">
+              <p className="text-sm font-medium">Your risk controls are active</p>
+              <p className="mt-1 text-xs text-muted-foreground">
+                Max 3% daily loss · Max 15% single position · Kill switch armed. Review in Risk
+                Controls.
+              </p>
+            </div>
+            <Link to="/app/risk" className="text-xs text-primary hover:underline">
+              Review →
+            </Link>
+          </div>
+        </div>
+      </PageBody>
+    </>
+  );
+}

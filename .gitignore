@@ -1,0 +1,6 @@
+# Root-level artifacts only -- frontend/.gitignore and backend/.gitignore
+# already cover everything under their own directories (including their own
+# node_modules/.env/build output). This exists because `npm install` run
+# from the repo root (npm workspaces) hoists shared dependencies into a
+# root-level node_modules/ that neither of those files can reach.
+/node_modules/

@@ -1,0 +1,235 @@
+package models
+
+import (
+	"time"
+
+	"github.com/google/uuid"
+	"gorm.io/gorm"
+)
+
+type User struct {
+	ID           uuid.UUID `gorm:"type:uuid;primaryKey;default:gen_random_uuid()" json:"id"`
+	Email        string    `gorm:"type:text;uniqueIndex;not null" json:"email"`
+	PasswordHash string    `gorm:"type:text;not null" json:"-"`
+	CreatedAt    time.Time `gorm:"default:now();not null" json:"created_at"`
+	UpdatedAt    time.Time `gorm:"default:now();not null" json:"updated_at"`
+}
+
+type Profile struct {
+	ID          uuid.UUID `gorm:"type:uuid;primaryKey" json:"id"`
+	FullName    string    `gorm:"type:text" json:"full_name"`
+	Email       string    `gorm:"type:text" json:"email"`
+	KYCStatus   string    `gorm:"type:text;default:'pending';not null" json:"kyc_status"`
+	RiskProfile string    `gorm:"type:text;default:'moderate';not null" json:"risk_profile"`
+	CreatedAt   time.Time `gorm:"default:now();not null" json:"created_at"`
+}
+
+type UserRole struct {
+	ID     uuid.UUID `gorm:"type:uuid;primaryKey;default:gen_random_uuid()" json:"id"`
+	UserID uuid.UUID `gorm:"type:uuid;not null;uniqueIndex:idx_user_role" json:"user_id"`
+	Role   string    `gorm:"type:text;not null;uniqueIndex:idx_user_role" json:"role"`
+}
+
+type Strategy struct {
+	ID              uuid.UUID  `gorm:"type:uuid;primaryKey;default:gen_random_uuid()" json:"id"`
+	Name            string     `gorm:"type:text;not null" json:"name"`
+	EngineKey       string     `gorm:"type:text;not null;default:''" json:"engine_key"`
+	Category        string     `gorm:"type:text;not null" json:"category"`
+	Description     string     `gorm:"type:text;not null" json:"description"`
+	LongDescription string     `gorm:"type:text" json:"long_description"`
+	Config          string     `gorm:"type:jsonb;default:'{}';not null" json:"config"`
+	Stats           string     `gorm:"type:jsonb;default:'{}';not null" json:"stats"`
+	RiskLevel       string     `gorm:"type:text;default:'medium';not null" json:"risk_level"`
+	HoldingPeriod   string     `gorm:"type:text;default:'swing';not null" json:"holding_period"`
+	MinCapital      float64    `gorm:"type:numeric;default:50000;not null" json:"min_capital"`
+	IsPublic        bool       `gorm:"default:true;not null" json:"is_public"`
+	AuthorID        *uuid.UUID `gorm:"type:uuid" json:"author_id"`
+	CreatedAt       time.Time  `gorm:"default:now();not null" json:"created_at"`
+}
+
+type UserStrategy struct {
+	ID         uuid.UUID `gorm:"type:uuid;primaryKey;default:gen_random_uuid()" json:"id"`
+	UserID     uuid.UUID `gorm:"type:uuid;not null;uniqueIndex:idx_user_strategy" json:"user_id"`
+	StrategyID uuid.UUID `gorm:"type:uuid;not null;uniqueIndex:idx_user_strategy" json:"strategy_id"`
+	IsFavorite bool      `gorm:"default:true;not null" json:"is_favorite"`
+}
+
+type BrokerConnection struct {
+	ID           uuid.UUID `gorm:"type:uuid;primaryKey;default:gen_random_uuid()" json:"id"`
+	UserID       uuid.UUID `gorm:"type:uuid;not null" json:"user_id"`
+	Broker       string    `gorm:"type:text;not null" json:"broker"`
+	AccountLabel string    `gorm:"type:text" json:"account_label"`
+	Status       string    `gorm:"type:text;default:'connected';not null" json:"status"`
+	Permissions  string    `gorm:"type:jsonb;default:'[\"read\",\"trade\"]';not null" json:"permissions"`
+	// LastError holds the reason the last Connect() attempt failed (empty
+	// when Status is healthy) -- so a real broker's login failure is
+	// explainable rather than a bare "error" status (see CLAUDE.md's
+	// explainability rule).
+	LastError string `gorm:"type:text" json:"last_error"`
+	// AutoTradingEnabled gates whether the autonomous engine is allowed to
+	// route real orders through this connection. Defaults off and is not
+	// read anywhere in internal/engine yet -- automated live trading is
+	// deliberately not wired up until it's explicitly asked for; this is
+	// groundwork plus a user-visible toggle for that future switch.
+	AutoTradingEnabled bool      `gorm:"default:false;not null" json:"auto_trading_enabled"`
+	ConnectedAt        time.Time `gorm:"default:now();not null" json:"connected_at"`
+	LastPingAt         time.Time `gorm:"default:now();not null" json:"last_ping_at"`
+}
+
+type Portfolio struct {
+	ID          uuid.UUID `gorm:"type:uuid;primaryKey;default:gen_random_uuid()" json:"id"`
+	UserID      uuid.UUID `gorm:"type:uuid;not null;uniqueIndex:idx_user_mode" json:"user_id"`
+	Mode        string    `gorm:"type:text;not null;uniqueIndex:idx_user_mode" json:"mode"`
+	Cash        float64   `gorm:"type:numeric;default:0;not null" json:"cash"`
+	EquityValue float64   `gorm:"type:numeric;default:0;not null" json:"equity_value"`
+	UpdatedAt   time.Time `gorm:"default:now();not null" json:"updated_at"`
+}
+
+type Position struct {
+	ID          uuid.UUID `gorm:"type:uuid;primaryKey;default:gen_random_uuid()" json:"id"`
+	PortfolioID uuid.UUID `gorm:"type:uuid;not null;uniqueIndex:idx_portfolio_symbol" json:"portfolio_id"`
+	UserID      uuid.UUID `gorm:"type:uuid;not null" json:"user_id"`
+	Symbol      string    `gorm:"type:text;not null;uniqueIndex:idx_portfolio_symbol" json:"symbol"`
+	Qty         float64   `gorm:"type:numeric;default:0;not null" json:"qty"`
+	AvgCost     float64   `gorm:"type:numeric;default:0;not null" json:"avg_cost"`
+	UpdatedAt   time.Time `gorm:"default:now();not null" json:"updated_at"`
+}
+
+type Automation struct {
+	ID                 uuid.UUID  `gorm:"type:uuid;primaryKey;default:gen_random_uuid()" json:"id"`
+	UserID             uuid.UUID  `gorm:"type:uuid;not null" json:"user_id"`
+	StrategyID         uuid.UUID  `gorm:"type:uuid;not null" json:"strategy_id"`
+	BrokerConnectionID *uuid.UUID `gorm:"type:uuid" json:"broker_connection_id"`
+	Mode               string     `gorm:"type:text;default:'paper';not null" json:"mode"`
+	Capital            float64    `gorm:"type:numeric;default:100000;not null" json:"capital"`
+	Status             string     `gorm:"type:text;default:'running';not null" json:"status"`
+	RiskConfig         string     `gorm:"type:jsonb;default:'{}';not null" json:"risk_config"`
+	StartedAt          time.Time  `gorm:"default:now();not null" json:"started_at"`
+	LastTickAt         *time.Time `json:"last_tick_at"`
+	LastRebalanceAt    *time.Time `json:"last_rebalance_at"`
+
+	Strategy Strategy `gorm:"foreignKey:StrategyID" json:"strategies"` // Eager load
+}
+
+type Order struct {
+	ID           uuid.UUID  `gorm:"type:uuid;primaryKey;default:gen_random_uuid()" json:"id"`
+	UserID       uuid.UUID  `gorm:"type:uuid;not null" json:"user_id"`
+	AutomationID *uuid.UUID `gorm:"type:uuid" json:"automation_id"`
+	Mode         string     `gorm:"type:text;default:'paper';not null" json:"mode"`
+	Symbol       string     `gorm:"type:text;not null" json:"symbol"`
+	Side         string     `gorm:"type:text;not null" json:"side"`
+	OrderType    string     `gorm:"type:text;default:'market';not null" json:"order_type"`
+	Qty          float64    `gorm:"type:numeric;not null" json:"qty"`
+	LimitPrice   *float64   `gorm:"type:numeric" json:"limit_price"`
+	StopPrice    *float64   `gorm:"type:numeric" json:"stop_price"`
+	AlgoID       string     `gorm:"type:text" json:"algo_id"`
+	Status       string     `gorm:"type:text;default:'pending';not null" json:"status"`
+	Reason       string     `gorm:"type:text" json:"reason"`
+	RiskEval     string     `gorm:"type:jsonb" json:"risk_eval"`
+	// BrokerConnectionID is set only for orders actually routed to a real
+	// broker (see api/handlers/manual_trade.go) -- nil for paper/live-sim
+	// orders, which never leave this app's own simulated engine.
+	BrokerConnectionID *uuid.UUID `gorm:"type:uuid" json:"broker_connection_id"`
+	// BrokerOrderID is the broker's own order identifier, for reconciling
+	// against its order book/execution reports later.
+	BrokerOrderID string    `gorm:"type:text" json:"broker_order_id"`
+	CreatedAt     time.Time `gorm:"default:now();not null" json:"created_at"`
+}
+
+type Trade struct {
+	ID           uuid.UUID  `gorm:"type:uuid;primaryKey;default:gen_random_uuid()" json:"id"`
+	UserID       uuid.UUID  `gorm:"type:uuid;not null;index:idx_trade_user_mode_time" json:"user_id"`
+	OrderID      *uuid.UUID `gorm:"type:uuid" json:"order_id"`
+	AutomationID *uuid.UUID `gorm:"type:uuid;index:idx_trade_automation_time" json:"automation_id"`
+	Mode         string     `gorm:"type:text;default:'paper';not null;index:idx_trade_user_mode_time" json:"mode"`
+	Symbol       string     `gorm:"type:text;not null" json:"symbol"`
+	Side         string     `gorm:"type:text;not null" json:"side"`
+	Qty          float64    `gorm:"type:numeric;not null" json:"qty"`
+	Price        float64    `gorm:"type:numeric;not null" json:"price"`
+	PnL          float64    `gorm:"type:numeric;default:0;not null" json:"pnl"`
+	Explanation  string     `gorm:"type:jsonb;default:'{}';not null" json:"explanation"`
+	ExecutedAt   time.Time  `gorm:"default:now();not null;index:idx_trade_user_mode_time;index:idx_trade_automation_time" json:"executed_at"`
+}
+
+type Notification struct {
+	ID        uuid.UUID  `gorm:"type:uuid;primaryKey;default:gen_random_uuid()" json:"id"`
+	UserID    uuid.UUID  `gorm:"type:uuid;not null" json:"user_id"`
+	Kind      string     `gorm:"type:text;not null" json:"kind"`
+	Title     string     `gorm:"type:text;not null" json:"title"`
+	Body      string     `gorm:"type:text" json:"body"`
+	Meta      string     `gorm:"type:jsonb" json:"meta"`
+	ReadAt    *time.Time `json:"read_at"`
+	CreatedAt time.Time  `gorm:"default:now();not null" json:"created_at"`
+}
+
+type RiskEvent struct {
+	ID            uuid.UUID  `gorm:"type:uuid;primaryKey;default:gen_random_uuid()" json:"id"`
+	UserID        uuid.UUID  `gorm:"type:uuid;not null;index:idx_riskevent_user_created" json:"user_id"`
+	AutomationID  *uuid.UUID `gorm:"type:uuid;index" json:"automation_id"`
+	Kind          string     `gorm:"type:text;not null" json:"kind"`
+	Severity      string     `gorm:"type:text;default:'info';not null" json:"severity"`
+	Symbol        string     `gorm:"type:text" json:"symbol"`
+	RuleTriggered string     `gorm:"type:text" json:"rule_triggered"`
+	Threshold     *float64   `gorm:"type:numeric" json:"threshold"`
+	Decision      string     `gorm:"type:text" json:"decision"`
+	Reason        string     `gorm:"type:text" json:"reason"`
+	Payload       string     `gorm:"type:jsonb" json:"payload"`
+	CreatedAt     time.Time  `gorm:"default:now();not null;index:idx_riskevent_user_created" json:"created_at"`
+}
+
+type RiskSetting struct {
+	UserID                        uuid.UUID `gorm:"type:uuid;primaryKey" json:"user_id"`
+	RiskProfile                   string    `gorm:"type:text;default:'balanced';not null" json:"risk_profile"`
+	MaxDailyLossPct               float64   `gorm:"type:numeric;default:3;not null" json:"max_daily_loss_pct"`
+	MaxWeeklyLossPct              float64   `gorm:"type:numeric;default:6;not null" json:"max_weekly_loss_pct"`
+	MaxMonthlyLossPct             float64   `gorm:"type:numeric;default:13.5;not null" json:"max_monthly_loss_pct"`
+	MaxPositionPct                float64   `gorm:"type:numeric;default:15;not null" json:"max_position_pct"`
+	MaxSectorPct                  float64   `gorm:"type:numeric;default:25;not null" json:"max_sector_pct"`
+	CashReservePct                float64   `gorm:"type:numeric;default:10;not null" json:"cash_reserve_pct"`
+	MaxOpenPositions              int       `gorm:"default:8;not null" json:"max_open_positions"`
+	LeverageAllowed               bool      `gorm:"default:false;not null" json:"leverage_allowed"`
+	RiskPerTradePct               float64   `gorm:"type:numeric;default:1;not null" json:"risk_per_trade_pct"`
+	CorrelationThreshold          float64   `gorm:"type:numeric;default:0.7;not null" json:"correlation_threshold"`
+	MaxCorrelatedPositions        int       `gorm:"default:3;not null" json:"max_correlated_positions"`
+	AccountAutoSuspendDrawdownPct float64   `gorm:"type:numeric;default:13.5;not null" json:"account_auto_suspend_drawdown_pct"`
+	KillSwitch                    bool      `gorm:"default:false;not null" json:"kill_switch"`
+	UpdatedAt                     time.Time `gorm:"default:now();not null" json:"updated_at"`
+}
+
+type PortfolioHistory struct {
+	ID     uuid.UUID `gorm:"type:uuid;primaryKey;default:gen_random_uuid()" json:"id"`
+	UserID uuid.UUID `gorm:"type:uuid;not null" json:"user_id"`
+	Mode   string    `gorm:"type:text;not null" json:"mode"`
+	Equity float64   `gorm:"type:numeric;not null" json:"equity"`
+	TS     time.Time `gorm:"default:now();not null" json:"ts"`
+}
+
+type WatchlistItem struct {
+	ID        uuid.UUID `gorm:"type:uuid;primaryKey;default:gen_random_uuid()" json:"id"`
+	UserID    uuid.UUID `gorm:"type:uuid;not null;uniqueIndex:idx_user_symbol" json:"user_id"`
+	Symbol    string    `gorm:"type:text;not null;uniqueIndex:idx_user_symbol" json:"symbol"`
+	Notes     string    `gorm:"type:text" json:"notes"`
+	CreatedAt time.Time `gorm:"default:now();not null" json:"created_at"`
+}
+
+// Migrate will auto migrate all tables
+func Migrate(db *gorm.DB) error {
+	return db.AutoMigrate(
+		&User{},
+		&Profile{},
+		&UserRole{},
+		&Strategy{},
+		&UserStrategy{},
+		&BrokerConnection{},
+		&Portfolio{},
+		&Position{},
+		&Automation{},
+		&Order{},
+		&Trade{},
+		&Notification{},
+		&RiskEvent{},
+		&RiskSetting{},
+		&PortfolioHistory{},
+		&WatchlistItem{},
+	)
+}

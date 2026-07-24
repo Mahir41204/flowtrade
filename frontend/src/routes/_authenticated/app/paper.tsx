@@ -1,0 +1,175 @@
+import { createFileRoute } from "@tanstack/react-router";
+import { useQuery } from "@tanstack/react-query";
+import { portfoliosApi, positionsApi, ordersApi } from "@/lib/api/resources";
+import { useAuthUser } from "@/lib/use-auth";
+import { PageBody, PageHeader, Section } from "@/components/rf/primitives";
+import { inr, pct } from "@/lib/format";
+import { PriceChart, PriceSpark } from "@/components/rf/charts";
+import { marketFeed } from "@/lib/providers/market/simulated";
+import { useEffect, useState } from "react";
+
+export const Route = createFileRoute("/_authenticated/app/paper")({
+  component: PaperTrading,
+});
+
+function PaperTrading() {
+  const { user } = useAuthUser();
+  const [quotes, setQuotes] = useState<Record<string, number>>({});
+
+  const { data: portfolio } = useQuery({
+    queryKey: ["paper-portfolio", user?.id],
+    queryFn: () => portfoliosApi.paper(),
+    enabled: !!user,
+  });
+  const { data: positions } = useQuery({
+    queryKey: ["paper-positions", user?.id, portfolio?.id],
+    queryFn: () => positionsApi.list(portfolio!.id),
+    enabled: !!portfolio,
+  });
+  const { data: orders } = useQuery({
+    queryKey: ["paper-orders", user?.id],
+    queryFn: () => ordersApi.list({ mode: "paper", limit: 15 }),
+    enabled: !!user,
+  });
+
+  useEffect(() => {
+    const t = setInterval(() => {
+      if (!positions) return;
+      const q: Record<string, number> = {};
+      for (const p of positions) q[p.symbol] = marketFeed.getQuote(p.symbol).price;
+      setQuotes(q);
+    }, 2000);
+    return () => clearInterval(t);
+  }, [positions]);
+
+  const cash = Number(portfolio?.cash ?? 0);
+  const equity = (positions ?? []).reduce(
+    (s, p) => s + Number(p.qty) * (quotes[p.symbol] ?? Number(p.avg_cost)),
+    0,
+  );
+  const total = cash + equity;
+  const unrealized = (positions ?? []).reduce(
+    (s, p) => s + Number(p.qty) * ((quotes[p.symbol] ?? Number(p.avg_cost)) - Number(p.avg_cost)),
+    0,
+  );
+
+  return (
+    <>
+      <PageHeader
+        title="Paper trading"
+        subtitle="Practice at scale — with the same engine as live-sim."
+      />
+      <PageBody>
+        <div className="grid gap-4 md:grid-cols-4">
+          <div className="rounded-xl border border-border bg-card p-5">
+            <p className="text-xs uppercase tracking-widest text-muted-foreground">Total value</p>
+            <p className="num mt-2 text-2xl font-semibold">{inr(total, { compact: true })}</p>
+          </div>
+          <div className="rounded-xl border border-border bg-card p-5">
+            <p className="text-xs uppercase tracking-widest text-muted-foreground">Cash</p>
+            <p className="num mt-2 text-2xl font-semibold">{inr(cash, { compact: true })}</p>
+          </div>
+          <div className="rounded-xl border border-border bg-card p-5">
+            <p className="text-xs uppercase tracking-widest text-muted-foreground">Equity</p>
+            <p className="num mt-2 text-2xl font-semibold">{inr(equity, { compact: true })}</p>
+          </div>
+          <div className="rounded-xl border border-border bg-card p-5">
+            <p className="text-xs uppercase tracking-widest text-muted-foreground">
+              Unrealized P/L
+            </p>
+            <p
+              className={`num mt-2 text-2xl font-semibold ${unrealized >= 0 ? "text-success" : "text-destructive"}`}
+            >
+              {inr(unrealized, { sign: true, compact: true })}
+            </p>
+          </div>
+        </div>
+
+        <Section title="Open positions">
+          {positions && positions.length > 0 ? (
+            <div className="overflow-x-auto">
+              <table className="w-full text-sm">
+                <thead className="text-xs uppercase text-muted-foreground">
+                  <tr>
+                    <th className="px-5 py-3 text-left">Symbol</th>
+                    <th className="px-5 py-3 text-right">Qty</th>
+                    <th className="px-5 py-3 text-right">Avg</th>
+                    <th className="px-5 py-3 text-right">LTP</th>
+                    <th className="px-5 py-3 text-right">Value</th>
+                    <th className="px-5 py-3 text-right">P/L</th>
+                    <th className="px-5 py-3">Chart</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-border">
+                  {positions.map((p) => {
+                    const ltp = quotes[p.symbol] ?? Number(p.avg_cost);
+                    const value = Number(p.qty) * ltp;
+                    const pl = value - Number(p.qty) * Number(p.avg_cost);
+                    const plPct = ((ltp - Number(p.avg_cost)) / Number(p.avg_cost)) * 100;
+                    return (
+                      <tr key={p.id}>
+                        <td className="px-5 py-3 font-medium">{p.symbol}</td>
+                        <td className="num px-5 py-3 text-right">{Number(p.qty)}</td>
+                        <td className="num px-5 py-3 text-right">
+                          ₹{Number(p.avg_cost).toFixed(2)}
+                        </td>
+                        <td className="num px-5 py-3 text-right">₹{ltp.toFixed(2)}</td>
+                        <td className="num px-5 py-3 text-right">
+                          {inr(value, { compact: true })}
+                        </td>
+                        <td
+                          className={`num px-5 py-3 text-right ${pl >= 0 ? "text-success" : "text-destructive"}`}
+                        >
+                          {inr(pl, { sign: true, compact: true })} ({pct(plPct)})
+                        </td>
+                        <td className="w-32 px-5 py-2">
+                          <PriceSpark symbol={p.symbol} height={28} points={30} />
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          ) : (
+            <div className="p-6 text-sm text-muted-foreground">
+              No paper positions yet. Deploy a strategy in paper mode to start.
+            </div>
+          )}
+        </Section>
+
+        <div className="grid gap-6 lg:grid-cols-3">
+          <Section title="RELIANCE · live" className="lg:col-span-2">
+            <div className="p-4">
+              <PriceChart symbol="RELIANCE" height={280} />
+            </div>
+          </Section>
+          <Section title="Recent orders">
+            {orders && orders.length > 0 ? (
+              <ul className="divide-y divide-border">
+                {orders.map((o) => (
+                  <li key={o.id} className="px-5 py-3 text-sm">
+                    <div className="flex items-center justify-between">
+                      <p>
+                        <span className={o.side === "buy" ? "text-success" : "text-destructive"}>
+                          {o.side.toUpperCase()}
+                        </span>{" "}
+                        {Number(o.qty)} {o.symbol}
+                      </p>
+                      <span className="num text-[10px] uppercase text-muted-foreground">
+                        {o.status}
+                      </span>
+                    </div>
+                    {o.reason && <p className="mt-0.5 text-xs text-muted-foreground">{o.reason}</p>}
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <div className="p-6 text-sm text-muted-foreground">No orders yet.</div>
+            )}
+          </Section>
+        </div>
+      </PageBody>
+    </>
+  );
+}

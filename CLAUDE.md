@@ -6,6 +6,13 @@ four source documents (description, SRS, architecture, DB design) for reference
 only; if `/docs` and `SPEC.md` disagree, **`SPEC.md` wins** — it reflects
 decisions actually made.
 
+**Repo state:** nothing is scaffolded yet. The tree currently contains only
+`SPEC.md`, `/docs`, and this file — no `go.mod`, Docker Compose stack,
+migrations, `.proto` files, or frontend projects exist. The "Repo structure"
+and "Commands" sections below describe the target shape from the locked stack,
+not something runnable today. When asked to start building, scaffold from
+Phase 0 of `SPEC.md` §7 rather than assuming any of it is already in place.
+
 ## Stack (locked — see SPEC.md §3 for the full table and rationale)
 
 Go 1.22+ · PostgreSQL 16+ · `chi` (REST) · gRPC (internal Trading Engine) ·
