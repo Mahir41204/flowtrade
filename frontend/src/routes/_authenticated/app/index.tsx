@@ -1,5 +1,4 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
   portfoliosApi,
@@ -9,14 +8,13 @@ import {
   notificationsApi,
   watchlistApi,
   marketApi,
+  riskApi,
 } from "@/lib/api/resources";
 import { useAuthUser } from "@/lib/use-auth";
 import { PageHeader, PageBody, StatCard, Section, Empty } from "@/components/rf/primitives";
 import { inr, pct, relTime } from "@/lib/format";
-import { NSE_SYMBOLS } from "@/lib/nse";
-import { marketFeed } from "@/lib/providers/market/simulated";
 import { AreaChart, Area, ResponsiveContainer, PieChart, Pie, Cell, Tooltip } from "recharts";
-import { PriceSpark } from "@/components/rf/charts";
+import { LivePriceSpark } from "@/components/rf/charts";
 import { ArrowRight, Bot, ShieldCheck, TrendingUp, Star } from "lucide-react";
 import { Button } from "@/components/ui/button";
 
@@ -54,6 +52,20 @@ function Dashboard() {
     enabled: !!user,
     refetchInterval: ENGINE_TICK_MS,
   });
+  // Wider window than the "recent trades" list above, purely to compute a
+  // real "today's P/L" from actual fills -- see pnlToday below. Not
+  // rendered directly.
+  const todaysTrades = useQuery({
+    queryKey: ["trades", "today", user?.id],
+    queryFn: () => tradesApi.list({ limit: 200 }),
+    enabled: !!user,
+    refetchInterval: ENGINE_TICK_MS,
+  });
+  const risk = useQuery({
+    queryKey: ["risk", user?.id],
+    queryFn: () => riskApi.get(),
+    enabled: !!user,
+  });
   const notifications = useQuery({
     queryKey: ["notifications", "recent", user?.id],
     queryFn: () => notificationsApi.list(),
@@ -78,26 +90,60 @@ function Dashboard() {
     refetchInterval: 15_000,
   });
 
+  // Real sector metadata + live prices for every held position -- both feed
+  // the allocation chart AND the headline "Portfolio value" below, so the
+  // two numbers agree with each other instead of one being live and the
+  // other stale.
+  const symbolMeta = useQuery({
+    queryKey: ["market-symbols"],
+    queryFn: () => marketApi.symbols(),
+    enabled: !!user,
+    staleTime: 60 * 60_000, // static metadata, no need to refetch often
+  });
+  const positionSymbols = [...new Set((positions.data ?? []).map((p) => p.symbol))];
+  const positionQuotes = useQuery({
+    queryKey: ["position-quotes-dash", positionSymbols.join(",")],
+    queryFn: () => marketApi.quotes(positionSymbols),
+    enabled: positionSymbols.length > 0,
+    refetchInterval: 15_000,
+  });
+
   const runningAutomations = (automations.data ?? []).filter((a) => a.status === "running");
   const recentNotifications = (notifications.data ?? []).slice(0, 5);
 
-  const paper = portfolios.data?.find((p) => p.mode === "paper");
-  const liveSim = portfolios.data?.find((p) => p.mode === "live_sim");
-  const totalValue =
-    (paper ? Number(paper.cash) + Number(paper.equity_value) : 0) +
-    (liveSim ? Number(liveSim.cash) + Number(liveSim.equity_value) : 0);
-  const startingValue = 1500000;
-  const totalReturnPct = ((totalValue - startingValue) / startingValue) * 100;
+  // Live price per position, falling back to cost basis only when no quote
+  // has come back yet (first render, or a symbol outside the tracked
+  // universe) -- not a fabricated price, just "best known so far."
+  function livePriceFor(symbol: string, fallback: number): number {
+    return positionQuotes.data?.[symbol]?.price ?? fallback;
+  }
+  const liveEquity = (positions.data ?? []).reduce(
+    (sum, p) => sum + Number(p.qty) * livePriceFor(p.symbol, Number(p.avg_cost)),
+    0,
+  );
+  const totalCash = (portfolios.data ?? []).reduce((sum, p) => sum + Number(p.cash), 0);
+  const totalValue = totalCash + liveEquity;
 
-  const [pnlToday] = useState(() => Math.random() * 40000 - 5000);
-  const riskScore = Math.min(95, 55 + runningAutomations.length * 6);
+  // Return % needs a real starting point -- the oldest recorded equity
+  // snapshot, not an invented constant. With no history yet, there's
+  // nothing honest to show, so the delta is simply omitted (see StatCard
+  // below) rather than showing a return against a made-up baseline.
+  const oldestEquity = history.data && history.data.length > 0 ? Number(history.data[0].equity) : null;
+  const totalReturnPct = oldestEquity && oldestEquity > 0 ? ((totalValue - oldestEquity) / oldestEquity) * 100 : null;
 
-  // allocation by sector
+  // Real realized P/L from today's actual fills, not a random number.
+  // Unrealized (mark-to-market) swing isn't included -- Trade.pnl is only
+  // populated on a closing (sell) trade, matching how the rest of the app
+  // reports P/L (see paper.tsx, trades.tsx).
+  const todayStr = new Date().toDateString();
+  const pnlToday = (todaysTrades.data ?? [])
+    .filter((t) => new Date(t.executed_at).toDateString() === todayStr)
+    .reduce((sum, t) => sum + Number(t.pnl), 0);
+
+  // allocation by sector, using the same live prices as totalValue above
   const positionsBySector = (positions.data ?? []).reduce<Record<string, number>>((acc, p) => {
-    const sym = NSE_SYMBOLS.find((s) => s.ticker === p.symbol);
-    const key = sym?.sector ?? "Other";
-    const q = marketFeed.getQuote(p.symbol);
-    acc[key] = (acc[key] ?? 0) + Number(p.qty) * q.price;
+    const sector = symbolMeta.data?.find((s) => s.ticker === p.symbol)?.sector ?? "Other";
+    acc[sector] = (acc[sector] ?? 0) + Number(p.qty) * livePriceFor(p.symbol, Number(p.avg_cost));
     return acc;
   }, {});
   const allocData = Object.entries(positionsBySector).map(([name, value]) => ({ name, value }));
@@ -109,13 +155,13 @@ function Dashboard() {
     "oklch(0.72 0.18 30)",
   ];
 
-  const equityCurve =
-    history.data && history.data.length > 5
-      ? history.data.map((h) => ({ ts: new Date(h.ts).toLocaleTimeString(), v: Number(h.equity) }))
-      : Array.from({ length: 40 }, (_, i) => ({
-          ts: `${i}`,
-          v: 1000000 + i * 12000 + Math.sin(i / 3) * 30000,
-        }));
+  // Real history only -- no fabricated fallback curve. A thin or empty
+  // series just renders thin/empty (see the Empty state below) rather than
+  // being papered over with an invented growth line.
+  const equityCurve = (history.data ?? []).map((h) => ({
+    ts: new Date(h.ts).toLocaleTimeString(),
+    v: Number(h.equity),
+  }));
 
   return (
     <>
@@ -138,14 +184,20 @@ function Dashboard() {
           <StatCard
             label="Portfolio value"
             value={inr(totalValue, { compact: true })}
-            delta={pct(totalReturnPct)}
-            deltaTone={totalReturnPct >= 0 ? "success" : "destructive"}
-            hint="All portfolios"
+            delta={totalReturnPct === null ? "Not enough history yet" : pct(totalReturnPct)}
+            deltaTone={
+              totalReturnPct === null ? "muted" : totalReturnPct >= 0 ? "success" : "destructive"
+            }
+            hint="All portfolios, marked to live prices"
           />
           <StatCard
             label="Today's P/L"
             value={inr(pnlToday, { compact: true, sign: true })}
-            delta={pct((pnlToday / totalValue) * 100)}
+            delta={
+              todaysTrades.data?.some((t) => new Date(t.executed_at).toDateString() === todayStr)
+                ? "Realized, today's fills"
+                : "No fills today"
+            }
             deltaTone={pnlToday >= 0 ? "success" : "destructive"}
           />
           <StatCard
@@ -155,10 +207,14 @@ function Dashboard() {
             deltaTone="muted"
           />
           <StatCard
-            label="Risk score"
-            value={`${riskScore}/100`}
-            delta={riskScore < 70 ? "Balanced" : "Elevated"}
-            deltaTone={riskScore < 70 ? "success" : "destructive"}
+            label="Risk"
+            value={risk.data?.kill_switch ? "Halted" : "Active"}
+            delta={
+              risk.data
+                ? `${risk.data.max_daily_loss_pct}% max daily loss`
+                : "Loading…"
+            }
+            deltaTone={risk.data?.kill_switch ? "destructive" : "success"}
           />
         </div>
 
@@ -168,34 +224,43 @@ function Dashboard() {
             subtitle="Paper portfolio over time"
             className="lg:col-span-2"
           >
-            <div className="p-4">
-              <ResponsiveContainer width="100%" height={260}>
-                <AreaChart data={equityCurve}>
-                  <defs>
-                    <linearGradient id="eq" x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="0%" stopColor="oklch(0.78 0.13 170)" stopOpacity={0.5} />
-                      <stop offset="100%" stopColor="oklch(0.78 0.13 170)" stopOpacity={0} />
-                    </linearGradient>
-                  </defs>
-                  <Tooltip
-                    contentStyle={{
-                      background: "oklch(0.21 0.013 260)",
-                      border: "1px solid oklch(1 0 0 / 12%)",
-                      borderRadius: 8,
-                      fontSize: 12,
-                    }}
-                    formatter={(v: number) => [inr(v, { compact: true }), "Equity"]}
-                  />
-                  <Area
-                    type="monotone"
-                    dataKey="v"
-                    stroke="oklch(0.78 0.13 170)"
-                    strokeWidth={2}
-                    fill="url(#eq)"
-                  />
-                </AreaChart>
-              </ResponsiveContainer>
-            </div>
+            {equityCurve.length >= 2 ? (
+              <div className="p-4">
+                <ResponsiveContainer width="100%" height={260}>
+                  <AreaChart data={equityCurve}>
+                    <defs>
+                      <linearGradient id="eq" x1="0" y1="0" x2="0" y2="1">
+                        <stop offset="0%" stopColor="oklch(0.78 0.13 170)" stopOpacity={0.5} />
+                        <stop offset="100%" stopColor="oklch(0.78 0.13 170)" stopOpacity={0} />
+                      </linearGradient>
+                    </defs>
+                    <Tooltip
+                      contentStyle={{
+                        background: "oklch(0.21 0.013 260)",
+                        border: "1px solid oklch(1 0 0 / 12%)",
+                        borderRadius: 8,
+                        fontSize: 12,
+                      }}
+                      formatter={(v: number) => [inr(v, { compact: true }), "Equity"]}
+                    />
+                    <Area
+                      type="monotone"
+                      dataKey="v"
+                      stroke="oklch(0.78 0.13 170)"
+                      strokeWidth={2}
+                      fill="url(#eq)"
+                    />
+                  </AreaChart>
+                </ResponsiveContainer>
+              </div>
+            ) : (
+              <div className="p-4">
+                <Empty
+                  title="Not enough history yet"
+                  body="Equity snapshots build up as your automations run -- check back after a few ticks."
+                />
+              </div>
+            )}
           </Section>
           <Section title="Allocation" subtitle="By sector">
             {allocData.length === 0 ? (
@@ -396,7 +461,7 @@ function Dashboard() {
                     {Number(t.pnl) === 0 ? "—" : inr(Number(t.pnl), { sign: true, compact: true })}
                   </div>
                   <div className="hidden md:block">
-                    <PriceSpark symbol={t.symbol} height={30} points={20} />
+                    <LivePriceSpark symbol={t.symbol} height={30} points={20} />
                   </div>
                   <div className="text-right text-xs text-muted-foreground">
                     {relTime(t.executed_at)}
@@ -418,10 +483,15 @@ function Dashboard() {
               <ShieldCheck className="h-5 w-5" />
             </div>
             <div className="flex-1">
-              <p className="text-sm font-medium">Your risk controls are active</p>
+              <p className="text-sm font-medium">
+                {risk.data?.kill_switch
+                  ? "Kill switch is engaged -- automations are halted"
+                  : "Your risk controls are active"}
+              </p>
               <p className="mt-1 text-xs text-muted-foreground">
-                Max 3% daily loss · Max 15% single position · Kill switch armed. Review in Risk
-                Controls.
+                {risk.data
+                  ? `Max ${risk.data.max_daily_loss_pct}% daily loss · Max ${risk.data.max_position_pct}% single position · Kill switch ${risk.data.kill_switch ? "engaged" : "armed"}. Review in Risk Controls.`
+                  : "Loading your risk settings…"}
               </p>
             </div>
             <Link to="/app/risk" className="text-xs text-primary hover:underline">

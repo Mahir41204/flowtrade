@@ -14,37 +14,70 @@ type Symbol struct {
 	Drift     float64 // annual drift
 }
 
+// NSESymbols is the full, real NIFTY 50 constituent list -- kept in sync
+// with frontend/src/lib/nifty50.ts (that file is the source of truth,
+// "confirmed with the user as of Dec 2025"; NSE rebalances the index
+// roughly every 6 months, re-verify both lists together against
+// nseindia.com/niftyindices.com if this ever looks stale). Previously a
+// 30-symbol subset that included two names no longer in the index
+// (TATAMOTORS -- demerged into TMPV/TMCV, TMPV is the index constituent;
+// DIVISLAB -- dropped in a rebalance) and was missing 22 real ones.
+//
+// BasePrice/Vol/Drift only feed the synthetic fallback generator (see
+// GetCandles/PriceAt below) for the brief window before the marketfeed
+// collector (internal/marketfeed) has real bars for a symbol -- they're
+// deliberately approximate, not a claim of current market price.
 var NSESymbols = []Symbol{
-	{Ticker: "RELIANCE", Name: "Reliance Industries", Sector: "Energy", BasePrice: 2890, Vol: 0.24, Drift: 0.11},
-	{Ticker: "TCS", Name: "Tata Consultancy Services", Sector: "IT", BasePrice: 3980, Vol: 0.22, Drift: 0.09},
-	{Ticker: "INFY", Name: "Infosys", Sector: "IT", BasePrice: 1780, Vol: 0.24, Drift: 0.08},
-	{Ticker: "HDFCBANK", Name: "HDFC Bank", Sector: "Financials", BasePrice: 1620, Vol: 0.20, Drift: 0.10},
-	{Ticker: "ICICIBANK", Name: "ICICI Bank", Sector: "Financials", BasePrice: 1240, Vol: 0.22, Drift: 0.14},
-	{Ticker: "SBIN", Name: "State Bank of India", Sector: "Financials", BasePrice: 820, Vol: 0.28, Drift: 0.12},
-	{Ticker: "ITC", Name: "ITC Ltd.", Sector: "FMCG", BasePrice: 460, Vol: 0.18, Drift: 0.09},
-	{Ticker: "LT", Name: "Larsen & Toubro", Sector: "Industrials", BasePrice: 3650, Vol: 0.26, Drift: 0.13},
-	{Ticker: "AXISBANK", Name: "Axis Bank", Sector: "Financials", BasePrice: 1160, Vol: 0.26, Drift: 0.10},
-	{Ticker: "KOTAKBANK", Name: "Kotak Mahindra Bank", Sector: "Financials", BasePrice: 1780, Vol: 0.22, Drift: 0.08},
-	{Ticker: "BHARTIARTL", Name: "Bharti Airtel", Sector: "Telecom", BasePrice: 1560, Vol: 0.24, Drift: 0.15},
-	{Ticker: "ASIANPAINT", Name: "Asian Paints", Sector: "Consumer", BasePrice: 2870, Vol: 0.22, Drift: 0.06},
-	{Ticker: "MARUTI", Name: "Maruti Suzuki", Sector: "Auto", BasePrice: 12400, Vol: 0.28, Drift: 0.11},
-	{Ticker: "TITAN", Name: "Titan Company", Sector: "Consumer", BasePrice: 3420, Vol: 0.28, Drift: 0.14},
-	{Ticker: "WIPRO", Name: "Wipro", Sector: "IT", BasePrice: 540, Vol: 0.26, Drift: 0.06},
-	{Ticker: "HCLTECH", Name: "HCL Technologies", Sector: "IT", BasePrice: 1620, Vol: 0.24, Drift: 0.10},
 	{Ticker: "ADANIENT", Name: "Adani Enterprises", Sector: "Conglomerate", BasePrice: 2980, Vol: 0.42, Drift: 0.15},
-	{Ticker: "TATAMOTORS", Name: "Tata Motors", Sector: "Auto", BasePrice: 970, Vol: 0.34, Drift: 0.16},
-	{Ticker: "SUNPHARMA", Name: "Sun Pharma", Sector: "Pharma", BasePrice: 1720, Vol: 0.24, Drift: 0.11},
+	{Ticker: "ADANIPORTS", Name: "Adani Ports & SEZ", Sector: "Infrastructure", BasePrice: 1350, Vol: 0.30, Drift: 0.13},
+	{Ticker: "APOLLOHOSP", Name: "Apollo Hospitals", Sector: "Healthcare", BasePrice: 7100, Vol: 0.24, Drift: 0.12},
+	{Ticker: "ASIANPAINT", Name: "Asian Paints", Sector: "Consumer", BasePrice: 2870, Vol: 0.22, Drift: 0.06},
+	{Ticker: "AXISBANK", Name: "Axis Bank", Sector: "Financials", BasePrice: 1160, Vol: 0.26, Drift: 0.10},
+	{Ticker: "BAJAJ-AUTO", Name: "Bajaj Auto", Sector: "Auto", BasePrice: 9000, Vol: 0.26, Drift: 0.12},
 	{Ticker: "BAJFINANCE", Name: "Bajaj Finance", Sector: "Financials", BasePrice: 7180, Vol: 0.28, Drift: 0.09},
+	{Ticker: "BAJAJFINSV", Name: "Bajaj Finserv", Sector: "Financials", BasePrice: 1950, Vol: 0.26, Drift: 0.10},
+	{Ticker: "BEL", Name: "Bharat Electronics", Sector: "Industrials", BasePrice: 310, Vol: 0.30, Drift: 0.16},
+	{Ticker: "BHARTIARTL", Name: "Bharti Airtel", Sector: "Telecom", BasePrice: 1560, Vol: 0.24, Drift: 0.15},
+	{Ticker: "CIPLA", Name: "Cipla", Sector: "Pharma", BasePrice: 1500, Vol: 0.22, Drift: 0.09},
+	{Ticker: "COALINDIA", Name: "Coal India", Sector: "Energy", BasePrice: 415, Vol: 0.28, Drift: 0.10},
+	{Ticker: "DRREDDY", Name: "Dr. Reddy's Laboratories", Sector: "Pharma", BasePrice: 1250, Vol: 0.24, Drift: 0.09},
+	{Ticker: "EICHERMOT", Name: "Eicher Motors", Sector: "Auto", BasePrice: 4900, Vol: 0.26, Drift: 0.12},
+	{Ticker: "ETERNAL", Name: "Eternal", Sector: "Consumer Internet", BasePrice: 260, Vol: 0.40, Drift: 0.18},
+	{Ticker: "GRASIM", Name: "Grasim Industries", Sector: "Materials", BasePrice: 2600, Vol: 0.24, Drift: 0.11},
+	{Ticker: "HCLTECH", Name: "HCL Technologies", Sector: "IT", BasePrice: 1620, Vol: 0.24, Drift: 0.10},
+	{Ticker: "HDFCBANK", Name: "HDFC Bank", Sector: "Financials", BasePrice: 1620, Vol: 0.20, Drift: 0.10},
+	{Ticker: "HDFCLIFE", Name: "HDFC Life Insurance", Sector: "Financials", BasePrice: 685, Vol: 0.24, Drift: 0.09},
+	{Ticker: "HINDALCO", Name: "Hindalco Industries", Sector: "Materials", BasePrice: 650, Vol: 0.30, Drift: 0.12},
+	{Ticker: "HINDUNILVR", Name: "Hindustan Unilever", Sector: "FMCG", BasePrice: 2400, Vol: 0.18, Drift: 0.07},
+	{Ticker: "ICICIBANK", Name: "ICICI Bank", Sector: "Financials", BasePrice: 1240, Vol: 0.22, Drift: 0.14},
+	{Ticker: "INDIGO", Name: "IndiGo", Sector: "Aviation", BasePrice: 4200, Vol: 0.32, Drift: 0.13},
+	{Ticker: "INFY", Name: "Infosys", Sector: "IT", BasePrice: 1780, Vol: 0.24, Drift: 0.08},
+	{Ticker: "ITC", Name: "ITC Ltd.", Sector: "FMCG", BasePrice: 460, Vol: 0.18, Drift: 0.09},
+	{Ticker: "JIOFIN", Name: "Jio Financial Services", Sector: "Financials", BasePrice: 330, Vol: 0.32, Drift: 0.10},
+	{Ticker: "JSWSTEEL", Name: "JSW Steel", Sector: "Materials", BasePrice: 940, Vol: 0.32, Drift: 0.10},
+	{Ticker: "KOTAKBANK", Name: "Kotak Mahindra Bank", Sector: "Financials", BasePrice: 1780, Vol: 0.22, Drift: 0.08},
+	{Ticker: "LT", Name: "Larsen & Toubro", Sector: "Industrials", BasePrice: 3650, Vol: 0.26, Drift: 0.13},
+	{Ticker: "M&M", Name: "Mahindra & Mahindra", Sector: "Auto", BasePrice: 2900, Vol: 0.28, Drift: 0.13},
+	{Ticker: "MARUTI", Name: "Maruti Suzuki", Sector: "Auto", BasePrice: 12400, Vol: 0.28, Drift: 0.11},
+	{Ticker: "MAXHEALTH", Name: "Max Healthcare", Sector: "Healthcare", BasePrice: 1100, Vol: 0.26, Drift: 0.14},
 	{Ticker: "NESTLEIND", Name: "Nestle India", Sector: "FMCG", BasePrice: 2380, Vol: 0.18, Drift: 0.08},
-	{Ticker: "ULTRACEMCO", Name: "UltraTech Cement", Sector: "Materials", BasePrice: 11200, Vol: 0.24, Drift: 0.12},
+	{Ticker: "NTPC", Name: "NTPC", Sector: "Utilities", BasePrice: 360, Vol: 0.24, Drift: 0.11},
 	{Ticker: "ONGC", Name: "Oil & Natural Gas Corp", Sector: "Energy", BasePrice: 275, Vol: 0.30, Drift: 0.10},
 	{Ticker: "POWERGRID", Name: "Power Grid Corp", Sector: "Utilities", BasePrice: 320, Vol: 0.22, Drift: 0.09},
-	{Ticker: "NTPC", Name: "NTPC", Sector: "Utilities", BasePrice: 360, Vol: 0.24, Drift: 0.11},
-	{Ticker: "JSWSTEEL", Name: "JSW Steel", Sector: "Materials", BasePrice: 940, Vol: 0.32, Drift: 0.10},
+	{Ticker: "RELIANCE", Name: "Reliance Industries", Sector: "Energy", BasePrice: 2890, Vol: 0.24, Drift: 0.11},
+	{Ticker: "SBILIFE", Name: "SBI Life Insurance", Sector: "Financials", BasePrice: 1600, Vol: 0.22, Drift: 0.10},
+	{Ticker: "SHRIRAMFIN", Name: "Shriram Finance", Sector: "Financials", BasePrice: 630, Vol: 0.28, Drift: 0.11},
+	{Ticker: "SBIN", Name: "State Bank of India", Sector: "Financials", BasePrice: 820, Vol: 0.28, Drift: 0.12},
+	{Ticker: "SUNPHARMA", Name: "Sun Pharma", Sector: "Pharma", BasePrice: 1720, Vol: 0.24, Drift: 0.11},
+	{Ticker: "TCS", Name: "Tata Consultancy Services", Sector: "IT", BasePrice: 3980, Vol: 0.22, Drift: 0.09},
+	{Ticker: "TATACONSUM", Name: "Tata Consumer Products", Sector: "FMCG", BasePrice: 1000, Vol: 0.24, Drift: 0.11},
+	{Ticker: "TMPV", Name: "Tata Motors Passenger Vehicles", Sector: "Auto", BasePrice: 600, Vol: 0.34, Drift: 0.14},
 	{Ticker: "TATASTEEL", Name: "Tata Steel", Sector: "Materials", BasePrice: 148, Vol: 0.34, Drift: 0.08},
-	{Ticker: "COALINDIA", Name: "Coal India", Sector: "Energy", BasePrice: 415, Vol: 0.28, Drift: 0.10},
-	{Ticker: "HDFCLIFE", Name: "HDFC Life Insurance", Sector: "Financials", BasePrice: 685, Vol: 0.24, Drift: 0.09},
-	{Ticker: "DIVISLAB", Name: "Divi's Laboratories", Sector: "Pharma", BasePrice: 5240, Vol: 0.26, Drift: 0.10},
+	{Ticker: "TECHM", Name: "Tech Mahindra", Sector: "IT", BasePrice: 1600, Vol: 0.26, Drift: 0.09},
+	{Ticker: "TITAN", Name: "Titan Company", Sector: "Consumer", BasePrice: 3420, Vol: 0.28, Drift: 0.14},
+	{Ticker: "TRENT", Name: "Trent", Sector: "Consumer", BasePrice: 5500, Vol: 0.36, Drift: 0.20},
+	{Ticker: "ULTRACEMCO", Name: "UltraTech Cement", Sector: "Materials", BasePrice: 11200, Vol: 0.24, Drift: 0.12},
+	{Ticker: "WIPRO", Name: "Wipro", Sector: "IT", BasePrice: 540, Vol: 0.26, Drift: 0.06},
 }
 
 var SymbolMap map[string]Symbol

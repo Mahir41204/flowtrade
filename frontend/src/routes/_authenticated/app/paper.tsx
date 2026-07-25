@@ -1,12 +1,10 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
-import { portfoliosApi, positionsApi, ordersApi } from "@/lib/api/resources";
+import { portfoliosApi, positionsApi, ordersApi, marketApi } from "@/lib/api/resources";
 import { useAuthUser } from "@/lib/use-auth";
-import { PageBody, PageHeader, Section } from "@/components/rf/primitives";
+import { PageBody, PageHeader, Section, Empty } from "@/components/rf/primitives";
 import { inr, pct } from "@/lib/format";
-import { PriceChart, PriceSpark } from "@/components/rf/charts";
-import { marketFeed } from "@/lib/providers/market/simulated";
-import { useEffect, useState } from "react";
+import { LivePriceChart, LivePriceSpark } from "@/components/rf/charts";
 
 export const Route = createFileRoute("/_authenticated/app/paper")({
   component: PaperTrading,
@@ -14,7 +12,6 @@ export const Route = createFileRoute("/_authenticated/app/paper")({
 
 function PaperTrading() {
   const { user } = useAuthUser();
-  const [quotes, setQuotes] = useState<Record<string, number>>({});
 
   const { data: portfolio } = useQuery({
     queryKey: ["paper-portfolio", user?.id],
@@ -31,25 +28,32 @@ function PaperTrading() {
     queryFn: () => ordersApi.list({ mode: "paper", limit: 15 }),
     enabled: !!user,
   });
+  const symbols = [...new Set((positions ?? []).map((p) => p.symbol))];
+  const { data: quoteMap } = useQuery({
+    queryKey: ["paper-quotes", symbols.join(",")],
+    queryFn: () => marketApi.quotes(symbols),
+    enabled: symbols.length > 0,
+    refetchInterval: 15_000,
+  });
+  const { data: symbolMeta } = useQuery({
+    queryKey: ["market-symbols"],
+    queryFn: () => marketApi.symbols(),
+    enabled: !!user,
+    staleTime: 60 * 60_000,
+  });
 
-  useEffect(() => {
-    const t = setInterval(() => {
-      if (!positions) return;
-      const q: Record<string, number> = {};
-      for (const p of positions) q[p.symbol] = marketFeed.getQuote(p.symbol).price;
-      setQuotes(q);
-    }, 2000);
-    return () => clearInterval(t);
-  }, [positions]);
+  function ltpFor(symbol: string, fallback: number): number {
+    return quoteMap?.[symbol]?.price ?? fallback;
+  }
 
   const cash = Number(portfolio?.cash ?? 0);
   const equity = (positions ?? []).reduce(
-    (s, p) => s + Number(p.qty) * (quotes[p.symbol] ?? Number(p.avg_cost)),
+    (s, p) => s + Number(p.qty) * ltpFor(p.symbol, Number(p.avg_cost)),
     0,
   );
   const total = cash + equity;
   const unrealized = (positions ?? []).reduce(
-    (s, p) => s + Number(p.qty) * ((quotes[p.symbol] ?? Number(p.avg_cost)) - Number(p.avg_cost)),
+    (s, p) => s + Number(p.qty) * (ltpFor(p.symbol, Number(p.avg_cost)) - Number(p.avg_cost)),
     0,
   );
 
@@ -102,13 +106,21 @@ function PaperTrading() {
                 </thead>
                 <tbody className="divide-y divide-border">
                   {positions.map((p) => {
-                    const ltp = quotes[p.symbol] ?? Number(p.avg_cost);
+                    const ltp = ltpFor(p.symbol, Number(p.avg_cost));
                     const value = Number(p.qty) * ltp;
                     const pl = value - Number(p.qty) * Number(p.avg_cost);
                     const plPct = ((ltp - Number(p.avg_cost)) / Number(p.avg_cost)) * 100;
+                    const meta = symbolMeta?.find((s) => s.ticker === p.symbol);
                     return (
                       <tr key={p.id}>
-                        <td className="px-5 py-3 font-medium">{p.symbol}</td>
+                        <td className="px-5 py-3">
+                          <p className="font-medium">{p.symbol}</p>
+                          {meta && (
+                            <p className="text-xs text-muted-foreground">
+                              {meta.name} · {meta.sector}
+                            </p>
+                          )}
+                        </td>
                         <td className="num px-5 py-3 text-right">{Number(p.qty)}</td>
                         <td className="num px-5 py-3 text-right">
                           ₹{Number(p.avg_cost).toFixed(2)}
@@ -123,7 +135,7 @@ function PaperTrading() {
                           {inr(pl, { sign: true, compact: true })} ({pct(plPct)})
                         </td>
                         <td className="w-32 px-5 py-2">
-                          <PriceSpark symbol={p.symbol} height={28} points={30} />
+                          <LivePriceSpark symbol={p.symbol} height={28} points={30} />
                         </td>
                       </tr>
                     );
@@ -139,9 +151,19 @@ function PaperTrading() {
         </Section>
 
         <div className="grid gap-6 lg:grid-cols-3">
-          <Section title="RELIANCE · live" className="lg:col-span-2">
+          <Section
+            title={positions && positions.length > 0 ? `${positions[0].symbol} · live` : "Chart"}
+            className="lg:col-span-2"
+          >
             <div className="p-4">
-              <PriceChart symbol="RELIANCE" height={280} />
+              {positions && positions.length > 0 ? (
+                <LivePriceChart symbol={positions[0].symbol} height={280} interval="1day" />
+              ) : (
+                <Empty
+                  title="No positions to chart"
+                  body="Once you hold a position, its live chart shows up here."
+                />
+              )}
             </div>
           </Section>
           <Section title="Recent orders">

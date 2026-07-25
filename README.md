@@ -37,12 +37,34 @@ instance) go deeper than this pass touched; see `backend/test/README.md`
 for the honest coverage breakdown.
 
 The third pass added **real-time market data and a watchlist.** Real NSE
-quotes/candles (via Twelve Data, optional -- `TWELVE_DATA_API_KEY`) power a
-new Watchlist page and dashboard widget, kept deliberately separate from
-the paper-trading engine's synthetic price feed (see
-`docs/ARCHITECTURE.md`'s "Live market data & watchlist" section for why).
-Works with zero setup either way -- no key means the watchlist runs on the
-same synthetic engine as everything else, honestly labeled as such.
+quotes/candles power a new Watchlist page and dashboard widget, kept
+deliberately separate from the paper-trading engine's synthetic price feed
+at the time (see `docs/ARCHITECTURE.md`'s "Live market data & watchlist"
+section for why).
+
+The fourth pass replaced Twelve Data with **Yahoo Finance** as the live
+market data source (`internal/livemarket/yahoo.go`) -- Twelve Data's free
+tier excludes NSE entirely, so it could only ever serve synthetic prices
+here. No API key required; `TWELVE_DATA_API_KEY` is now unused. It also
+added Motilal Oswal as a **real broker integration** (`internal/broker/
+motilaloswal`), with a portal-hosted login flow as the default (you log in
+on MO's own page; this app never sees your password) and a password-based
+flow as an opt-in fallback -- see `docs/motilal-oswal-openapi-reference.md`.
+
+The fifth pass connected the previous two: the **synthetic price feed
+powering strategy decisions was retired.** A background collector
+(`internal/marketfeed`) now keeps a `market_bars` table current against
+Yahoo for the full NSE stock universe plus the five ETFs standing in for
+broad asset classes (domestic/international equity, gold, cash, gilts --
+see `internal/marketdata/assets.go`), and the Strategy + Risk Engines read
+from it. A data-availability gate (`engine.checkDataGate`) skips a tick
+entirely rather than let a broken feed be misread as "sell everything," and
+every strategy evaluation -- filled, rejected, or a no-op -- is now
+recorded to an append-only `strategy_decisions` journal table with the
+price, bar history depth, and the strategy's own numeric inputs at decision
+time. Positions and orders are still simulated in RuleForge's own ledger;
+this pass made the *inputs* to those decisions real, not the fills
+themselves.
 
 ## Prerequisites
 
@@ -82,7 +104,11 @@ Docker (faster iteration, e.g. with a debugger attached):
 docker compose up -d postgres   # just the database
 cd backend
 go mod download
-go run ./cmd/api
+# .env's DATABASE_URL points at the Docker-network hostname "postgres",
+# which only resolves from inside another container -- override it to the
+# host-mapped port when running the binary directly on your machine.
+DATABASE_URL="postgres://ruleforge:ruleforge_dev_only@localhost:5433/ruleforge?sslmode=disable" \
+  go run ./cmd/api
 ```
 
 ## Running tests
@@ -95,10 +121,12 @@ npm run test --workspace frontend
 cd backend
 go test ./test/unit/...
 
-# Backend -- full suite including integration tests (needs Postgres)
+# Backend -- full suite including integration tests (needs Postgres).
+# Note the 5433 host port -- docker-compose.yml maps 5433->5432 so this
+# doesn't collide with a Postgres you may already have running locally.
 docker compose up -d postgres
-createdb -h localhost -U ruleforge ruleforge_test   # one-time, if it doesn't exist
-export TEST_DATABASE_URL="postgres://ruleforge:ruleforge_dev_only@localhost:5432/ruleforge_test?sslmode=disable"
+createdb -h localhost -p 5433 -U ruleforge ruleforge_test   # one-time, if it doesn't exist
+export TEST_DATABASE_URL="postgres://ruleforge:ruleforge_dev_only@localhost:5433/ruleforge_test?sslmode=disable"
 go test ./...
 ```
 
@@ -144,7 +172,13 @@ host you use, set at minimum:
 | `JWT_SECRET`             | 32+ random characters, e.g. `openssl rand -base64 48`               |
 | `CORS_ALLOWED_ORIGINS`   | Your deployed frontend's origin, e.g. `https://ruleforge.pages.dev` |
 | `PORT`                   | Usually set automatically by the platform                          |
-| `TWELVE_DATA_API_KEY`    | Optional -- real watchlist/chart prices instead of synthetic. Free tier at [twelvedata.com/pricing](https://twelvedata.com/pricing) |
+| `MOTILAL_APP_KEY` / `MOTILAL_APP_SECRET` | Optional -- enables the Motilal Oswal broker integration. From your MO developer portal, not a per-user credential |
+| `CREDENTIAL_ENCRYPTION_KEY` | Required before anyone can connect Motilal Oswal (encrypts stored session/credential data). `openssl rand -base64 32` |
+
+Live market data (watchlist, charts, and the strategy/risk engines) comes
+from Yahoo Finance with no API key required -- `TWELVE_DATA_API_KEY` is a
+leftover config field from before the Yahoo switch and is no longer read
+anywhere.
 
 The app will refuse to start in production (`ENVIRONMENT=production`) if
 `JWT_SECRET` or `DATABASE_URL` is missing or the secret is too short --

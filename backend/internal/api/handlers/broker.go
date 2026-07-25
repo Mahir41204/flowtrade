@@ -145,6 +145,7 @@ func finalizeBrokerConnect(c *gin.Context, conn models.BrokerConnection, cred *m
 			Kind:   "broker_connected",
 			Title:  displayName + " connected",
 			Body:   "You can now deploy live-sim automations to this broker.",
+			Meta:   "{}", // see models.Order.RiskEval / manual_trade.go for why this can't be omitted
 		})
 		c.JSON(http.StatusCreated, conn)
 		return

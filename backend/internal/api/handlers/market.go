@@ -29,6 +29,20 @@ func validSymbols(raw []string) ([]string, []string) {
 	return valid, invalid
 }
 
+// GetSymbols handles GET /api/market/symbols -- static metadata (ticker,
+// display name, sector) for the tracked NIFTY 50 universe. No upstream call
+// and no quote/price data on purpose: this is for UI lookups that need a
+// name or sector without pulling a live price (sector allocation charts,
+// watchlist/search labels), so it stays cheap and doesn't imply freshness it
+// doesn't have.
+func (h *MarketHandler) GetSymbols(c *gin.Context) {
+	out := make([]gin.H, 0, len(marketdata.NSESymbols))
+	for _, s := range marketdata.NSESymbols {
+		out = append(out, gin.H{"ticker": s.Ticker, "name": s.Name, "sector": s.Sector})
+	}
+	c.JSON(http.StatusOK, out)
+}
+
 // GetQuote handles GET /api/market/quote?symbol=RELIANCE
 func (h *MarketHandler) GetQuote(c *gin.Context) {
 	symbol := c.Query("symbol")

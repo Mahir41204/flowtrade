@@ -1,8 +1,8 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
-import { tradesApi, positionsApi } from "@/lib/api/resources";
+import { tradesApi, positionsApi, marketApi, portfoliosApi } from "@/lib/api/resources";
 import { useAuthUser } from "@/lib/use-auth";
-import { PageBody, PageHeader, Section } from "@/components/rf/primitives";
+import { PageBody, PageHeader, Section, Empty } from "@/components/rf/primitives";
 import { inr, pct } from "@/lib/format";
 import {
   AreaChart,
@@ -17,8 +17,6 @@ import {
   Pie,
   Cell,
 } from "recharts";
-import { NSE_SYMBOLS } from "@/lib/nse";
-import { marketFeed } from "@/lib/providers/market/simulated";
 
 export const Route = createFileRoute("/_authenticated/app/analytics")({
   component: Analytics,
@@ -36,6 +34,24 @@ function Analytics() {
     queryFn: () => positionsApi.list(),
     enabled: !!user,
   });
+  const { data: history } = useQuery({
+    queryKey: ["a-history", user?.id],
+    queryFn: () => portfoliosApi.history(),
+    enabled: !!user,
+  });
+  const symbols = [...new Set((positions ?? []).map((p) => p.symbol))];
+  const { data: quoteMap } = useQuery({
+    queryKey: ["a-quotes", symbols.join(",")],
+    queryFn: () => marketApi.quotes(symbols),
+    enabled: symbols.length > 0,
+    refetchInterval: 15_000,
+  });
+  const { data: symbolMeta } = useQuery({
+    queryKey: ["market-symbols"],
+    queryFn: () => marketApi.symbols(),
+    enabled: !!user,
+    staleTime: 60 * 60_000,
+  });
 
   const t = trades ?? [];
   const totalPnl = t.reduce((s, x) => s + Number(x.pnl), 0);
@@ -51,38 +67,34 @@ function Analytics() {
       ? t.filter((x) => Number(x.pnl) < 0).reduce((s, x) => s + Number(x.pnl), 0) / losers
       : 0;
 
-  // synthetic monthly returns
-  const months = [
-    "Jan",
-    "Feb",
-    "Mar",
-    "Apr",
-    "May",
-    "Jun",
-    "Jul",
-    "Aug",
-    "Sep",
-    "Oct",
-    "Nov",
-    "Dec",
-  ];
-  const monthly = months.map((m, i) => ({
-    month: m,
-    ret: (Math.sin(i * 0.9) * 3 + Math.cos(i * 0.5) * 2 + 1.2).toFixed(2),
-  }));
+  // Real monthly realized P/L, grouped from actual closing trades -- not a
+  // % "return" (that needs a stable starting capital per month, which
+  // doesn't exist here), just the sum of what was actually realized.
+  const monthlyPnl = new Map<string, number>();
+  for (const trade of t) {
+    const d = new Date(trade.executed_at);
+    const key = d.toLocaleDateString("en-IN", { month: "short", year: "2-digit" });
+    monthlyPnl.set(key, (monthlyPnl.get(key) ?? 0) + Number(trade.pnl));
+  }
+  const monthly = [...monthlyPnl.entries()].map(([month, pnl]) => ({ month, pnl }));
 
-  // drawdown chart
-  const dd = Array.from({ length: 60 }, (_, i) => ({
-    x: i,
-    v: -(Math.abs(Math.sin(i / 4)) * 6 + Math.abs(Math.cos(i / 8)) * 3),
-  }));
+  // Real drawdown from recorded equity snapshots: % below the running peak
+  // at each point. Needs at least a few snapshots to mean anything.
+  const sortedHistory = [...(history ?? [])].sort(
+    (a, b) => new Date(a.ts).getTime() - new Date(b.ts).getTime(),
+  );
+  let peak = -Infinity;
+  const dd = sortedHistory.map((h, i) => {
+    const equity = Number(h.equity);
+    peak = Math.max(peak, equity);
+    return { x: i, v: peak > 0 ? ((equity - peak) / peak) * 100 : 0 };
+  });
 
-  // sector allocation
+  // sector allocation, using real sector metadata and real live prices
   const bySector = (positions ?? []).reduce<Record<string, number>>((acc, p) => {
-    const sym = NSE_SYMBOLS.find((s) => s.ticker === p.symbol);
-    const key = sym?.sector ?? "Other";
-    const q = marketFeed.getQuote(p.symbol);
-    acc[key] = (acc[key] ?? 0) + Number(p.qty) * q.price;
+    const sector = symbolMeta?.find((s) => s.ticker === p.symbol)?.sector ?? "Other";
+    const price = quoteMap?.[p.symbol]?.price ?? Number(p.avg_cost);
+    acc[sector] = (acc[sector] ?? 0) + Number(p.qty) * price;
     return acc;
   }, {});
   const allocData = Object.entries(bySector).map(([name, value]) => ({ name, value }));
@@ -129,35 +141,43 @@ function Analytics() {
         </div>
 
         <div className="grid gap-6 lg:grid-cols-3">
-          <Section title="Monthly returns" className="lg:col-span-2">
+          <Section title="Monthly realized P/L" className="lg:col-span-2">
             <div className="p-4">
-              <ResponsiveContainer width="100%" height={260}>
-                <BarChart data={monthly}>
-                  <XAxis
-                    dataKey="month"
-                    stroke="oklch(0.5 0.02 260)"
-                    fontSize={10}
-                    tickLine={false}
-                    axisLine={false}
-                  />
-                  <YAxis
-                    stroke="oklch(0.5 0.02 260)"
-                    fontSize={10}
-                    tickLine={false}
-                    axisLine={false}
-                    unit="%"
-                  />
-                  <Tooltip
-                    contentStyle={{
-                      background: "oklch(0.21 0.013 260)",
-                      border: "1px solid oklch(1 0 0 / 12%)",
-                      borderRadius: 8,
-                      fontSize: 12,
-                    }}
-                  />
-                  <Bar dataKey="ret" fill="oklch(0.78 0.13 170)" radius={[4, 4, 0, 0]} />
-                </BarChart>
-              </ResponsiveContainer>
+              {monthly.length > 0 ? (
+                <ResponsiveContainer width="100%" height={260}>
+                  <BarChart data={monthly}>
+                    <XAxis
+                      dataKey="month"
+                      stroke="oklch(0.5 0.02 260)"
+                      fontSize={10}
+                      tickLine={false}
+                      axisLine={false}
+                    />
+                    <YAxis
+                      stroke="oklch(0.5 0.02 260)"
+                      fontSize={10}
+                      tickLine={false}
+                      axisLine={false}
+                      tickFormatter={(v) => inr(v, { compact: true })}
+                    />
+                    <Tooltip
+                      contentStyle={{
+                        background: "oklch(0.21 0.013 260)",
+                        border: "1px solid oklch(1 0 0 / 12%)",
+                        borderRadius: 8,
+                        fontSize: 12,
+                      }}
+                      formatter={(v: number) => [inr(v, { sign: true, compact: true }), "P/L"]}
+                    />
+                    <Bar dataKey="pnl" fill="oklch(0.78 0.13 170)" radius={[4, 4, 0, 0]} />
+                  </BarChart>
+                </ResponsiveContainer>
+              ) : (
+                <Empty
+                  title="No realized trades yet"
+                  body="Monthly P/L builds up as automations close positions."
+                />
+              )}
             </div>
           </Section>
           <Section title="Sector allocation">
@@ -194,41 +214,49 @@ function Analytics() {
           </Section>
         </div>
 
-        <Section title="Drawdown (illustrative)">
+        <Section title="Drawdown">
           <div className="p-4">
-            <ResponsiveContainer width="100%" height={200}>
-              <AreaChart data={dd}>
-                <defs>
-                  <linearGradient id="dd" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="0%" stopColor="oklch(0.65 0.24 25)" stopOpacity={0.5} />
-                    <stop offset="100%" stopColor="oklch(0.65 0.24 25)" stopOpacity={0} />
-                  </linearGradient>
-                </defs>
-                <XAxis dataKey="x" hide />
-                <YAxis
-                  stroke="oklch(0.5 0.02 260)"
-                  fontSize={10}
-                  tickLine={false}
-                  axisLine={false}
-                  unit="%"
-                />
-                <Tooltip
-                  contentStyle={{
-                    background: "oklch(0.21 0.013 260)",
-                    border: "1px solid oklch(1 0 0 / 12%)",
-                    borderRadius: 8,
-                    fontSize: 12,
-                  }}
-                />
-                <Area
-                  type="monotone"
-                  dataKey="v"
-                  stroke="oklch(0.65 0.24 25)"
-                  fill="url(#dd)"
-                  strokeWidth={2}
-                />
-              </AreaChart>
-            </ResponsiveContainer>
+            {dd.length >= 3 ? (
+              <ResponsiveContainer width="100%" height={200}>
+                <AreaChart data={dd}>
+                  <defs>
+                    <linearGradient id="dd" x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="0%" stopColor="oklch(0.65 0.24 25)" stopOpacity={0.5} />
+                      <stop offset="100%" stopColor="oklch(0.65 0.24 25)" stopOpacity={0} />
+                    </linearGradient>
+                  </defs>
+                  <XAxis dataKey="x" hide />
+                  <YAxis
+                    stroke="oklch(0.5 0.02 260)"
+                    fontSize={10}
+                    tickLine={false}
+                    axisLine={false}
+                    unit="%"
+                  />
+                  <Tooltip
+                    contentStyle={{
+                      background: "oklch(0.21 0.013 260)",
+                      border: "1px solid oklch(1 0 0 / 12%)",
+                      borderRadius: 8,
+                      fontSize: 12,
+                    }}
+                    formatter={(v: number) => [`${v.toFixed(2)}%`, "Below peak"]}
+                  />
+                  <Area
+                    type="monotone"
+                    dataKey="v"
+                    stroke="oklch(0.65 0.24 25)"
+                    fill="url(#dd)"
+                    strokeWidth={2}
+                  />
+                </AreaChart>
+              </ResponsiveContainer>
+            ) : (
+              <Empty
+                title="Not enough history yet"
+                body="Drawdown is computed from equity snapshots as your automations run."
+              />
+            )}
           </div>
         </Section>
       </PageBody>

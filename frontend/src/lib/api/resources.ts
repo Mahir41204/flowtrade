@@ -22,6 +22,7 @@ import type {
   LiveQuote,
   LiveCandle,
   WatchlistItem,
+  SymbolMeta,
 } from "./types";
 
 /** Safely parse a field the Go API sends as a raw JSON string (jsonb columns are typed `string` in Go). */
@@ -271,6 +272,9 @@ export const adminApi = {
 };
 
 export const marketApi = {
+  /** Static ticker/name/sector metadata for the tracked NIFTY 50 universe --
+   * no price, no upstream call. Use for labels/allocation, not quotes. */
+  symbols: () => apiRequest<SymbolMeta[]>("/api/market/symbols"),
   quote: (symbol: string) => apiRequest<LiveQuote>("/api/market/quote", { query: { symbol } }),
   quotes: (symbols: string[]) =>
     apiRequest<Record<string, LiveQuote>>("/api/market/quotes", {

@@ -115,11 +115,11 @@ function Landing() {
             </Link>
           </motion.div>
           <p className="mt-4 text-xs text-muted-foreground">
-            No card required · Full simulated NSE market · 5 broker integrations
+            No card required · Real NSE market data · Paper trading by default
           </p>
         </div>
 
-        {/* Hero mock */}
+        {/* Hero mock -- illustrative UI preview, not a live account's real numbers */}
         <motion.div
           initial={{ opacity: 0, y: 24 }}
           animate={{ opacity: 1, y: 0 }}
@@ -127,11 +127,14 @@ function Landing() {
           className="mx-auto mb-24 max-w-6xl px-6"
         >
           <div className="glass-card overflow-hidden rounded-2xl border border-border-strong shadow-2xl">
+            <p className="border-b border-border px-6 py-2 text-center text-[10px] uppercase tracking-widest text-muted-foreground">
+              Illustrative preview -- your real dashboard after signup
+            </p>
             <div className="grid grid-cols-1 gap-0 md:grid-cols-3">
               {[
-                { label: "Portfolio value", value: "₹14,82,340", change: "+2.4% today", up: true },
-                { label: "Active strategies", value: "3", change: "12 trades today", up: true },
-                { label: "Sharpe (30d)", value: "1.48", change: "vs 0.92 benchmark", up: true },
+                { label: "Portfolio value", value: "₹10,00,000", change: "Starting paper capital" },
+                { label: "Active strategies", value: "0", change: "Deploy your first one" },
+                { label: "Risk controls", value: "Armed", change: "Kill switch on every account" },
               ].map((s) => (
                 <div
                   key={s.label}
@@ -141,9 +144,7 @@ function Landing() {
                     {s.label}
                   </p>
                   <p className="mt-2 num text-2xl font-semibold">{s.value}</p>
-                  <p className={`mt-1 num text-xs ${s.up ? "text-success" : "text-destructive"}`}>
-                    {s.change}
-                  </p>
+                  <p className="mt-1 num text-xs text-muted-foreground">{s.change}</p>
                 </div>
               ))}
             </div>
@@ -177,7 +178,7 @@ function Landing() {
               {
                 icon: Layers,
                 title: "Pick a strategy",
-                body: "Browse 14 curated strategies across momentum, income, capital preservation, and more.",
+                body: "Browse 10 curated strategies across momentum, trend following, value, and more.",
               },
               {
                 icon: Bot,
@@ -225,7 +226,7 @@ function Landing() {
                 "Deterministic strategy interpreter — same rules, same trades",
                 "Server-side risk engine enforces position and daily-loss caps",
                 "Every rejection logged with the exact reason",
-                "5 broker integrations with independent connection state",
+                "Motilal Oswal live, more brokers on the way -- one adapter interface underneath",
               ].map((t) => (
                 <li key={t} className="flex items-start gap-2">
                   <div className="mt-1 h-1.5 w-1.5 shrink-0 rounded-full bg-primary" /> {t}
@@ -235,12 +236,12 @@ function Landing() {
           </div>
           <div className="glass-card rounded-2xl border border-border-strong p-6">
             {[
-              { name: "Market Feed", events: 4820, latency: "12ms" },
-              { name: "Strategy Engine", events: 342, latency: "8ms" },
-              { name: "Risk Engine", events: 340, latency: "4ms" },
-              { name: "Order Manager", events: 118, latency: "5ms" },
-              { name: "Broker Adapter", events: 118, latency: "127ms" },
-              { name: "Portfolio", events: 118, latency: "6ms" },
+              { name: "Market Feed", body: "Real NSE bars, collected on a schedule" },
+              { name: "Strategy Engine", body: "Evaluates every running automation each tick" },
+              { name: "Risk Engine", body: "Position, drawdown, and correlation limits" },
+              { name: "Order Manager", body: "Idempotent order creation, every attempt logged" },
+              { name: "Broker Adapter", body: "One interface, swappable broker underneath" },
+              { name: "Portfolio", body: "Fills and positions, append-only" },
             ].map((m, i) => (
               <div
                 key={m.name}
@@ -251,12 +252,7 @@ function Landing() {
                 </div>
                 <div className="flex-1">
                   <p className="text-sm font-medium">{m.name}</p>
-                  <p className="num text-xs text-muted-foreground">
-                    {m.events.toLocaleString()} events · {m.latency}
-                  </p>
-                </div>
-                <div className="flex items-center gap-1 text-xs text-success">
-                  <div className="h-1.5 w-1.5 rounded-full bg-success animate-pulse" /> live
+                  <p className="text-xs text-muted-foreground">{m.body}</p>
                 </div>
               </div>
             ))}
@@ -275,26 +271,44 @@ function Landing() {
           </div>
           <div className="grid gap-4 md:grid-cols-3">
             {[
-              { name: "Momentum Breakout", cat: "Momentum", sharpe: 1.42, cagr: 24.3 },
-              { name: "Mean Reversion Alpha", cat: "Swing", sharpe: 1.61, cagr: 18.7 },
-              { name: "Capital Guard", cat: "Preservation", sharpe: 1.83, cagr: 10.2 },
-              { name: "AI Assisted Momentum", cat: "AI", sharpe: 1.55, cagr: 26.1 },
-              { name: "Dividend Accumulator", cat: "Income", sharpe: 1.72, cagr: 13.9 },
-              { name: "Sector Rotation", cat: "Rotation", sharpe: 1.36, cagr: 17.5 },
+              {
+                name: "Momentum Rotation",
+                cat: "Momentum",
+                body: "Buys the market's current leaders, rotates out when they lose their edge.",
+              },
+              {
+                name: "Trend Guardian",
+                cat: "Trend Following",
+                body: "Stays invested while the market trends up, steps aside when it turns down.",
+              },
+              {
+                name: "Breakout Rider",
+                cat: "Breakout",
+                body: "Buys new highs, cuts losses fast, lets winners run.",
+              },
+              {
+                name: "Magic Formula",
+                cat: "Value",
+                body: "Buys statistically cheap businesses that are also good at making money.",
+              },
+              {
+                name: "Dual Momentum Allocator",
+                cat: "ETF Rotation",
+                body: "Holds whichever market is winning, and steps entirely to safety when nothing is.",
+              },
+              {
+                name: "All-Weather Core",
+                cat: "Portfolio Allocation",
+                body: "One-quarter each in stocks, bonds, gold, and cash; rebalanced automatically.",
+              },
             ].map((s) => (
               <div key={s.name} className="glass-card rounded-xl p-5">
                 <p className="text-xs uppercase tracking-widest text-muted-foreground">{s.cat}</p>
                 <h3 className="mt-2 text-lg font-medium">{s.name}</h3>
-                <div className="mt-4 flex items-center justify-between text-xs">
-                  <div>
-                    <p className="text-muted-foreground">CAGR</p>
-                    <p className="num text-sm text-success">+{s.cagr}%</p>
-                  </div>
-                  <div>
-                    <p className="text-muted-foreground">Sharpe</p>
-                    <p className="num text-sm">{s.sharpe}</p>
-                  </div>
-                </div>
+                <p className="mt-2 text-sm text-muted-foreground">{s.body}</p>
+                <p className="mt-4 text-xs text-muted-foreground">
+                  Not backtested yet -- see it live after signup
+                </p>
               </div>
             ))}
           </div>
@@ -329,7 +343,7 @@ function Landing() {
               {
                 icon: Zap,
                 title: "Broker-agnostic",
-                body: "Zerodha, Groww, Upstox, Angel One, Dhan. Swap without touching your strategies.",
+                body: "Motilal Oswal is live today; Zerodha, Groww, Upstox, Angel One, and Dhan are coming. Same strategies, no rewrites.",
               },
               {
                 icon: TrendingUp,

@@ -175,7 +175,13 @@ type Order struct {
 	AlgoID       string     `gorm:"type:text" json:"algo_id"`
 	Status       string     `gorm:"type:text;default:'pending';not null" json:"status"`
 	Reason       string     `gorm:"type:text" json:"reason"`
-	RiskEval     string     `gorm:"type:jsonb" json:"risk_eval"`
+	// default:'{}' matters, not just documentation: without it, Go's zero
+	// value ("") gets inserted as-is, and Postgres rejects an empty string
+	// as invalid JSON for a jsonb column (SQLSTATE 22P02) -- gorm only
+	// skips a zero-value field on Create() when the column has a declared
+	// default to fall back to. Four call sites in manual_trade.go hit
+	// exactly this before the default was added here.
+	RiskEval string `gorm:"type:jsonb;default:'{}'" json:"risk_eval"`
 	// BrokerConnectionID is set only for orders actually routed to a real
 	// broker (see api/handlers/manual_trade.go) -- nil for paper/live-sim
 	// orders, which never leave this app's own simulated engine.
@@ -265,12 +271,16 @@ type StrategyDecision struct {
 }
 
 type Notification struct {
-	ID        uuid.UUID  `gorm:"type:uuid;primaryKey;default:gen_random_uuid()" json:"id"`
-	UserID    uuid.UUID  `gorm:"type:uuid;not null" json:"user_id"`
-	Kind      string     `gorm:"type:text;not null" json:"kind"`
-	Title     string     `gorm:"type:text;not null" json:"title"`
-	Body      string     `gorm:"type:text" json:"body"`
-	Meta      string     `gorm:"type:jsonb" json:"meta"`
+	ID     uuid.UUID `gorm:"type:uuid;primaryKey;default:gen_random_uuid()" json:"id"`
+	UserID uuid.UUID `gorm:"type:uuid;not null" json:"user_id"`
+	Kind   string    `gorm:"type:text;not null" json:"kind"`
+	Title  string    `gorm:"type:text;not null" json:"title"`
+	Body   string    `gorm:"type:text" json:"body"`
+	// default:'{}' for the same reason as models.Order.RiskEval above --
+	// five of six Notification-creating call sites across the backend hit
+	// this before the default was added (only engine.go's, which always
+	// marshals real JSON, happened to avoid it).
+	Meta      string     `gorm:"type:jsonb;default:'{}'" json:"meta"`
 	ReadAt    *time.Time `json:"read_at"`
 	CreatedAt time.Time  `gorm:"default:now();not null" json:"created_at"`
 }

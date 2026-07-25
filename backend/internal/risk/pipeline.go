@@ -241,6 +241,7 @@ func auditAndReturn(req EvalRequest, d Decision) Decision {
 			Kind:   "trade_rejected",
 			Title:  fmt.Sprintf("Trade rejected: %s", req.Signal.Symbol),
 			Body:   d.Reason,
+			Meta:   "{}", // see models.Order.RiskEval / manual_trade.go for why this can't be omitted
 		})
 	}
 

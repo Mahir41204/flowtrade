@@ -126,6 +126,7 @@ func SetupRoutes(r *gin.Engine) {
 			marketGroup := protected.Group("/market")
 			marketGroup.Use(middleware.RateLimit(30, time.Minute))
 			{
+				marketGroup.GET("/symbols", marketHandler.GetSymbols)
 				marketGroup.GET("/quote", marketHandler.GetQuote)
 				marketGroup.GET("/quotes", marketHandler.GetQuotes)
 				marketGroup.GET("/candles", marketHandler.GetCandles)

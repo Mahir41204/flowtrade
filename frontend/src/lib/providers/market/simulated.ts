@@ -1,3 +1,11 @@
+// Scope note: this client-side generator used to also back the real-looking
+// charts on the Dashboard, Paper Trading, and Analytics pages -- it no
+// longer does (see components/rf/charts.tsx's LivePriceChart/LivePriceSpark,
+// which hit GET /api/market/* instead). Its only remaining legitimate
+// consumer is lib/providers/broker/simulated.ts, for the 5 placeholder
+// broker connections (Zerodha/Groww/Upstox/AngelOne/Dhan) that have no real
+// backend to fetch a price from. Don't reach for this for anything a real
+// user is meant to read as their actual data -- use marketApi instead.
 import { NSE_SYMBOLS, getSymbol } from "@/lib/nse";
 import type { Candle, IMarketDataProvider, Quote } from "./types";
 

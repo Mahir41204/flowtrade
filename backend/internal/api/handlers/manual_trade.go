@@ -6,12 +6,27 @@ import (
 	"ruleforge/internal/broker"
 	"ruleforge/internal/database"
 	"ruleforge/internal/marketdata"
+	"ruleforge/internal/marketfeed"
 	"ruleforge/internal/models"
 	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 )
+
+// currentPrice returns the price a manual paper order should fill at: the
+// most recent real close (see internal/marketfeed), falling back to the
+// synthetic series only when nothing real has been collected yet for the
+// symbol. Mirrors engine.referencePrice -- this is the same fill-price
+// problem as the automated engine's, just on the manual-order path.
+func currentPrice(symbol string, now time.Time) float64 {
+	if bars, err := marketfeed.LoadBars(symbol, "1day", 1); err == nil && len(bars) > 0 {
+		if close := bars[len(bars)-1].Close; close > 0 {
+			return close
+		}
+	}
+	return marketdata.PriceAtAny(symbol, now.UnixMilli())
+}
 
 // ManualTradeHandler handles user-initiated (not automation-driven) orders
 // placed from the "Manual trade" screen. By default it executes at market
@@ -56,7 +71,7 @@ func (h *ManualTradeHandler) Place(c *gin.Context) {
 	}
 
 	now := time.Now()
-	price := marketdata.PriceAtAny(req.Symbol, now.UnixMilli())
+	price := currentPrice(req.Symbol, now)
 	if price <= 0 {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "no market price available for this symbol"})
 		return
@@ -81,6 +96,13 @@ func (h *ManualTradeHandler) Place(c *gin.Context) {
 		Qty:        req.Qty,
 		LimitPrice: req.LimitPrice,
 		Status:     "pending",
+		// RiskEval is a jsonb column with no DB default -- Go's zero-value
+		// empty string isn't valid JSON, so Create() 500s with "invalid
+		// input syntax for type json" if this is left unset. No risk
+		// evaluation runs on a manual order, hence the empty object rather
+		// than an actual decision payload (contrast engine.go, which always
+		// marshals a real risk.Decision here).
+		RiskEval: "{}",
 	}
 
 	if req.Side == "sell" && (!hasPosition || pos.Qty < req.Qty) {
@@ -157,6 +179,7 @@ func (h *ManualTradeHandler) Place(c *gin.Context) {
 		ID: uuid.New(), UserID: userID, Kind: "trade_executed",
 		Title: title + " " + req.Symbol + " (manual order)",
 		Body:  "Manual order",
+		Meta:  "{}", // same jsonb/empty-string pitfall as Order.RiskEval above
 	})
 
 	c.JSON(http.StatusCreated, gin.H{"order": order, "trade": trade, "portfolio": portfolio})
@@ -194,6 +217,7 @@ func placeViaBroker(c *gin.Context, userID uuid.UUID, req PlaceManualTradeReques
 			ID: uuid.New(), UserID: userID, Mode: "live", Symbol: req.Symbol, Side: req.Side,
 			OrderType: req.OrderType, Qty: req.Qty, LimitPrice: req.LimitPrice,
 			BrokerConnectionID: &conn.ID, Status: "rejected", Reason: err.Error(),
+			RiskEval: "{}", // see the paper-fill order literal above for why this can't be omitted
 		}
 		database.DB.Create(&order)
 		c.JSON(http.StatusUnprocessableEntity, gin.H{"error": err.Error(), "order": order})
@@ -217,6 +241,7 @@ func placeViaBroker(c *gin.Context, userID uuid.UUID, req PlaceManualTradeReques
 			ID: uuid.New(), UserID: userID, Mode: "live", Symbol: req.Symbol, Side: req.Side,
 			OrderType: req.OrderType, Qty: req.Qty, LimitPrice: req.LimitPrice,
 			BrokerConnectionID: &conn.ID, Status: "rejected", Reason: brokerErrorMessage(conn, err),
+			RiskEval: "{}",
 		}
 		database.DB.Create(&order)
 
@@ -233,6 +258,7 @@ func placeViaBroker(c *gin.Context, userID uuid.UUID, req PlaceManualTradeReques
 		OrderType: req.OrderType, Qty: req.Qty, LimitPrice: req.LimitPrice,
 		BrokerConnectionID: &conn.ID, BrokerOrderID: result.BrokerOrderID,
 		Status: result.Status, Reason: result.Reason,
+		RiskEval: "{}",
 	}
 	database.DB.Create(&order)
 
@@ -240,6 +266,7 @@ func placeViaBroker(c *gin.Context, userID uuid.UUID, req PlaceManualTradeReques
 		ID: uuid.New(), UserID: userID, Kind: "trade_executed",
 		Title: "Order submitted to " + brokerDisplayNames[conn.Broker],
 		Body:  req.Side + " " + req.Symbol + " -- broker order " + result.BrokerOrderID,
+		Meta:  "{}",
 	})
 
 	c.JSON(http.StatusCreated, gin.H{"order": order, "broker_result": result})

@@ -71,6 +71,8 @@ function Deploy() {
 
   if (!strategy) return <div className="p-10 text-sm text-muted-foreground">Loading strategy…</div>;
 
+  const belowMin = capital < Number(strategy.min_capital);
+
   return (
     <>
       <PageHeader
@@ -89,10 +91,14 @@ function Deploy() {
                     value={capital}
                     min={Number(strategy.min_capital)}
                     onChange={(e) => setCapital(Number(e.target.value))}
-                    className="mt-1.5"
+                    className={`mt-1.5 ${belowMin ? "border-destructive focus-visible:ring-destructive" : ""}`}
                   />
-                  <p className="mt-1 text-xs text-muted-foreground">
-                    Min for this strategy: {inr(Number(strategy.min_capital), { compact: true })}
+                  <p
+                    className={`mt-1 text-xs ${belowMin ? "font-medium text-destructive" : "text-muted-foreground"}`}
+                  >
+                    {belowMin
+                      ? `Below this strategy's minimum -- raise to at least ${inr(Number(strategy.min_capital), { compact: true })} to deploy.`
+                      : `Min for this strategy: ${inr(Number(strategy.min_capital), { compact: true })}`}
                   </p>
                 </div>
                 <div>
@@ -200,7 +206,7 @@ function Deploy() {
               </div>
               <Button
                 onClick={submit}
-                disabled={submitting || (mode === "live_sim" && !brokerId)}
+                disabled={submitting || belowMin || (mode === "live_sim" && !brokerId)}
                 className="mt-6 w-full gradient-primary text-primary-foreground"
               >
                 <Rocket className="mr-2 h-4 w-4" />{" "}

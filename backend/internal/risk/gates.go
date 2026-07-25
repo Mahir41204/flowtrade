@@ -111,6 +111,7 @@ func CheckAndUpdateSuspension(auto models.Automation, rs models.RiskSetting) (su
 		Kind:   "strategy_paused",
 		Title:  "Automation paused automatically",
 		Body:   reason,
+		Meta:   "{}", // see models.Order.RiskEval / manual_trade.go for why this can't be omitted
 	})
 
 	return true, reason

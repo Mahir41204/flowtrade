@@ -8,7 +8,6 @@ import { PageBody, PageHeader, Section, Empty } from "@/components/rf/primitives
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { LivePriceSpark, LivePriceChart } from "@/components/rf/charts";
-import { NSE_SYMBOLS } from "@/lib/nse";
 import { pct } from "@/lib/format";
 import { Search, Star, Trash2, Radio } from "lucide-react";
 import { toast } from "sonner";
@@ -41,17 +40,26 @@ function Watchlist() {
     enabled: symbols.length > 0,
     refetchInterval: POLL_MS,
   });
+  const { data: allSymbols } = useQuery({
+    queryKey: ["market-symbols"],
+    queryFn: () => marketApi.symbols(),
+    enabled: !!user,
+    staleTime: 60 * 60_000,
+  });
 
+  // The full 50-stock browsable list, minus whatever's already tracked --
+  // shown in full (scrollable) so a user can browse rather than needing to
+  // already know a ticker to type. Search narrows it, it doesn't gate it.
   const results = useMemo(() => {
-    if (!search) return [];
+    if (!allSymbols) return [];
     const already = new Set(symbols);
-    return NSE_SYMBOLS.filter(
+    const q = search.trim().toLowerCase();
+    return allSymbols.filter(
       (s) =>
         !already.has(s.ticker) &&
-        (s.ticker.toLowerCase().includes(search.toLowerCase()) ||
-          s.name.toLowerCase().includes(search.toLowerCase())),
-    ).slice(0, 6);
-  }, [search, symbols]);
+        (!q || s.ticker.toLowerCase().includes(q) || s.name.toLowerCase().includes(q)),
+    );
+  }, [search, symbols, allSymbols]);
 
   async function add(symbol: string) {
     setAdding(symbol);
@@ -94,42 +102,9 @@ function Watchlist() {
         }
       />
       <PageBody>
-        <Section title="Add a symbol">
-          <div className="p-4">
-            <div className="relative max-w-md">
-              <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-              <Input
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                placeholder="Search NSE symbols, e.g. RELIANCE, TCS…"
-                className="pl-9"
-              />
-            </div>
-            {results.length > 0 && (
-              <ul className="mt-2 max-w-md overflow-hidden rounded-md border border-border">
-                {results.map((s) => (
-                  <li key={s.ticker}>
-                    <button
-                      onClick={() => add(s.ticker)}
-                      disabled={adding === s.ticker}
-                      className="flex w-full items-center justify-between px-3 py-2 text-left text-sm hover:bg-surface-2"
-                    >
-                      <span>
-                        <span className="font-medium">{s.ticker}</span>{" "}
-                        <span className="text-xs text-muted-foreground">· {s.name}</span>
-                      </span>
-                      <span className="text-xs text-primary">
-                        {adding === s.ticker ? "Adding…" : "+ Add"}
-                      </span>
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </div>
-        </Section>
-
-        <Section title={`Tracked symbols (${(items ?? []).length})`}>
+        <div className="grid gap-6 lg:grid-cols-3">
+          <div className="lg:col-span-2">
+            <Section title={`Tracked symbols (${(items ?? []).length})`}>
           {items && items.length > 0 ? (
             <div className="divide-y divide-border">
               {items.map((item) => {
@@ -232,10 +207,65 @@ function Watchlist() {
           ) : (
             <Empty
               title="Your watchlist is empty"
-              body="Search above to add NSE symbols you want to keep an eye on."
+              body="Add NSE symbols from the list on the right to keep an eye on them."
             />
           )}
-        </Section>
+            </Section>
+          </div>
+
+          <div>
+            <Section
+              title="Add a symbol"
+              subtitle={
+                allSymbols ? `Browse all ${allSymbols.length} tracked NIFTY 50 stocks` : undefined
+              }
+            >
+              <div className="p-4">
+                <div className="relative">
+                  <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+                  <Input
+                    value={search}
+                    onChange={(e) => setSearch(e.target.value)}
+                    placeholder="Search or browse NSE symbols…"
+                    className="pl-9"
+                  />
+                </div>
+                {results.length > 0 ? (
+                  <ul className="mt-2 max-h-[32rem] overflow-y-auto rounded-md border border-border">
+                    {results.map((s) => (
+                      <li key={s.ticker} className="border-b border-border last:border-none">
+                        <button
+                          onClick={() => add(s.ticker)}
+                          disabled={adding === s.ticker}
+                          className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-sm hover:bg-surface-2"
+                        >
+                          <span className="min-w-0">
+                            <span className="font-medium">{s.ticker}</span>
+                            <span className="block truncate text-xs text-muted-foreground">
+                              {s.name}
+                            </span>
+                            <span className="mt-0.5 inline-block rounded-full border border-border bg-surface px-1.5 py-0.5 text-[10px] text-muted-foreground">
+                              {s.sector}
+                            </span>
+                          </span>
+                          <span className="shrink-0 text-xs text-primary">
+                            {adding === s.ticker ? "Adding…" : "+ Add"}
+                          </span>
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                ) : (
+                  allSymbols && (
+                    <p className="mt-2 text-xs text-muted-foreground">
+                      No match, or every NIFTY 50 stock is already on your watchlist.
+                    </p>
+                  )
+                )}
+              </div>
+            </Section>
+          </div>
+        </div>
       </PageBody>
     </>
   );

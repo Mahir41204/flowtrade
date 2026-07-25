@@ -19,3 +19,7 @@ coverage.html
 
 # Local dev server output
 *.log
+
+# Locally-generated credentials -- never commit these.
+*credentials*.local.*
+admin-credentials.local.txt

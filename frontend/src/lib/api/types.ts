@@ -273,6 +273,13 @@ export interface AdminDashboard {
   trades: number;
 }
 
+/** Static metadata from GET /api/market/symbols -- no price, just ticker/name/sector for lookups. */
+export interface SymbolMeta {
+  ticker: string;
+  name: string;
+  sector: string;
+}
+
 /** A quote from GET /api/market/quote(s) -- `source` tells you honestly whether this is real or synthetic. */
 export interface LiveQuote {
   symbol: string;

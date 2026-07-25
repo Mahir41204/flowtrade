@@ -66,7 +66,7 @@ function Marketplace() {
     <>
       <PageHeader
         title="Strategy Marketplace"
-        subtitle="Curated, backtested strategies for every objective."
+        subtitle="Curated strategies for every objective, each running on real market data."
       />
       <PageBody>
         <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
@@ -109,6 +109,7 @@ function Marketplace() {
         <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
           {filtered.map((s) => {
             const stats = s.stats;
+            const backtested = stats.cagr !== undefined && stats.sharpe !== undefined;
             const fav = favIds.has(s.id);
             return (
               <div
@@ -129,29 +130,35 @@ function Marketplace() {
                 </div>
                 <h3 className="text-lg font-medium">{s.name}</h3>
                 <p className="mt-1 line-clamp-2 text-sm text-muted-foreground">{s.description}</p>
-                <div className="mt-4 grid grid-cols-3 gap-2 border-t border-border pt-4 text-xs">
-                  <div>
-                    <p className="text-muted-foreground">CAGR</p>
-                    <p
-                      className={cn(
-                        "num font-medium",
-                        (stats.cagr ?? 0) >= 0 ? "text-success" : "text-destructive",
-                      )}
-                    >
-                      {pct(stats.cagr ?? 0, 1)}
-                    </p>
+                {backtested ? (
+                  <div className="mt-4 grid grid-cols-3 gap-2 border-t border-border pt-4 text-xs">
+                    <div>
+                      <p className="text-muted-foreground">CAGR</p>
+                      <p
+                        className={cn(
+                          "num font-medium",
+                          (stats.cagr ?? 0) >= 0 ? "text-success" : "text-destructive",
+                        )}
+                      >
+                        {pct(stats.cagr ?? 0, 1)}
+                      </p>
+                    </div>
+                    <div>
+                      <p className="text-muted-foreground">Sharpe</p>
+                      <p className="num font-medium">{(stats.sharpe ?? 0).toFixed(2)}</p>
+                    </div>
+                    <div>
+                      <p className="text-muted-foreground">Max DD</p>
+                      <p className="num font-medium text-destructive">
+                        {pct(stats.max_dd ?? 0, 1, false)}
+                      </p>
+                    </div>
                   </div>
-                  <div>
-                    <p className="text-muted-foreground">Sharpe</p>
-                    <p className="num font-medium">{(stats.sharpe ?? 0).toFixed(2)}</p>
-                  </div>
-                  <div>
-                    <p className="text-muted-foreground">Max DD</p>
-                    <p className="num font-medium text-destructive">
-                      {pct(stats.max_dd ?? 0, 1, false)}
-                    </p>
-                  </div>
-                </div>
+                ) : (
+                  <p className="mt-4 border-t border-border pt-4 text-xs text-muted-foreground">
+                    Not backtested yet
+                  </p>
+                )}
                 <div className="mt-4 flex items-center justify-between text-xs text-muted-foreground">
                   <span>
                     Risk · <span className="capitalize text-foreground">{s.risk_level}</span>

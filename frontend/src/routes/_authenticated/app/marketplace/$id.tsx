@@ -1,11 +1,9 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import { strategiesApi } from "@/lib/api/resources";
-import { PageBody, PageHeader, Section } from "@/components/rf/primitives";
-import { PriceChart } from "@/components/rf/charts";
+import { PageBody, PageHeader, Section, Empty } from "@/components/rf/primitives";
 import { inr, pct } from "@/lib/format";
 import { Button } from "@/components/ui/button";
-import { AreaChart, Area, ResponsiveContainer, XAxis, YAxis } from "recharts";
 import { ArrowRight, ShieldCheck, Clock, Target, AlertTriangle } from "lucide-react";
 
 export const Route = createFileRoute("/_authenticated/app/marketplace/$id")({
@@ -25,12 +23,11 @@ function Detail() {
 
   const stats = strategy.stats;
   const rules = strategy.config.rules ?? [];
-
-  // synthetic equity curve for the strategy stats
-  const curve = Array.from({ length: 100 }, (_, i) => ({
-    ts: `${i}`,
-    v: 100 * Math.exp(((stats.cagr ?? 15) / 100) * (i / 100)) + Math.sin(i / 5) * 3,
-  }));
+  // Every strategy is seeded with stats = {"backtest_status":"pending"} --
+  // no cagr/sharpe/max_dd/win_rate keys at all -- so treat their absence as
+  // "not backtested", not as real zeros (a 0.00 Sharpe reads as a verified
+  // bad result, not as "nobody's checked yet").
+  const backtested = stats.cagr !== undefined && stats.sharpe !== undefined;
 
   return (
     <>
@@ -53,57 +50,38 @@ function Detail() {
         }
       />
       <PageBody>
-        <div className="grid gap-4 md:grid-cols-4">
-          {[
-            { k: "CAGR (backtest)", v: pct(stats.cagr ?? 0, 1), tone: "success" as const },
-            { k: "Sharpe", v: (stats.sharpe ?? 0).toFixed(2) },
-            {
-              k: "Max drawdown",
-              v: pct(stats.max_dd ?? 0, 1, false),
-              tone: "destructive" as const,
-            },
-            { k: "Win rate", v: pct(stats.win_rate ?? 0, 1, false) },
-          ].map((s) => (
-            <div key={s.k} className="rounded-xl border border-border bg-card p-5">
-              <p className="text-xs uppercase tracking-widest text-muted-foreground">{s.k}</p>
-              <p
-                className={`num mt-2 text-2xl font-semibold ${s.tone === "success" ? "text-success" : s.tone === "destructive" ? "text-destructive" : ""}`}
-              >
-                {s.v}
-              </p>
-            </div>
-          ))}
-        </div>
-
-        <Section title="Backtest equity curve" subtitle="Simulated: ₹1,00,000 seed capital">
-          <div className="p-4">
-            <ResponsiveContainer width="100%" height={280}>
-              <AreaChart data={curve} margin={{ left: 8, right: 8 }}>
-                <defs>
-                  <linearGradient id="bt" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="0%" stopColor="oklch(0.78 0.13 170)" stopOpacity={0.5} />
-                    <stop offset="100%" stopColor="oklch(0.78 0.13 170)" stopOpacity={0} />
-                  </linearGradient>
-                </defs>
-                <XAxis dataKey="ts" hide />
-                <YAxis
-                  stroke="oklch(0.5 0.02 260)"
-                  fontSize={10}
-                  tickLine={false}
-                  axisLine={false}
-                  width={40}
-                />
-                <Area
-                  type="monotone"
-                  dataKey="v"
-                  stroke="oklch(0.78 0.13 170)"
-                  strokeWidth={2}
-                  fill="url(#bt)"
-                />
-              </AreaChart>
-            </ResponsiveContainer>
+        {backtested ? (
+          <div className="grid gap-4 md:grid-cols-4">
+            {[
+              { k: "CAGR (backtest)", v: pct(stats.cagr ?? 0, 1), tone: "success" as const },
+              { k: "Sharpe", v: (stats.sharpe ?? 0).toFixed(2) },
+              {
+                k: "Max drawdown",
+                v: pct(stats.max_dd ?? 0, 1, false),
+                tone: "destructive" as const,
+              },
+              { k: "Win rate", v: pct(stats.win_rate ?? 0, 1, false) },
+            ].map((s) => (
+              <div key={s.k} className="rounded-xl border border-border bg-card p-5">
+                <p className="text-xs uppercase tracking-widest text-muted-foreground">{s.k}</p>
+                <p
+                  className={`num mt-2 text-2xl font-semibold ${s.tone === "success" ? "text-success" : s.tone === "destructive" ? "text-destructive" : ""}`}
+                >
+                  {s.v}
+                </p>
+              </div>
+            ))}
           </div>
-        </Section>
+        ) : (
+          <Section title="Backtest">
+            <div className="p-5">
+              <Empty
+                title="Not backtested yet"
+                body="This strategy hasn't been run against historical data. CAGR, Sharpe, drawdown, and win rate will appear here once a backtest exists -- shown honestly as unavailable rather than as a fabricated result."
+              />
+            </div>
+          </Section>
+        )}
 
         <div className="grid gap-6 lg:grid-cols-3">
           <Section title="How it works" className="lg:col-span-2">
@@ -158,19 +136,15 @@ function Detail() {
                 <div>
                   <p className="font-medium">Watch outs</p>
                   <p className="text-xs text-muted-foreground">
-                    Underperforms in choppy, low-vol regimes. Uses trailing stops.
+                    {backtested
+                      ? "Past performance shown above is historical and not a guarantee of future results."
+                      : "No backtest exists yet, so behavior across different market regimes hasn't been verified."}
                   </p>
                 </div>
               </div>
             </div>
           </Section>
         </div>
-
-        <Section title="Sample market view" subtitle="RELIANCE.NS · illustrative">
-          <div className="p-4">
-            <PriceChart symbol="RELIANCE" />
-          </div>
-        </Section>
       </PageBody>
     </>
   );
