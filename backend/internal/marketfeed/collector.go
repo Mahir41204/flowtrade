@@ -2,6 +2,7 @@ package marketfeed
 
 import (
 	"context"
+	"math"
 	"sync"
 	"time"
 
@@ -167,7 +168,7 @@ func (c *Collector) collectOnce(ctx context.Context) {
 		// needs 260 daily bars, so 250 left it permanently just short. Yahoo
 		// buckets outputSize>250 into a "2y" range instead of "1y" (see
 		// yahooInterval) -- same one call per symbol, just a wider window.
-		n, err := c.collectSymbol(ctx, symbol, "1day", 300)
+		n, err := c.collectSymbol(ctx, symbol, dailyBarInterval, 300)
 		if err != nil {
 			failed++
 			continue
@@ -201,6 +202,7 @@ func StoreBars(symbol, interval, source string, bars []livemarket.Candle) error 
 	if len(bars) == 0 {
 		return nil
 	}
+	bars = dropBadTicks(bars)
 
 	rows := make([]models.MarketBar, 0, len(bars))
 	for _, b := range bars {
@@ -229,6 +231,63 @@ func StoreBars(symbol, interval, source string, bars []livemarket.Candle) error 
 		Columns:   []clause.Column{{Name: "symbol"}, {Name: "interval"}, {Name: "ts"}},
 		DoUpdates: clause.AssignmentColumns([]string{"open", "high", "low", "close", "volume", "source", "updated_at"}),
 	}).CreateInBatches(rows, 200).Error
+}
+
+// badTickSpikeRatio and badTickRevertRatio define what "spikes then
+// immediately reverts" means: close at least 3x (or 1/3x) the neighbors on
+// both sides counts as a spike; ending within 20% of where it started
+// counts as a revert. Deliberately wide margins -- a REAL move that big
+// (halt-and-reopen, a genuine one-day circuit-breaker event) essentially
+// never fully reverts the very next session, so this is tuned to catch
+// vendor data errors, not to second-guess real volatility.
+const (
+	badTickSpikeRatio  = 3.0
+	badTickRevertRatio = 0.20
+)
+
+// dropBadTicks removes a single-bar spike-then-revert pattern: a bar whose
+// close differs from BOTH its immediate neighbors by badTickSpikeRatio,
+// where the neighbors are themselves close to each other (the series
+// "reverts" right after). Found by hand while validating internal/backtest
+// against real history -- Yahoo's archived NSE data has a handful of these
+// (e.g. BAJFINANCE prints 252.95 on 2005-07-28 against a real ~2.3 level
+// the day before AND the day after; nothing corporate happened, it's a bad
+// tick in the vendor's own archive). A genuine stock split is a permanent
+// step change adjclose corrects for (see yahoo.go's toCandles); this is
+// the different, narrower case of a print that's simply wrong and reverts
+// on its own -- adjclose does nothing for it because there was no real
+// corporate action to adjust for.
+func dropBadTicks(bars []livemarket.Candle) []livemarket.Candle {
+	if len(bars) < 3 {
+		return bars
+	}
+	out := make([]livemarket.Candle, 0, len(bars))
+	out = append(out, bars[0])
+	for i := 1; i < len(bars)-1; i++ {
+		prev, cur, next := bars[i-1].Close, bars[i].Close, bars[i+1].Close
+		if isBadTick(prev, cur, next) {
+			continue // drop the spike bar entirely, leaving a 1-day gap
+		}
+		out = append(out, bars[i])
+	}
+	out = append(out, bars[len(bars)-1])
+	return out
+}
+
+func isBadTick(prev, cur, next float64) bool {
+	if prev <= 0 || cur <= 0 || next <= 0 {
+		return false
+	}
+	spikedUp := cur > prev*badTickSpikeRatio && cur > next*badTickSpikeRatio
+	spikedDown := cur*badTickSpikeRatio < prev && cur*badTickSpikeRatio < next
+	if !spikedUp && !spikedDown {
+		return false
+	}
+	// The neighbors themselves must be close to each other -- otherwise
+	// this could be the FIRST or LAST bar of a real, permanent move that
+	// just happens to look spiky from one side.
+	revert := math.Abs(next-prev) < prev*badTickRevertRatio
+	return revert
 }
 
 // LoadBars reads stored bars oldest-first, which is the order charts expect.

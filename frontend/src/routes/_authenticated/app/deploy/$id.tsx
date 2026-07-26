@@ -42,6 +42,13 @@ function Deploy() {
     queryFn: () => strategiesApi.getById(id),
   });
 
+  const { data: shadowStatus } = useQuery({
+    queryKey: ["shadow-status", id],
+    queryFn: () => strategiesApi.shadowStatus(id),
+    enabled: !!user,
+  });
+  const liveSimBlocked = shadowStatus ? !shadowStatus.eligible_for_live_sim : false;
+
   const { data: brokers } = useQuery({
     queryKey: ["brokers", user?.id],
     queryFn: async () => (await brokersApi.list()).filter((b) => b.status === "connected"),
@@ -112,11 +119,24 @@ function Deploy() {
                     </button>
                     <button
                       onClick={() => setMode("live_sim")}
-                      className={`rounded-md border px-3 py-2 text-sm ${mode === "live_sim" ? "border-primary bg-primary/10 text-primary" : "border-border bg-surface"}`}
+                      disabled={liveSimBlocked}
+                      title={
+                        liveSimBlocked
+                          ? `Needs ${shadowStatus!.days_required - shadowStatus!.days_in_paper} more day(s) in paper mode first`
+                          : undefined
+                      }
+                      className={`rounded-md border px-3 py-2 text-sm disabled:cursor-not-allowed disabled:opacity-50 ${mode === "live_sim" ? "border-primary bg-primary/10 text-primary" : "border-border bg-surface"}`}
                     >
                       Live-sim
                     </button>
                   </div>
+                  {shadowStatus && liveSimBlocked && (
+                    <p className="mt-1.5 text-xs text-warning">
+                      {shadowStatus.ever_paper
+                        ? `Shadow-mode probation: ${shadowStatus.days_in_paper}/${shadowStatus.days_required} days in paper mode -- ${shadowStatus.days_required - shadowStatus.days_in_paper} to go before live-sim unlocks.`
+                        : `Deploy this strategy in paper mode first -- live-sim needs ${shadowStatus.days_required} days of paper track record.`}
+                    </p>
+                  )}
                 </div>
               </div>
             </Section>
@@ -206,7 +226,11 @@ function Deploy() {
               </div>
               <Button
                 onClick={submit}
-                disabled={submitting || belowMin || (mode === "live_sim" && !brokerId)}
+                disabled={
+                  submitting ||
+                  belowMin ||
+                  (mode === "live_sim" && (!brokerId || liveSimBlocked))
+                }
                 className="mt-6 w-full gradient-primary text-primary-foreground"
               >
                 <Rocket className="mr-2 h-4 w-4" />{" "}

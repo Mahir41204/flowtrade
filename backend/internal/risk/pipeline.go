@@ -6,6 +6,7 @@ import (
 	"ruleforge/internal/database"
 	"ruleforge/internal/marketdata"
 	"ruleforge/internal/models"
+	"ruleforge/internal/notify"
 
 	"github.com/google/uuid"
 )
@@ -235,14 +236,8 @@ func auditAndReturn(req EvalRequest, d Decision) Decision {
 	})
 
 	if !d.Approved {
-		database.DB.Create(&models.Notification{
-			ID:     uuid.New(),
-			UserID: req.Automation.UserID,
-			Kind:   "trade_rejected",
-			Title:  fmt.Sprintf("Trade rejected: %s", req.Signal.Symbol),
-			Body:   d.Reason,
-			Meta:   "{}", // see models.Order.RiskEval / manual_trade.go for why this can't be omitted
-		})
+		notify.Create(req.Automation.UserID, "trade_rejected",
+			fmt.Sprintf("Trade rejected: %s", req.Signal.Symbol), d.Reason, "")
 	}
 
 	return d

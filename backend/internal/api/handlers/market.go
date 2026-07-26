@@ -80,35 +80,95 @@ func (h *MarketHandler) GetQuotes(c *gin.Context) {
 	c.JSON(http.StatusOK, quotes)
 }
 
+// intradayIntervals are fetched live/stored per-bar as-is -- Yahoo serves
+// these directly, and their history is inherently capped by what Yahoo
+// retains for that granularity (see yahoo.go's yahooInterval).
+var intradayIntervals = map[string]bool{
+	"1min": true, "5min": true, "15min": true, "30min": true, "1h": true,
+}
+
+// resampledIntervals are derived from stored daily bars (see
+// marketfeed.ResampleDaily) rather than fetched from Yahoo directly -- once
+// DeepBackfill has a symbol's full daily history, every one of these is
+// just a different grouping of the same rows, computed on the fly rather
+// than fetched and stored separately per granularity.
+var resampledIntervals = map[string]bool{
+	"1week": true, "1month": true, "3month": true, "6month": true, "1year": true,
+}
+
+// maxOutputSize caps how many bars a single request can ask for --
+// generous for daily-and-above (DeepBackfill can mean decades of daily
+// bars for an old listing), tighter for intraday where Yahoo's own
+// retention already bounds it far below this anyway.
+func maxOutputSize(interval string) int {
+	if intradayIntervals[interval] {
+		return 500
+	}
+	return 10000
+}
+
 // GetCandles handles GET /api/market/candles?symbol=RELIANCE&interval=1min&outputsize=30
+//
+// interval is one of: 1min, 5min, 15min, 30min, 1h, 1day, 1week, 1month,
+// 3month, 6month, 1year, all. The last six are candle GRANULARITIES (one
+// bar per week/month/quarter/half-year/year), not lookback windows --
+// matching how a real charting platform's timeframe selector works, e.g. a
+// "1M" chart shows decades of history compactly as one candle per month.
+// "all" means every stored daily bar, uncapped.
 func (h *MarketHandler) GetCandles(c *gin.Context) {
 	valid, invalid := validSymbols([]string{c.Query("symbol")})
 	if len(valid) == 0 {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "unknown symbol", "symbol": invalid})
 		return
 	}
+	symbol := valid[0]
 
 	interval := c.DefaultQuery("interval", "1min")
-	allowedIntervals := map[string]bool{
-		"1min": true, "5min": true, "15min": true, "30min": true, "1h": true, "1day": true,
-	}
-	if !allowedIntervals[interval] {
+	if !intradayIntervals[interval] && interval != "1day" && interval != "all" && !resampledIntervals[interval] {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "unsupported interval"})
 		return
 	}
 
 	outputSize := 30
 	if raw := c.Query("outputsize"); raw != "" {
-		if parsed, err := strconv.Atoi(raw); err == nil && parsed > 0 && parsed <= 200 {
+		if parsed, err := strconv.Atoi(raw); err == nil && parsed > 0 && parsed <= maxOutputSize(interval) {
 			outputSize = parsed
 		}
+	} else if !intradayIntervals[interval] {
+		outputSize = maxOutputSize(interval) // daily-and-above default to "everything stored"
+	}
+
+	// Week/month/quarter/half-year/year candles are always derived from
+	// stored daily bars -- there's no live-fetch fallback for these (see
+	// resampledIntervals' doc comment): if DeepBackfill hasn't reached this
+	// symbol yet, this returns whatever daily history IS stored (possibly
+	// just the regular collector's ~300-bar window) rather than blocking
+	// the request on a slow, on-demand full-history vendor call.
+	if resampledIntervals[interval] {
+		dailyBars, err := marketfeed.LoadBars(symbol, "1day", maxOutputSize("1day"))
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to load daily history"})
+			return
+		}
+		candles := marketfeed.ResampleDaily(dailyBars, interval)
+		if len(candles) > outputSize {
+			candles = candles[len(candles)-outputSize:]
+		}
+		c.JSON(http.StatusOK, candles)
+		return
 	}
 
 	// Stored bars first (see internal/marketfeed): the collector keeps these
 	// current through the session and stops writing at the 15:30 IST close,
 	// so outside market hours this serves the closing picture unchanged
 	// rather than re-querying a vendor for data that cannot have moved.
-	if bars, err := marketfeed.LoadBars(valid[0], interval, outputSize); err == nil && len(bars) > 0 {
+	// "all" reads the same stored "1day" rows as "1day" itself, just with a
+	// much larger effective outputSize (see the default above).
+	storedInterval := interval
+	if storedInterval == "all" {
+		storedInterval = "1day"
+	}
+	if bars, err := marketfeed.LoadBars(symbol, storedInterval, outputSize); err == nil && len(bars) > 0 {
 		out := make([]livemarket.Candle, 0, len(bars))
 		for _, b := range bars {
 			out = append(out, livemarket.Candle{
@@ -126,8 +186,10 @@ func (h *MarketHandler) GetCandles(c *gin.Context) {
 
 	// Nothing stored for this symbol/interval yet (first boot, a newly added
 	// symbol, or an interval the collector doesn't track) -- fall through to
-	// a live fetch so the chart isn't empty while history accumulates.
-	candles, err := livemarket.Svc.Candles(c.Request.Context(), valid[0], interval, outputSize)
+	// a live fetch so the chart isn't empty while history accumulates. "all"
+	// has no direct Provider equivalent (it's a stored-data concept), so it
+	// falls back to a regular daily fetch instead.
+	candles, err := livemarket.Svc.Candles(c.Request.Context(), symbol, storedInterval, outputSize)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to fetch candles"})
 		return

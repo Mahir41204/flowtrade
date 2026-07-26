@@ -36,6 +36,13 @@ func SetupRoutes(r *gin.Engine) {
 			protected.GET("/user/profile", userHandler.GetProfile)
 			protected.POST("/user/profile", userHandler.UpdateProfile)
 			protected.GET("/user/role", userHandler.GetRole)
+
+			kycHandler := &handlers.KYCHandler{}
+			protected.POST("/user/kyc", kycHandler.SubmitKYC)
+
+			alertPrefHandler := &handlers.AlertPreferencesHandler{}
+			protected.GET("/user/alert-preferences", alertPrefHandler.GetAlertPreferences)
+			protected.POST("/user/alert-preferences", alertPrefHandler.UpdateAlertPreferences)
 			protected.GET("/me", func(c *gin.Context) {
 				userID, _ := c.Get("user_id")
 				role, _ := c.Get("role")
@@ -59,6 +66,10 @@ func SetupRoutes(r *gin.Engine) {
 			protected.DELETE("/brokers/:id", brokerHandler.Delete)
 			protected.GET("/brokers/:id/account", brokerHandler.GetAccount)
 			protected.PATCH("/brokers/:id/auto-trading", brokerHandler.ToggleAutoTrading)
+
+			reconciliationHandler := &handlers.ReconciliationHandler{}
+			protected.POST("/brokers/:id/reconcile", reconciliationHandler.RunNow)
+			protected.GET("/brokers/:id/reconciliation", reconciliationHandler.ListRuns)
 
 			// Model A (hosted login, default -- see broker.HostedLoginBroker).
 			// Under a distinct "hosted-login" static segment rather than
@@ -88,6 +99,11 @@ func SetupRoutes(r *gin.Engine) {
 			strategyHandler := &handlers.StrategyHandler{}
 			protected.GET("/strategies", strategyHandler.GetPublic)
 			protected.GET("/strategies/:id", strategyHandler.GetById)
+			protected.GET("/strategies/:id/shadow-status", strategyHandler.GetShadowStatus)
+
+			backtestHandler := &handlers.BacktestHandler{}
+			protected.POST("/strategies/:id/backtest", backtestHandler.Run)
+			protected.GET("/strategies/:id/backtests", backtestHandler.History)
 			protected.GET("/strategies/favorites", strategyHandler.GetUserFavorites)
 			protected.POST("/strategies/favorites/toggle", strategyHandler.ToggleFavorite)
 
@@ -122,9 +138,24 @@ func SetupRoutes(r *gin.Engine) {
 			// shared-across-all-users token bucket -- that shared bucket
 			// protects the upstream API's quota; this protects against one
 			// client alone exhausting it for everyone else.
+			//
+			// The budget has to clear what the app's OWN screens spend, or
+			// it stops being a scraper guard and starts breaking normal use:
+			// the manual-trade page alone polls a quote every 10s (6/min)
+			// plus candles on the timeframe's own timer (up to 4/min at 1m),
+			// and every symbol the user clicks costs an immediate quote +
+			// candles pair on top. At the previous 30/min that meant a user
+			// browsing ~12 symbols in a minute got 429s for the rest -- which
+			// the UI rendered as a blank chart and "not tracked yet" (see
+			// routes/_authenticated/app/trade.tsx), i.e. it looked like
+			// missing data for those stocks rather than a throttle. Upstream
+			// is already shielded independently: stored bars serve most
+			// reads without any vendor call at all, and the ones that escape
+			// go through livemarket's 60-token/120-per-minute bucket and its
+			// 20s quote / 45s candle caches.
 			marketHandler := &handlers.MarketHandler{}
 			marketGroup := protected.Group("/market")
-			marketGroup.Use(middleware.RateLimit(30, time.Minute))
+			marketGroup.Use(middleware.RateLimit(240, time.Minute))
 			{
 				marketGroup.GET("/symbols", marketHandler.GetSymbols)
 				marketGroup.GET("/quote", marketHandler.GetQuote)
@@ -142,7 +173,11 @@ func SetupRoutes(r *gin.Engine) {
 				adminGroup.GET("/trades", adminHandler.GetTrades)
 				adminGroup.GET("/brokers", adminHandler.GetBrokerConnections)
 				adminGroup.GET("/risk-events", adminHandler.GetRiskEvents)
+				adminGroup.GET("/system-stats", adminHandler.GetSystemStats)
 				adminGroup.POST("/halt-automations", adminHandler.HaltAutomations)
+				adminGroup.GET("/kyc", kycHandler.ListKYCSubmissions)
+				adminGroup.POST("/kyc/:userId/decision", kycHandler.ReviewKYC)
+				adminGroup.PATCH("/strategies/:id/sebi-status", adminHandler.UpdateSEBIStatus)
 			}
 		}
 	}

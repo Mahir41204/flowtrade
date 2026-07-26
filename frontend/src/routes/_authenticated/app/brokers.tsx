@@ -3,7 +3,7 @@ import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { brokersApi, motilalApi, type MotilalOswalLogin } from "@/lib/api/resources";
 import { ApiError } from "@/lib/api/http";
-import type { BrokerConnection } from "@/lib/api/types";
+import type { BrokerConnection, ReconciliationDiscrepancy } from "@/lib/api/types";
 import { useAuthUser } from "@/lib/use-auth";
 import { PageBody, PageHeader, Section, Empty } from "@/components/rf/primitives";
 import { Button } from "@/components/ui/button";
@@ -11,7 +11,7 @@ import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import { SIMULATED_BROKERS, brokerFor, type BrokerKind } from "@/lib/providers/broker/simulated";
 import { relTime } from "@/lib/format";
-import { CheckCircle2, XCircle, Plug, Trash2, LineChart, Search } from "lucide-react";
+import { CheckCircle2, XCircle, Plug, Trash2, LineChart, Search, RefreshCw } from "lucide-react";
 import { toast } from "sonner";
 
 export const Route = createFileRoute("/_authenticated/app/brokers")({
@@ -227,6 +227,7 @@ function Brokers() {
 
                     {c.status === "connected" && <MotilalQuoteLookup connectionId={c.id} />}
                     {expanded === c.id && <MotilalAccountPanel connectionId={c.id} />}
+                    {expanded === c.id && <ReconciliationPanel connectionId={c.id} />}
                   </div>
                 ))}
               </div>
@@ -541,6 +542,89 @@ function MotilalAccountPanel({ connectionId }: { connectionId: string }) {
           </ul>
         )}
       </div>
+    </div>
+  );
+}
+
+// ReconciliationPanel cross-checks this app's local record of this
+// connection's real orders against what the broker itself reports (see
+// backend internal/reconcile) -- catches an order whose status went stale
+// after placement, or a position the broker shows that this app never
+// placed an order for.
+function ReconciliationPanel({ connectionId }: { connectionId: string }) {
+  const qc = useQueryClient();
+  const [running, setRunning] = useState(false);
+
+  const { data: history } = useQuery({
+    queryKey: ["reconciliation", connectionId],
+    queryFn: () => brokersApi.reconciliationHistory(connectionId),
+  });
+
+  async function runNow() {
+    setRunning(true);
+    try {
+      await brokersApi.reconcileNow(connectionId);
+      qc.invalidateQueries({ queryKey: ["reconciliation", connectionId] });
+      toast.success("Reconciliation run complete");
+    } catch (err) {
+      toast.error(err instanceof ApiError ? err.message : "Reconciliation failed");
+    } finally {
+      setRunning(false);
+    }
+  }
+
+  const latest = history?.[0];
+
+  return (
+    <div className="mt-3 border-t border-border pt-3">
+      <div className="flex items-center justify-between">
+        <p className="text-xs font-medium text-muted-foreground">
+          Reconciliation
+          <span className="ml-1 font-normal">
+            -- automatic every 30 min, or run it now
+          </span>
+        </p>
+        <Button size="sm" variant="outline" onClick={runNow} disabled={running}>
+          <RefreshCw className={`mr-1.5 h-3.5 w-3.5 ${running ? "animate-spin" : ""}`} />
+          {running ? "Running…" : "Run now"}
+        </Button>
+      </div>
+
+      {!history || history.length === 0 ? (
+        <p className="mt-2 text-xs text-muted-foreground">No reconciliation runs yet.</p>
+      ) : (
+        <div className="mt-2 space-y-2">
+          <p className="text-xs">
+            Last run {relTime(latest!.ran_at)} ·{" "}
+            <span
+              className={
+                latest!.status === "ok"
+                  ? "text-success"
+                  : latest!.status === "error"
+                    ? "text-destructive"
+                    : "text-warning"
+              }
+            >
+              {latest!.status === "ok"
+                ? "no discrepancies"
+                : latest!.status === "error"
+                  ? `error -- ${latest!.error_message}`
+                  : `${(latest!.discrepancies as ReconciliationDiscrepancy[]).length} discrepancy(ies)`}
+            </span>{" "}
+            · {latest!.orders_checked} order(s) checked, {latest!.orders_updated} updated
+          </p>
+          {Array.isArray(latest!.discrepancies) && latest!.discrepancies.length > 0 && (
+            <ul className="space-y-1 rounded-md border border-warning/30 bg-warning/5 p-2 text-xs">
+              {latest!.discrepancies.map((d, i) => (
+                <li key={i}>
+                  <span className="font-medium">{d.symbol}</span> · {d.type.replace(/_/g, " ")} --{" "}
+                  {d.detail}
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
     </div>
   );
 }

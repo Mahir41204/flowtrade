@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"ruleforge/internal/database"
 	"ruleforge/internal/models"
+	"ruleforge/internal/notify"
 
 	"github.com/google/uuid"
 )
@@ -105,14 +106,7 @@ func CheckAndUpdateSuspension(auto models.Automation, rs models.RiskSetting) (su
 		Reason:        reason,
 		Payload:       string(payload),
 	})
-	database.DB.Create(&models.Notification{
-		ID:     uuid.New(),
-		UserID: auto.UserID,
-		Kind:   "strategy_paused",
-		Title:  "Automation paused automatically",
-		Body:   reason,
-		Meta:   "{}", // see models.Order.RiskEval / manual_trade.go for why this can't be omitted
-	})
+	notify.Create(auto.UserID, "strategy_paused", "Automation paused automatically", reason, "")
 
 	return true, reason
 }

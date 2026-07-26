@@ -138,6 +138,121 @@ var seedStrategies = []seedStrategy{
 		},
 		RiskLevel: "very-low", HoldingPeriod: "position", MinCapital: 10000,
 	},
+	// -------------------------------------------------------------------
+	// Second batch (11-20). All price/volume-based, deliberately -- see
+	// internal/engine/strategies2.go's package doc comment for why none
+	// of these touch marketdata.FundamentalsMap (it's simulated data).
+	// -------------------------------------------------------------------
+	{
+		Name:            "Golden Crossover",
+		EngineKey:       "golden_cross_50_200",
+		Category:        "Trend Following",
+		Description:     "Buys when a stock's 50-day average overtakes its 200-day average, one of the oldest trend signals there is.",
+		LongDescription: "The classic golden cross / death cross: buys when the 50-day moving average crosses above the 200-day average, sells on the reverse crossover. Applied per-stock across the tracked universe, not to a single index proxy. A trend-CONFIRMATION signal -- it trades later than a raw breakout, in exchange for filtering out more false starts.",
+		Config: map[string]interface{}{
+			"fastLength": 50, "slowLength": 200, "positionSize": 0.10, "rebalanceMinutes": 240,
+		},
+		RiskLevel: "medium", HoldingPeriod: "position", MinCapital: 100000,
+	},
+	{
+		Name:            "Momentum Shift",
+		EngineKey:       "macd_crossover",
+		Category:        "Momentum",
+		Description:     "Buys when a stock's MACD line crosses above its own signal line -- a momentum shift, not just a price move.",
+		LongDescription: "Gerald Appel's MACD (12/26/9): buys when the MACD line (12-day EMA minus 26-day EMA) crosses above its 9-day signal line, sells on the reverse. Reacts to the RATE of trend change rather than price level, so it can trigger earlier than a moving-average crossover on the same stock.",
+		Config: map[string]interface{}{
+			"fastPeriod": 12, "slowPeriod": 26, "signalPeriod": 9, "positionSize": 0.10, "rebalanceMinutes": 240,
+		},
+		RiskLevel: "medium-high", HoldingPeriod: "swing", MinCapital: 100000,
+	},
+	{
+		Name:            "Band Snapback",
+		EngineKey:       "bollinger_mean_reversion",
+		Category:        "Mean Reversion",
+		Description:     "Buys a statistically stretched dip -- a close below the lower Bollinger Band -- in stocks still trading above their longer trend.",
+		LongDescription: "John Bollinger's bands (20-day average, 2 standard deviations): buys a close below the lower band while price remains above a 50-day trend filter, exits back at the middle band. Bands scale with each stock's own volatility, unlike a fixed indicator threshold -- a 'stretched' move means something different for a calm stock than a wild one.",
+		Config: map[string]interface{}{
+			"period": 20, "stdDev": 2.0, "positionSize": 0.08, "maxPositions": 6, "trendFilterLength": 50,
+		},
+		RiskLevel: "medium", HoldingPeriod: "intraday", MinCapital: 150000,
+	},
+	{
+		Name:            "New High Club",
+		EngineKey:       "fifty_two_week_high",
+		Category:        "Momentum",
+		Description:     "Buys stocks trading near their 52-week high -- strength close to a fresh high tends to keep going.",
+		LongDescription: "George & Hwang (2004, 'The 52-Week High and Momentum Investing'): nearness to a 52-week high predicts continuation, distinct from ranking by trailing return magnitude. Buys any stock within a configurable band of its own high-water mark, exits once it's fallen meaningfully below it -- no cross-stock ranking, every qualifying name is bought.",
+		Config: map[string]interface{}{
+			"lookbackDays": 252, "entryWithinPct": 5.0, "exitBelowPct": 15.0, "positionSize": 0.10, "maxPositions": 8, "rebalanceMinutes": 240,
+		},
+		RiskLevel: "high", HoldingPeriod: "swing", MinCapital: 150000,
+	},
+	{
+		Name:            "Triple Trend Confirm",
+		EngineKey:       "triple_ma_alignment",
+		Category:        "Trend Following",
+		Description:     "Only buys once three moving averages line up in bullish order -- a slower, more confirmed trend entry.",
+		LongDescription: "Requires a short (10-day), medium (30-day), and long (100-day) moving average to be stacked short > mid > long before entering -- a stronger confirmation filter than any single crossover. Trades less often than a two-average crossover and enters later, in exchange for fewer false signals.",
+		Config: map[string]interface{}{
+			"shortLength": 10, "midLength": 30, "longLength": 100, "positionSize": 0.10, "rebalanceMinutes": 240,
+		},
+		RiskLevel: "low", HoldingPeriod: "position", MinCapital: 100000,
+	},
+	{
+		Name:            "Contrarian Rotation",
+		EngineKey:       "short_term_reversal",
+		Category:        "Mean Reversion",
+		Description:     "Buys this week's worst performers across the universe, betting on a short-term bounce.",
+		LongDescription: "Jegadeesh (1990) documented short-horizon (weekly) return reversal -- the opposite effect from the 3-12 month CONTINUATION his later work with Titman found for the same kind of input. Ranks the universe by trailing 5-day return and buys the worst performers, no trend filter at all -- purely a cross-sectional rank, rebalanced weekly.",
+		Config: map[string]interface{}{
+			"lookbackDays": 5, "holdings": 6, "minHistory": 260, "rebalanceMinutes": 30,
+		},
+		RiskLevel: "high", HoldingPeriod: "intraday", MinCapital: 150000,
+	},
+	{
+		Name:            "Volatility Throttle",
+		EngineKey:       "volatility_targeted_allocation",
+		Category:        "Volatility",
+		Description:     "Holds more equity when markets are calm, less when they're turbulent -- exposure scales with risk, not a fixed split.",
+		LongDescription: "A staple CTA/risk-parity technique: equity weight = target volatility / trailing realized volatility, capped at fully invested, continuously scaled rather than a binary on/off switch. Calmer markets get more equity exposure, turbulent ones automatically get less, all in domestic equity vs. cash.",
+		Config: map[string]interface{}{
+			"targetVolPct": 15.0, "volLookbackDays": 20, "maxEquityWeight": 1.0, "rebalanceMinutes": 240,
+		},
+		RiskLevel: "low", HoldingPeriod: "position", MinCapital: 10000,
+	},
+	{
+		Name:            "Volatility Breakout",
+		EngineKey:       "atr_channel_breakout",
+		Category:        "Breakout",
+		Description:     "Buys a breakout above a volatility-adjusted channel -- Keltner-style, not a fixed price band.",
+		LongDescription: "Chester Keltner's channel concept: a moving average plus a multiple of Average True Range, rather than Bollinger's standard deviation of price. Buys a close above (20-day average + 2x ATR), exits back inside the average. The entry bar moves with both trend and volatility, not just the highest recent print.",
+		Config: map[string]interface{}{
+			"smaLength": 20, "atrLength": 20, "atrMultiple": 2.0, "positionSize": 0.10, "sizingModel": "atr",
+		},
+		RiskLevel: "high", HoldingPeriod: "swing", MinCapital: 150000,
+	},
+	{
+		Name:            "Hot Streak",
+		EngineKey:       "consecutive_up_streak",
+		Category:        "Momentum",
+		Description:     "Buys stocks on a multi-day winning streak, in an established uptrend -- a pure momentum-burst signal.",
+		LongDescription: "Counts consecutive higher daily closes rather than measuring return magnitude or a moving-average relationship -- a short-horizon momentum-burst signal built entirely on the direction of daily closes, filtered to stocks already above their 100-day average. Exits the day the streak breaks.",
+		Config: map[string]interface{}{
+			"minStreakDays": 4, "positionSize": 0.08, "maxPositions": 6, "trendFilterLength": 100,
+		},
+		RiskLevel: "high", HoldingPeriod: "intraday", MinCapital: 150000,
+	},
+	{
+		Name:            "Confirmed Breakout",
+		EngineKey:       "volume_confirmed_breakout",
+		Category:        "Breakout",
+		Description:     "Buys new highs, but only when trading volume backs up the move -- skips breakouts nobody shows up for.",
+		LongDescription: "Same new-20-day-high channel as a classic Donchian breakout, with one added filter: the breakout day's volume must be a multiple of its own trailing average. A classical technical-analysis screen -- a price breakout on thin volume is far more likely to fail than one with real participation behind it.",
+		Config: map[string]interface{}{
+			"breakoutLength": 20, "volumeMultiple": 1.5, "exitLength": 10, "positionSize": 0.10,
+		},
+		RiskLevel: "high", HoldingPeriod: "swing", MinCapital: 150000,
+	},
 }
 
 // SeedStrategies upserts the ten marketplace strategies by EngineKey, so it's

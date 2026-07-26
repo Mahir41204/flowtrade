@@ -185,6 +185,130 @@ func DonchianLow(candles []Candle, period int) float64 {
 	return low
 }
 
+// EMA returns the exponential moving average of the full series, seeded
+// with a simple average of the first `period` values (the standard
+// convention -- there's no data before index 0 to seed a true EMA with).
+// Returns 0 for an empty series.
+func EMA(values []float64, period int) float64 {
+	if len(values) == 0 {
+		return 0
+	}
+	if len(values) < period {
+		period = len(values)
+	}
+	if period < 1 {
+		return values[len(values)-1]
+	}
+	k := 2.0 / (float64(period) + 1.0)
+	ema := SMA(values[:period], period)
+	for i := period; i < len(values); i++ {
+		ema = values[i]*k + ema*(1-k)
+	}
+	return ema
+}
+
+// emaSeries returns the EMA at every index from `period-1` onward (needed
+// to compute MACD's signal line, itself an EMA of the MACD line -- a single
+// trailing EMA() value isn't enough, MACDSignal needs the whole history).
+func emaSeries(values []float64, period int) []float64 {
+	if len(values) < period || period < 1 {
+		return nil
+	}
+	k := 2.0 / (float64(period) + 1.0)
+	out := make([]float64, 0, len(values)-period+1)
+	ema := SMA(values[:period], period)
+	out = append(out, ema)
+	for i := period; i < len(values); i++ {
+		ema = values[i]*k + ema*(1-k)
+		out = append(out, ema)
+	}
+	return out
+}
+
+// MACD returns the classic Moving Average Convergence/Divergence line
+// (fast EMA - slow EMA, conventionally 12/26) and its signal line (a
+// `signalPeriod`-EMA of the MACD line itself, conventionally 9) at the most
+// recent sample. Returns (0, 0) when there isn't enough history for the
+// slow EMA yet.
+func MACD(closes []float64, fastPeriod, slowPeriod, signalPeriod int) (macd, signal float64) {
+	if len(closes) < slowPeriod+signalPeriod {
+		return 0, 0
+	}
+	fastSeries := emaSeries(closes, fastPeriod)
+	slowSeries := emaSeries(closes, slowPeriod)
+	// fastSeries is longer than slowSeries (smaller period => starts
+	// earlier) -- align both to slowSeries' start so index i in both
+	// slices refers to the same trading day.
+	offset := len(fastSeries) - len(slowSeries)
+	if offset < 0 {
+		return 0, 0
+	}
+	macdSeries := make([]float64, len(slowSeries))
+	for i := range slowSeries {
+		macdSeries[i] = fastSeries[i+offset] - slowSeries[i]
+	}
+	signal = EMA(macdSeries, signalPeriod)
+	macd = macdSeries[len(macdSeries)-1]
+	return macd, signal
+}
+
+// BollingerBands returns the middle (SMA), upper, and lower bands at
+// `numStdDev` standard deviations over the trailing `period` closes.
+func BollingerBands(closes []float64, period int, numStdDev float64) (middle, upper, lower float64) {
+	if len(closes) == 0 {
+		return 0, 0, 0
+	}
+	if len(closes) < period {
+		period = len(closes)
+	}
+	window := closes[len(closes)-period:]
+	middle = SMA(window, period)
+
+	var variance float64
+	for _, c := range window {
+		variance += (c - middle) * (c - middle)
+	}
+	variance /= float64(period)
+	stddev := math.Sqrt(variance)
+
+	upper = middle + numStdDev*stddev
+	lower = middle - numStdDev*stddev
+	return middle, upper, lower
+}
+
+// VolumeSMA is SMA applied to a candle series' volumes -- the baseline
+// "average volume" a breakout's volume is compared against for
+// confirmation (see engine.VolumeConfirmedBreakout).
+func VolumeSMA(candles []Candle, period int) float64 {
+	if len(candles) == 0 {
+		return 0
+	}
+	if len(candles) < period {
+		period = len(candles)
+	}
+	var sum float64
+	for i := len(candles) - period; i < len(candles); i++ {
+		sum += float64(candles[i].Volume)
+	}
+	return sum / float64(period)
+}
+
+// UpDayStreak counts how many of the most recent consecutive daily closes
+// were higher than the prior close -- the raw signal for
+// engine.ConsecutiveUpStreak. Stops counting at the first down (or flat)
+// day walking backward from the end of the series.
+func UpDayStreak(closes []float64) int {
+	streak := 0
+	for i := len(closes) - 1; i > 0; i-- {
+		if closes[i] > closes[i-1] {
+			streak++
+		} else {
+			break
+		}
+	}
+	return streak
+}
+
 // Closes is a small helper to pull a closes-only slice out of a candle
 // series, since most indicators above operate on []float64.
 func Closes(candles []Candle) []float64 {

@@ -78,6 +78,12 @@ type yahooChartResponse struct {
 					Close  []*float64 `json:"close"`
 					Volume []*float64 `json:"volume"`
 				} `json:"quote"`
+				// Adjclose is split/dividend-adjusted close -- see toCandles'
+				// doc comment for why every bar gets scaled onto this basis
+				// rather than the raw `quote.close` above.
+				AdjClose []struct {
+					AdjClose []*float64 `json:"adjclose"`
+				} `json:"adjclose"`
 			} `json:"indicators"`
 		} `json:"result"`
 		Error *struct {
@@ -94,15 +100,22 @@ type yahooChartResponse struct {
 func yahooInterval(interval string, outputSize int) (string, string) {
 	switch strings.ToLower(strings.TrimSpace(interval)) {
 	case "1min", "1m":
-		return "1m", "1d"
+		// Yahoo retains 1m bars for roughly the trailing week -- this is a
+		// hard vendor limit, not a choice made here. "7d" gets everything
+		// Yahoo has rather than the 1-day window this used to request.
+		return "1m", "7d"
 	case "5min", "5m":
-		return "5m", "5d"
+		// 60 days is Yahoo's real retention ceiling for sub-hour bars below
+		// 30m; requesting more just gets clamped server-side.
+		return "5m", "60d"
 	case "15min", "15m":
-		return "15m", "1mo"
+		return "15m", "60d"
 	case "30min", "30m":
-		return "30m", "1mo"
+		return "30m", "60d"
 	case "1h", "60min", "1hour":
-		return "60m", "3mo"
+		// Yahoo keeps 60m bars for roughly 2 years -- far beyond the 3mo
+		// this used to ask for.
+		return "60m", "730d"
 	default:
 		// Daily: ask for enough calendar range to yield outputSize sessions,
 		// allowing for weekends and holidays (~250 sessions/year).
@@ -233,16 +246,62 @@ func (c *YahooClient) Candles(ctx context.Context, symbol string, interval strin
 	return bars, nil
 }
 
+// FetchMaxDailyHistory returns every daily bar Yahoo has for symbol, back to
+// its listing date (or as close to it as Yahoo's endpoint retains).
+//
+// Deliberately requests "30y", NOT Yahoo's own "range=max" value. Verified
+// by hand against RELIANCE.NS (listed well before Yahoo's own data starts):
+// range=max silently drops to ~monthly-spaced bars for anything older than
+// roughly its trailing 14 months, even though interval=1d was requested --
+// undocumented, and easy to miss since the response still "succeeds" and
+// looks like daily data at a glance (one bar per month-end, not
+// obviously wrong on a quick check). range=30y, in contrast, returns
+// genuinely daily-spaced bars (1-day gaps, correct ~247 bars/year density)
+// all the way back to whatever Yahoo's actual earliest data point is --
+// 1996-07-24 for RELIANCE.NS, effectively its full history. For a symbol
+// listed more recently (verified against ETERNAL.NS/Zomato, IPO July 2021),
+// Yahoo just returns from its real first trading day -- "30y" is a ceiling
+// on the request, not a claim about how much history exists.
+func (c *YahooClient) FetchMaxDailyHistory(ctx context.Context, symbol string) ([]Candle, error) {
+	parsed, err := c.fetchChart(ctx, symbol, "1d", "30y")
+	if err != nil {
+		return nil, err
+	}
+	return toCandles(parsed), nil
+}
+
 // toCandles flattens Yahoo's column-oriented arrays into bars, skipping
 // entries where any leg is null -- Yahoo pads its series with nulls for
 // sessions with no trade (holidays, halts), and a zero-filled bar would
 // render as a spike to zero on a chart.
+//
+// Every bar is rescaled onto adjclose's basis when Yahoo provides it (it
+// does for every daily/weekly/monthly interval; intraday granularities
+// don't carry it, which is fine -- splits/dividends aren't a same-day
+// concern at 1m/5m resolution). Skipping this was a real bug, not a
+// simplification: raw `quote.close` is NOT split-adjusted, so any stock
+// that split or paid a large one-off dividend during the backtest window
+// showed up as an overnight price collapse -- e.g. a 1:2 split reads as a
+// ~50% single-day "crash" nothing in the market actually caused. That
+// contaminated max-drawdown figures for exactly the kind of long-running
+// large-cap this app's deep-history backtests care about most (see
+// internal/backtest) with a data artifact, not real strategy risk. Open/
+// High/Low are scaled by the same ratio as Close so the bar's internal
+// shape (today's range, gap from yesterday) stays consistent -- Yahoo
+// doesn't publish adjusted O/H/L directly, only adjusted close. Volume is
+// left as reported (the standard convention; nothing here needs
+// split-adjusted share counts).
 func toCandles(parsed *yahooChartResponse) []Candle {
 	result := parsed.Chart.Result[0]
 	if len(result.Indicators.Quote) == 0 {
 		return nil
 	}
 	q := result.Indicators.Quote[0]
+
+	var adj []*float64
+	if len(result.Indicators.AdjClose) > 0 {
+		adj = result.Indicators.AdjClose[0].AdjClose
+	}
 
 	out := make([]Candle, 0, len(result.Timestamp))
 	for i, ts := range result.Timestamp {
@@ -252,16 +311,23 @@ func toCandles(parsed *yahooChartResponse) []Candle {
 		if q.Open[i] == nil || q.High[i] == nil || q.Low[i] == nil || q.Close[i] == nil {
 			continue
 		}
+		rawClose := *q.Close[i]
+
+		ratio := 1.0
+		if i < len(adj) && adj[i] != nil && rawClose > 0 {
+			ratio = *adj[i] / rawClose
+		}
+
 		var volume int64
 		if i < len(q.Volume) && q.Volume[i] != nil {
 			volume = int64(*q.Volume[i])
 		}
 		out = append(out, Candle{
 			Time:   time.Unix(ts, 0),
-			Open:   *q.Open[i],
-			High:   *q.High[i],
-			Low:    *q.Low[i],
-			Close:  *q.Close[i],
+			Open:   *q.Open[i] * ratio,
+			High:   *q.High[i] * ratio,
+			Low:    *q.Low[i] * ratio,
+			Close:  rawClose * ratio,
 			Volume: volume,
 		})
 	}

@@ -69,6 +69,33 @@ type Config struct {
 	// different risk than JWT_SECRET's dev default, which only protects
 	// this app's own session tokens.
 	CredentialEncryptionKey string `mapstructure:"CREDENTIAL_ENCRYPTION_KEY"`
+
+	// SMTP settings for email alerts (internal/alerts). All optional: with
+	// SMTPHost unset, alerts.SendEmail no-ops rather than erroring, same
+	// pattern as TwelveDataAPIKey above -- the app works with alerting off,
+	// just without email delivery. Works with any standard SMTP relay
+	// (Gmail app password, SendGrid/Mailtrap SMTP, etc.), PLAIN auth only.
+	SMTPHost     string `mapstructure:"SMTP_HOST"`
+	SMTPPort     int    `mapstructure:"SMTP_PORT"`
+	SMTPUsername string `mapstructure:"SMTP_USERNAME"`
+	SMTPPassword string `mapstructure:"SMTP_PASSWORD"`
+	// SMTPFrom is the envelope/header From address. Defaults to SMTPUsername
+	// if left blank, since most relays require the two to match anyway.
+	SMTPFrom string `mapstructure:"SMTP_FROM"`
+
+	// StaticIPConfirmed records whether this deployment's outbound egress IP
+	// has been confirmed static and allowlisted with the broker -- some
+	// third-party NSE integration guides mention this as a prerequisite for
+	// algorithmic trading API access (see
+	// docs/motilal-oswal-openapi-reference.md's "Static IP requirement"
+	// note; never confirmed against Motilal Oswal's own direct API docs).
+	// This flag does not itself DO anything -- no code path is gated on it,
+	// since no automation places a real broker order yet (see
+	// internal/engine: even "live_sim" automations only ever simulate
+	// fills). It exists purely so the operator has one visible place to
+	// record "yes, I've checked this" before that gap gets closed. Defaults
+	// false; set explicitly once actually confirmed.
+	StaticIPConfirmed bool `mapstructure:"STATIC_IP_CONFIRMED"`
 }
 
 var AppConfig Config
@@ -98,6 +125,8 @@ func LoadConfig() {
 	viper.SetDefault("MARKET_FEED_MIN_INTERVAL_SECONDS", 30)
 	viper.SetDefault("MARKET_FEED_MAX_INTERVAL_SECONDS", 900)
 	viper.SetDefault("MARKET_FEED_INTRADAY_INTERVAL", "5min")
+	viper.SetDefault("STATIC_IP_CONFIRMED", false)
+	viper.SetDefault("SMTP_PORT", 587)
 
 	// JWT_SECRET and DATABASE_URL have no default, so unlike the keys above,
 	// AutomaticEnv alone won't make Unmarshal see them -- viper only
@@ -137,6 +166,13 @@ func LoadConfig() {
 	if AppConfig.MotilalAppKey != "" && AppConfig.CredentialEncryptionKey == "" {
 		zap.L().Warn("MOTILAL_APP_KEY is set but CREDENTIAL_ENCRYPTION_KEY is not -- " +
 			"users won't be able to connect a Motilal Oswal account until it's set (see internal/crypto).")
+	}
+
+	if AppConfig.SMTPFrom == "" {
+		AppConfig.SMTPFrom = AppConfig.SMTPUsername
+	}
+	if AppConfig.SMTPHost == "" {
+		zap.L().Info("SMTP_HOST is not set -- email alerts are disabled (in-app notifications and webhook alerts still work).")
 	}
 
 	if AppConfig.DatabaseURL == "" {

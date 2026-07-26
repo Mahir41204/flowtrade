@@ -5,6 +5,105 @@ export interface User {
   kyc_status: string;
   risk_profile: string;
   role: string;
+  pan?: string;
+  dob?: string;
+  kyc_submitted_at?: string | null;
+  kyc_reviewed_at?: string | null;
+  kyc_reviewer_notes?: string;
+}
+
+/** GET /api/strategies/:id/shadow-status -- shadow-mode probation readiness for this user+strategy. */
+export interface ShadowStatus {
+  ever_paper: boolean;
+  days_in_paper: number;
+  days_required: number;
+  eligible_for_live_sim: boolean;
+}
+
+/** GET/POST /api/strategies/:id/backtest[s] -- see backend internal/backtest. */
+export interface BacktestWindowResult {
+  id: string;
+  backtest_run_id: string;
+  window_index: number;
+  window_start: string;
+  window_end: string;
+  cagr_pct: number;
+  sharpe: number;
+  max_drawdown_pct: number;
+  win_rate_pct: number;
+  total_trades: number;
+  avg_hold_days: number;
+}
+
+export interface BacktestRun {
+  id: string;
+  strategy_id: string;
+  requested_by_user_id: string;
+  status: "completed" | "failed";
+  bars_available: number;
+  start_date: string;
+  end_date: string;
+  cagr_pct: number;
+  sharpe: number;
+  max_drawdown_pct: number;
+  win_rate_pct: number;
+  total_trades: number;
+  avg_hold_days: number;
+  /** jsonb array of plain-English caveats, arrives as a raw string -- parse before use. */
+  assumptions: string | string[];
+  error_message: string;
+  created_at: string;
+}
+
+export interface BacktestRunWithWindows extends BacktestRun {
+  windows: BacktestWindowResult[];
+}
+
+export interface ReconciliationDiscrepancy {
+  type: "status_mismatch" | "order_missing_from_broker" | "untracked_position";
+  order_id?: string;
+  symbol: string;
+  detail: string;
+}
+
+/**
+ * GET/POST /api/brokers/:id/reconcile[iation] -- see backend internal/reconcile.
+ * `discrepancies` arrives as a raw jsonb string, same convention as Strategy.config/stats;
+ * parse with mapReconciliationRun before use (see resources.ts).
+ */
+export interface ReconciliationRun {
+  id: string;
+  user_id: string;
+  broker_connection_id: string;
+  status: "ok" | "discrepancies_found" | "error";
+  orders_checked: number;
+  orders_updated: number;
+  discrepancies: string | ReconciliationDiscrepancy[];
+  error_message: string;
+  ran_at: string;
+}
+
+export interface AlertPreferences {
+  id: string;
+  user_id: string;
+  email_enabled: boolean;
+  email_address: string;
+  webhook_enabled: boolean;
+  webhook_url: string;
+  updated_at: string;
+}
+
+/** GET /api/admin/kyc row -- same shape as the Profile table, admin-visible fields only. */
+export interface KYCSubmission {
+  id: string;
+  full_name: string;
+  email: string;
+  kyc_status: string;
+  pan: string;
+  dob: string;
+  kyc_submitted_at: string | null;
+  kyc_reviewed_at: string | null;
+  kyc_reviewer_notes: string;
 }
 
 export interface Portfolio {
@@ -153,6 +252,8 @@ export interface Strategy {
   min_capital: number;
   is_public: boolean;
   author_id: string | null;
+  /** Record-keeping only -- see models.Strategy.SEBIRegistrationStatus. Not enforced anywhere yet. */
+  sebi_registration_status: string;
   created_at: string;
 }
 
@@ -265,12 +366,29 @@ export interface ManualTradeResult {
     avg_price: number;
     reason: string;
   };
+  /** True when this response is the original outcome of an earlier request with the same idempotency_key, not a new fill. */
+  duplicate?: boolean;
 }
 
 export interface AdminDashboard {
   users: number;
   automations: number;
   trades: number;
+}
+
+/** Real backend/DB metrics for the admin System tab -- see AdminHandler.GetSystemStats. */
+export interface AdminSystemStats {
+  uptime_seconds: number;
+  memory_alloc_mb: number;
+  goroutines: number;
+  db_open_connections: number;
+  db_idle_connections: number;
+  orders_pending: number;
+  orders_rejected_24h: number;
+  market_open: boolean;
+  market_status: string;
+  engine_tick_seconds: number;
+  static_ip_confirmed: boolean;
 }
 
 /** Static metadata from GET /api/market/symbols -- no price, just ticker/name/sector for lookups. */

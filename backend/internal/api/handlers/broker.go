@@ -3,16 +3,16 @@ package handlers
 import (
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 	"net/url"
 	"ruleforge/internal/broker"
+	"ruleforge/internal/brokersession"
 	"ruleforge/internal/config"
 	"ruleforge/internal/crypto"
 	"ruleforge/internal/database"
 	"ruleforge/internal/models"
+	"ruleforge/internal/notify"
 	"strings"
-	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
@@ -139,14 +139,8 @@ func finalizeBrokerConnect(c *gin.Context, conn models.BrokerConnection, cred *m
 	}
 
 	if conn.Status == "connected" {
-		database.DB.Create(&models.Notification{
-			ID:     uuid.New(),
-			UserID: conn.UserID,
-			Kind:   "broker_connected",
-			Title:  displayName + " connected",
-			Body:   "You can now deploy live-sim automations to this broker.",
-			Meta:   "{}", // see models.Order.RiskEval / manual_trade.go for why this can't be omitted
-		})
+		notify.Create(conn.UserID, "broker_connected", displayName+" connected",
+			"You can now deploy live-sim automations to this broker.", "")
 		c.JSON(http.StatusCreated, conn)
 		return
 	}
@@ -312,72 +306,11 @@ func humanizeCryptoErr(err error) error {
 // re-authenticating with the stored (decrypted) credentials if the cached
 // one has expired or never existed. Shared by every handler that needs to
 // call a broker.Broker method past Login (see motilal.go, manual_trade.go).
+// The actual logic lives in internal/brokersession so internal/reconcile
+// can resolve a session too, without an in-flight HTTP request to hang a
+// context off of.
 func resolveSession(c *gin.Context, conn models.BrokerConnection) (broker.Session, error) {
-	var cred models.BrokerCredential
-	if err := database.DB.Where("broker_connection_id = ?", conn.ID).First(&cred).Error; err != nil {
-		return broker.Session{}, errors.New("this connection never completed login")
-	}
-
-	if cred.SessionToken != "" && cred.SessionExpiresAt != nil && time.Now().Before(*cred.SessionExpiresAt) {
-		var extra map[string]string
-		_ = json.Unmarshal([]byte(cred.SessionExtra), &extra)
-		return broker.Session{
-			Token:          cred.SessionToken,
-			ExpiresAt:      *cred.SessionExpiresAt,
-			ExternalUserID: cred.ExternalUserID,
-			Extra:          extra,
-		}, nil
-	}
-
-	b, ok := broker.Get(conn.Broker)
-	if !ok {
-		return broker.Session{}, errors.New("no adapter registered for this broker")
-	}
-
-	// Hosted-login (Model A) connections never had a password to store, so
-	// there's nothing to silently re-authenticate with -- unlike Model B,
-	// this is an expected, user-visible daily event, not an error state to
-	// paper over.
-	if cred.AuthMode == "hosted" {
-		return broker.Session{}, fmt.Errorf(
-			"your %s session expired -- reconnect from the Brokers page", brokerDisplayNames[conn.Broker])
-	}
-
-	key := config.AppConfig.CredentialEncryptionKey
-	password, err := crypto.Decrypt(key, cred.PasswordEncrypted)
-	if err != nil {
-		return broker.Session{}, humanizeCryptoErr(err)
-	}
-	dob, err := crypto.Decrypt(key, cred.DOBEncrypted)
-	if err != nil {
-		return broker.Session{}, humanizeCryptoErr(err)
-	}
-	totpSecret := ""
-	if cred.TOTPSecretEncrypted != "" {
-		totpSecret, err = crypto.Decrypt(key, cred.TOTPSecretEncrypted)
-		if err != nil {
-			return broker.Session{}, humanizeCryptoErr(err)
-		}
-	}
-
-	session, err := b.Login(c.Request.Context(), broker.Credentials{
-		ExternalUserID: cred.ExternalUserID,
-		Password:       password,
-		DOB:            dob,
-		TOTPSecret:     totpSecret,
-	})
-	if err != nil {
-		return broker.Session{}, err
-	}
-
-	extraJSON, _ := json.Marshal(session.Extra)
-	database.DB.Model(&cred).Updates(map[string]any{
-		"session_token":      session.Token,
-		"session_extra":      string(extraJSON),
-		"session_expires_at": session.ExpiresAt,
-	})
-
-	return session, nil
+	return brokersession.Resolve(c.Request.Context(), conn)
 }
 
 func (h *BrokerHandler) Delete(c *gin.Context) {

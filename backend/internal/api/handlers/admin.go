@@ -2,13 +2,21 @@ package handlers
 
 import (
 	"net/http"
+	"ruleforge/internal/config"
 	"ruleforge/internal/database"
 	"ruleforge/internal/models"
+	"ruleforge/internal/risk"
+	"runtime"
+	"time"
 
 	"github.com/gin-gonic/gin"
 )
 
 type AdminHandler struct{}
+
+// processStartedAt is set once, at package init, so GetSystemStats can
+// report real backend uptime rather than a fabricated number.
+var processStartedAt = time.Now()
 
 func (h *AdminHandler) GetDashboard(c *gin.Context) {
 	var totalUsers int64
@@ -70,6 +78,50 @@ func (h *AdminHandler) GetRiskEvents(c *gin.Context) {
 	c.JSON(http.StatusOK, events)
 }
 
+// GetSystemStats backs the admin System tab. Every value here is read from
+// either this process's own runtime (Go's runtime/database.sql stats) or a
+// real DB query -- the tab used to render six hardcoded numbers
+// ("CPU (simulated)": "23%", "Feature flags": "6 active", ...) that were
+// never wired to anything. There's no CPU-usage API available from within
+// the Go process itself without a platform-specific syscall, and this app
+// has no feature-flag system at all, so both of those tiles are replaced
+// rather than faked; every field below is genuinely measured.
+func (h *AdminHandler) GetSystemStats(c *gin.Context) {
+	var pendingOrders int64
+	var rejected24h int64
+	since := time.Now().Add(-24 * time.Hour)
+	database.DB.Model(&models.Order{}).Where("status = ?", "pending").Count(&pendingOrders)
+	database.DB.Model(&models.Order{}).Where("status = ? AND created_at >= ?", "rejected", since).Count(&rejected24h)
+
+	var mem runtime.MemStats
+	runtime.ReadMemStats(&mem)
+
+	var dbOpen, dbIdle int
+	if sqlDB, err := database.DB.DB(); err == nil && sqlDB != nil {
+		stats := sqlDB.Stats()
+		dbOpen, dbIdle = stats.OpenConnections, stats.Idle
+	}
+
+	marketOpen, marketReason := risk.IsMarketOpen(time.Now())
+	if marketOpen {
+		marketReason = "NSE session open (9:15 AM-3:30 PM IST, Mon-Fri)"
+	}
+
+	c.JSON(http.StatusOK, gin.H{
+		"uptime_seconds":      int(time.Since(processStartedAt).Seconds()),
+		"memory_alloc_mb":     float64(mem.Alloc) / 1024 / 1024,
+		"goroutines":          runtime.NumGoroutine(),
+		"db_open_connections": dbOpen,
+		"db_idle_connections": dbIdle,
+		"orders_pending":      pendingOrders,
+		"orders_rejected_24h": rejected24h,
+		"market_open":         marketOpen,
+		"market_status":       marketReason,
+		"engine_tick_seconds": 8,
+		"static_ip_confirmed": config.AppConfig.StaticIPConfirmed,
+	})
+}
+
 func (h *AdminHandler) HaltAutomations(c *gin.Context) {
 	if err := database.DB.Model(&models.Automation{}).
 		Where("status = ?", "running").
@@ -79,4 +131,35 @@ func (h *AdminHandler) HaltAutomations(c *gin.Context) {
 	}
 
 	c.JSON(http.StatusOK, gin.H{"success": true})
+}
+
+type UpdateSEBIStatusRequest struct {
+	Status string `json:"status" binding:"required,oneof=unregistered pending registered"`
+}
+
+// UpdateSEBIStatus is record-keeping, not enforcement -- see the doc
+// comment on models.Strategy.SEBIRegistrationStatus for why nothing in the
+// trading path currently reads this value.
+func (h *AdminHandler) UpdateSEBIStatus(c *gin.Context) {
+	id := c.Param("id")
+
+	var req UpdateSEBIStatusRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+
+	var strategy models.Strategy
+	if err := database.DB.Where("id = ?", id).First(&strategy).Error; err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "strategy not found"})
+		return
+	}
+
+	strategy.SEBIRegistrationStatus = req.Status
+	if err := database.DB.Save(&strategy).Error; err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to update SEBI status"})
+		return
+	}
+
+	c.JSON(http.StatusOK, strategy)
 }

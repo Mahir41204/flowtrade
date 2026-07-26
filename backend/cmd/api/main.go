@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"time"
 
 	"ruleforge/internal/api"
@@ -14,6 +15,7 @@ import (
 	"ruleforge/internal/marketdata"
 	"ruleforge/internal/marketfeed"
 	"ruleforge/internal/models"
+	"ruleforge/internal/reconcile"
 
 	"github.com/gin-gonic/gin"
 	"go.uber.org/zap"
@@ -68,8 +70,9 @@ func main() {
 	// symbol succeeds on the same key). On the free tier it could therefore
 	// only ever serve synthetic data for this app. Yahoo covers NSE with no
 	// key -- see internal/livemarket/yahoo.go, including its caveats.
+	yahooClient := livemarket.NewYahooClient()
 	livemarket.Svc = livemarket.NewService(
-		livemarket.NewYahooClient(),
+		yahooClient,
 		// Yahoo publishes no rate limit; this bucket is a self-imposed
 		// politeness cap rather than a documented ceiling.
 		livemarket.WithRateLimit(60, 120),
@@ -98,6 +101,28 @@ func main() {
 	} else {
 		zap.L().Warn("MARKET_FEED_ENABLED is false -- charts will only show bars already stored")
 	}
+
+	// 5c-2. One-time-per-symbol deep backfill: fetches each symbol's FULL
+	// daily history since listing (Yahoo's "max" range -- decades for an
+	// old blue chip, whatever's available for a recent listing), not just
+	// the rolling ~300-bar window Collector keeps current above. Runs in
+	// the background so it never delays server startup; skips any symbol
+	// that already has enough stored history (see
+	// marketfeed.DeepBackfill's threshold), so a restart doesn't re-fetch
+	// everything every time. Powers the long-horizon chart timeframes
+	// (1W/1M/3M/6M/1Y/All) in handlers.GetCandles, which resample from
+	// whatever's in models.MarketBar rather than calling Yahoo per-timeframe.
+	deepBackfillCtx, cancelDeepBackfill := context.WithCancel(context.Background())
+	defer cancelDeepBackfill()
+	go marketfeed.DeepBackfill(deepBackfillCtx, yahooClient, append(marketdata.Tickers(), marketdata.AssetFeedSymbols()...))
+
+	// 5d. Background broker reconciliation sweep (internal/reconcile) --
+	// periodically cross-checks local order/position records against
+	// Motilal Oswal for every connected user, alerting on drift instead of
+	// requiring someone to remember to check the Reconciliation tab.
+	reconcileScheduler := reconcile.NewScheduler(logger)
+	reconcileScheduler.Start()
+	defer reconcileScheduler.Stop()
 
 	// 6. Setup Router
 	if config.AppConfig.Environment == "production" {

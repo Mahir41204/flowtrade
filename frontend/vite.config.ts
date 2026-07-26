@@ -48,6 +48,16 @@ export default defineConfig(async ({ command }) => ({
       "react-dom/client",
       "react/jsx-runtime",
       "react/jsx-dev-runtime",
+      // @radix-ui/react-dialog specifically: without forcing it through the
+      // same pre-bundling pass as react/react-dom above, Vite dev can end up
+      // resolving its internal `react` import through a different module
+      // graph than the app's own -- symptomless for most Radix primitives
+      // (already used successfully: Select, Switch, Tabs, ...) but reliably
+      // threw "Cannot read properties of null (reading 'useRef')" /
+      // "Invalid hook call" from inside <Dialog> specifically, the first
+      // time this app ever actually mounted one (see marketplace/index.tsx's
+      // strategy-detail modal -- ui/dialog.tsx existed unused before that).
+      "@radix-ui/react-dialog",
     ],
   },
   plugins: [

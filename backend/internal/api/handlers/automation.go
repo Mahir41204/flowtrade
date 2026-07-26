@@ -5,6 +5,8 @@ import (
 	"net/http"
 	"ruleforge/internal/database"
 	"ruleforge/internal/models"
+	"ruleforge/internal/notify"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
@@ -40,6 +42,32 @@ type CreateAutomationRequest struct {
 // portfolio state rather than failing loudly.
 var validAutomationModes = map[string]bool{"paper": true, "live_sim": true}
 
+// shadowModeMinDays is the probation period a (user, strategy) pair must
+// spend in paper mode before that user can deploy the same strategy in
+// live_sim -- previously nothing stopped a strategy going straight to
+// live_sim with zero track record. The probation belongs to the
+// user+strategy combination, not to a single automation's lifetime: once
+// ANY paper automation for that pair has existed this long (running,
+// paused, or stopped -- calendar time, not "time spent running"), every
+// subsequent live_sim deploy of that strategy for that user is allowed,
+// including a brand new automation instance.
+const shadowModeMinDays = 14
+
+// paperTrackRecordAge reports how long ago (userID, strategyID) was first
+// deployed in paper mode, and whether it's ever been deployed in paper mode
+// at all.
+func paperTrackRecordAge(userID, strategyID uuid.UUID) (age time.Duration, everPaper bool) {
+	var earliest models.Automation
+	err := database.DB.
+		Where("user_id = ? AND strategy_id = ? AND mode = ?", userID, strategyID, "paper").
+		Order("started_at asc").
+		First(&earliest).Error
+	if err != nil {
+		return 0, false
+	}
+	return time.Since(earliest.StartedAt), true
+}
+
 func (h *AutomationHandler) Create(c *gin.Context) {
 	userID, _ := c.Get("user_id")
 
@@ -68,6 +96,24 @@ func (h *AutomationHandler) Create(c *gin.Context) {
 	if err := database.DB.First(&strategy, "id = ?", strategyUUID).Error; err != nil {
 		c.JSON(http.StatusNotFound, gin.H{"error": "strategy not found"})
 		return
+	}
+
+	if req.Mode == "live_sim" {
+		age, everPaper := paperTrackRecordAge(userID.(uuid.UUID), strategyUUID)
+		daysDone := int(age.Hours() / 24)
+		switch {
+		case !everPaper:
+			c.JSON(http.StatusUnprocessableEntity, gin.H{
+				"error": fmt.Sprintf("%s needs at least %d days in paper mode before it can go live-sim -- deploy it in paper first", strategy.Name, shadowModeMinDays),
+			})
+			return
+		case age < shadowModeMinDays*24*time.Hour:
+			c.JSON(http.StatusUnprocessableEntity, gin.H{
+				"error": fmt.Sprintf("%s has been in paper mode for %d of %d required days -- %d day(s) left before it can go live-sim",
+					strategy.Name, daysDone, shadowModeMinDays, shadowModeMinDays-daysDone),
+			})
+			return
+		}
 	}
 
 	if req.Capital <= 0 {
@@ -125,17 +171,8 @@ func (h *AutomationHandler) Create(c *gin.Context) {
 	if auto.Mode != "paper" {
 		modeLabel = "Live-sim"
 	}
-	database.DB.Create(&models.Notification{
-		ID:     uuid.New(),
-		UserID: auto.UserID,
-		Kind:   "strategy_started",
-		Title:  strategyName + " deployed",
-		Body:   modeLabel + " · engine now evaluating market data.",
-		// Meta is jsonb with no DB default -- Go's zero-value "" isn't
-		// valid JSON, so Create() silently 500s (unchecked here) without
-		// this. Same pitfall as models.Order.RiskEval; see manual_trade.go.
-		Meta: "{}",
-	})
+	notify.Create(auto.UserID, "strategy_started", strategyName+" deployed",
+		modeLabel+" · engine now evaluating market data.", "")
 
 	c.JSON(http.StatusCreated, auto)
 }

@@ -1,0 +1,228 @@
+import { createFileRoute, Link } from "@tanstack/react-router";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMemo, useState } from "react";
+import { strategiesApi } from "@/lib/api/resources";
+import { useAuthUser } from "@/lib/use-auth";
+import { PageBody, PageHeader, Section } from "@/components/rf/primitives";
+import { StrategyDetailBody } from "@/components/rf/strategy-detail";
+import { pct, inr } from "@/lib/format";
+import { Input } from "@/components/ui/input";
+import { Search, Heart, ArrowRight, Filter } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from "@/components/ui/dialog";
+import { cn } from "@/lib/utils";
+
+export const Route = createFileRoute("/_authenticated/app/marketplace/")({
+  component: Marketplace,
+});
+
+const CATEGORIES = [
+  "All",
+  "Growth",
+  "Momentum",
+  "Swing",
+  "Income",
+  "Capital Preservation",
+  "Sector Rotation",
+  "AI Assisted",
+  "Index",
+];
+const RISKS = ["All", "low", "medium", "high"];
+
+function Marketplace() {
+  const { user } = useAuthUser();
+  const qc = useQueryClient();
+  const [q, setQ] = useState("");
+  const [cat, setCat] = useState("All");
+  const [risk, setRisk] = useState("All");
+  const [detailId, setDetailId] = useState<string | null>(null);
+
+  const { data: strategies } = useQuery({
+    queryKey: ["marketplace"],
+    queryFn: async () =>
+      (await strategiesApi.listPublic()).sort((a, b) => a.name.localeCompare(b.name)),
+  });
+  const { data: favs } = useQuery({
+    queryKey: ["favs", user?.id],
+    queryFn: () => strategiesApi.favorites(),
+    enabled: !!user,
+  });
+
+  const favIds = new Set((favs ?? []).filter((f) => f.is_favorite).map((f) => f.strategy_id));
+
+  const filtered = useMemo(() => {
+    return (strategies ?? []).filter((s) => {
+      if (cat !== "All" && s.category !== cat) return false;
+      if (risk !== "All" && s.risk_level !== risk) return false;
+      if (q && !`${s.name} ${s.description}`.toLowerCase().includes(q.toLowerCase())) return false;
+      return true;
+    });
+  }, [strategies, cat, risk, q]);
+
+  async function toggleFav(strategyId: string) {
+    if (!user) return;
+    await strategiesApi.toggleFavorite(strategyId);
+    qc.invalidateQueries({ queryKey: ["favs", user.id] });
+  }
+
+  return (
+    <>
+      <PageHeader
+        title="Strategy Marketplace"
+        subtitle="Curated strategies for every objective, each running on real market data."
+      />
+      <PageBody>
+        <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
+          <div className="relative w-full md:w-96">
+            <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+            <Input
+              value={q}
+              onChange={(e) => setQ(e.target.value)}
+              placeholder="Search strategies…"
+              className="pl-9"
+            />
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <Filter className="h-4 w-4 text-muted-foreground" />
+            <select
+              value={cat}
+              onChange={(e) => setCat(e.target.value)}
+              className="rounded-md border border-input bg-surface px-3 py-1.5 text-sm"
+            >
+              {CATEGORIES.map((c) => (
+                <option key={c} value={c}>
+                  {c}
+                </option>
+              ))}
+            </select>
+            <select
+              value={risk}
+              onChange={(e) => setRisk(e.target.value)}
+              className="rounded-md border border-input bg-surface px-3 py-1.5 text-sm"
+            >
+              {RISKS.map((r) => (
+                <option key={r} value={r}>
+                  {r === "All" ? "All risk" : r}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+
+        <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
+          {filtered.map((s) => {
+            const stats = s.stats;
+            const backtested = stats.cagr !== undefined && stats.sharpe !== undefined;
+            const fav = favIds.has(s.id);
+            return (
+              <div
+                key={s.id}
+                className="group flex flex-col rounded-xl border border-border bg-card p-5 transition-all hover:border-border-strong hover:shadow-lg hover:shadow-primary/5"
+              >
+                <div className="mb-3 flex items-center justify-between">
+                  <span className="rounded-full border border-border bg-surface px-2 py-0.5 text-[10px] uppercase tracking-widest text-muted-foreground">
+                    {s.category}
+                  </span>
+                  <button
+                    aria-label="Favorite"
+                    onClick={() => toggleFav(s.id)}
+                    className="text-muted-foreground hover:text-primary"
+                  >
+                    <Heart className={cn("h-4 w-4", fav && "fill-primary text-primary")} />
+                  </button>
+                </div>
+                <h3 className="text-lg font-medium">{s.name}</h3>
+                <p className="mt-1 line-clamp-2 text-sm text-muted-foreground">{s.description}</p>
+                {backtested ? (
+                  <div className="mt-4 grid grid-cols-3 gap-2 border-t border-border pt-4 text-xs">
+                    <div>
+                      <p className="text-muted-foreground">CAGR</p>
+                      <p
+                        className={cn(
+                          "num font-medium",
+                          (stats.cagr ?? 0) >= 0 ? "text-success" : "text-destructive",
+                        )}
+                      >
+                        {pct(stats.cagr ?? 0, 1)}
+                      </p>
+                    </div>
+                    <div>
+                      <p className="text-muted-foreground">Sharpe</p>
+                      <p className="num font-medium">{(stats.sharpe ?? 0).toFixed(2)}</p>
+                    </div>
+                    <div>
+                      <p className="text-muted-foreground">Max DD</p>
+                      <p className="num font-medium text-destructive">
+                        {pct(stats.max_dd ?? 0, 1, false)}
+                      </p>
+                    </div>
+                  </div>
+                ) : (
+                  <p className="mt-4 border-t border-border pt-4 text-xs text-muted-foreground">
+                    Not backtested yet
+                  </p>
+                )}
+                <div className="mt-4 flex items-center justify-between text-xs text-muted-foreground">
+                  <span>
+                    Risk · <span className="capitalize text-foreground">{s.risk_level}</span>
+                  </span>
+                  <span>Min · {inr(Number(s.min_capital), { compact: true })}</span>
+                </div>
+                <div className="mt-5 flex gap-2">
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    className="flex-1"
+                    onClick={() => setDetailId(s.id)}
+                  >
+                    Details
+                  </Button>
+                  <Link to="/app/deploy/$id" params={{ id: s.id }} className="flex-1">
+                    <Button size="sm" className="w-full gradient-primary text-primary-foreground">
+                      Deploy <ArrowRight className="ml-1 h-3.5 w-3.5" />
+                    </Button>
+                  </Link>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+        {filtered.length === 0 && (
+          <Section title="No matches">
+            <div className="p-6 text-sm text-muted-foreground">Try clearing filters.</div>
+          </Section>
+        )}
+      </PageBody>
+
+      <Dialog open={!!detailId} onOpenChange={(open) => !open && setDetailId(null)}>
+        <DialogContent className="max-h-[85vh] max-w-4xl overflow-y-auto">
+          {detailId && (
+            <>
+              {(() => {
+                const s = (strategies ?? []).find((x) => x.id === detailId);
+                return (
+                  <DialogHeader>
+                    <DialogTitle>{s?.name ?? "Strategy details"}</DialogTitle>
+                    {s && (
+                      <DialogDescription>
+                        {s.category} · {s.holding_period} · {s.risk_level} risk
+                      </DialogDescription>
+                    )}
+                  </DialogHeader>
+                );
+              })()}
+              <StrategyDetailBody strategyId={detailId} />
+              <div className="flex justify-end gap-2 border-t border-border pt-4">
+                <Link to="/app/deploy/$id" params={{ id: detailId }}>
+                  <Button className="gradient-primary text-primary-foreground">
+                    Deploy this strategy <ArrowRight className="ml-1 h-4 w-4" />
+                  </Button>
+                </Link>
+              </div>
+            </>
+          )}
+        </DialogContent>
+      </Dialog>
+    </>
+  );
+}

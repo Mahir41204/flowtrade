@@ -1,7 +1,7 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useAuthUser, useIsAdmin } from "@/lib/use-auth";
-import { adminApi } from "@/lib/api/resources";
+import { adminApi, strategiesApi } from "@/lib/api/resources";
 import { ApiError } from "@/lib/api/http";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
 import { Button } from "@/components/ui/button";
@@ -38,6 +38,45 @@ function Admin() {
     queryFn: () => adminApi.riskEvents(),
     enabled: isAdmin,
   });
+  const { data: sysStats } = useQuery({
+    queryKey: ["adm-system-stats"],
+    queryFn: () => adminApi.systemStats(),
+    enabled: isAdmin,
+    refetchInterval: 15_000,
+  });
+  const { data: kycQueue } = useQuery({
+    queryKey: ["adm-kyc"],
+    queryFn: () => adminApi.kycSubmissions("submitted"),
+    enabled: isAdmin,
+  });
+  const { data: strategies } = useQuery({
+    queryKey: ["adm-strategies"],
+    queryFn: () => strategiesApi.listPublic(),
+    enabled: isAdmin,
+  });
+
+  async function setSebiStatus(strategyId: string, status: "unregistered" | "pending" | "registered") {
+    try {
+      await adminApi.updateSebiStatus(strategyId, status);
+      qc.invalidateQueries({ queryKey: ["adm-strategies"] });
+      toast.success("SEBI registration status updated");
+    } catch (err) {
+      toast.error(err instanceof ApiError ? err.message : "Failed to update status");
+    }
+  }
+
+  async function decideKyc(userId: string, decision: "approve" | "reject") {
+    const notes =
+      decision === "reject" ? window.prompt("Reason for rejection (shown to the user):") ?? "" : "";
+    if (decision === "reject" && notes === "") return; // prompt cancelled
+    try {
+      await adminApi.reviewKYC(userId, decision, notes);
+      qc.invalidateQueries({ queryKey: ["adm-kyc"] });
+      toast.success(decision === "approve" ? "KYC approved" : "KYC rejected");
+    } catch (err) {
+      toast.error(err instanceof ApiError ? err.message : "Failed to record decision");
+    }
+  }
 
   async function haltAll() {
     try {
@@ -113,6 +152,9 @@ function Admin() {
             <TabsTrigger value="trades">Trades</TabsTrigger>
             <TabsTrigger value="brokers">Broker health</TabsTrigger>
             <TabsTrigger value="risk">Risk events</TabsTrigger>
+            <TabsTrigger value="kyc">
+              KYC{kycQueue && kycQueue.length > 0 ? ` (${kycQueue.length})` : ""}
+            </TabsTrigger>
             <TabsTrigger value="system">System</TabsTrigger>
           </TabsList>
           <TabsContent value="automations" className="mt-4 rounded-xl border border-border bg-card">
@@ -235,25 +277,140 @@ function Admin() {
               <div className="p-6 text-sm text-muted-foreground">No risk events yet.</div>
             )}
           </TabsContent>
+          <TabsContent value="kyc" className="mt-4 rounded-xl border border-border bg-card">
+            {(kycQueue ?? []).length > 0 ? (
+              <ul className="divide-y divide-border">
+                {(kycQueue ?? []).map((k) => (
+                  <li key={k.id} className="flex items-center justify-between gap-4 p-4 text-sm">
+                    <div className="min-w-0">
+                      <p className="font-medium">{k.full_name || "(no name given)"}</p>
+                      <p className="text-xs text-muted-foreground">{k.email}</p>
+                      <p className="mt-1 text-xs text-muted-foreground">
+                        PAN {k.pan} · DOB {k.dob} · submitted{" "}
+                        {k.kyc_submitted_at ? relTime(k.kyc_submitted_at) : "—"}
+                      </p>
+                    </div>
+                    <div className="flex shrink-0 gap-2">
+                      <Button size="sm" variant="outline" onClick={() => decideKyc(k.id, "reject")}>
+                        Reject
+                      </Button>
+                      <Button
+                        size="sm"
+                        className="bg-success text-success-foreground hover:bg-success/90"
+                        onClick={() => decideKyc(k.id, "approve")}
+                      >
+                        Approve
+                      </Button>
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <div className="p-6 text-sm text-muted-foreground">No KYC submissions pending review.</div>
+            )}
+          </TabsContent>
           <TabsContent value="system" className="mt-4">
             <div className="grid gap-4 md:grid-cols-3">
               {[
-                { k: "CPU (simulated)", v: "23%" },
-                { k: "Memory (simulated)", v: "512 MB / 2 GB" },
-                { k: "Queue depth", v: "0 orders" },
-                { k: "Simulation speed", v: "1× realtime" },
-                { k: "Errors (24h)", v: "0" },
-                { k: "Feature flags", v: "6 active" },
+                { k: "Backend uptime", v: sysStats ? formatUptime(sysStats.uptime_seconds) : "…" },
+                {
+                  k: "Memory in use (Go heap)",
+                  v: sysStats ? `${sysStats.memory_alloc_mb.toFixed(1)} MB` : "…",
+                },
+                {
+                  k: "DB connections",
+                  v: sysStats ? `${sysStats.db_open_connections} open / ${sysStats.db_idle_connections} idle` : "…",
+                },
+                { k: "Orders pending", v: sysStats ? `${sysStats.orders_pending}` : "…" },
+                { k: "Orders rejected (24h)", v: sysStats ? `${sysStats.orders_rejected_24h}` : "…" },
+                {
+                  k: "NSE session",
+                  v: sysStats ? (sysStats.market_open ? "Open" : "Closed") : "…",
+                  sub: sysStats?.market_status,
+                },
+                { k: "Engine tick interval", v: sysStats ? `${sysStats.engine_tick_seconds}s` : "…" },
+                { k: "Goroutines", v: sysStats ? `${sysStats.goroutines}` : "…" },
+                {
+                  k: "Static IP confirmed (SEBI)",
+                  v: sysStats ? (sysStats.static_ip_confirmed ? "Yes" : "Not confirmed") : "…",
+                  sub: "STATIC_IP_CONFIRMED env var -- set once actually verified with the broker",
+                },
               ].map((s) => (
                 <div key={s.k} className="rounded-xl border border-border bg-card p-5">
                   <p className="text-xs uppercase text-muted-foreground">{s.k}</p>
                   <p className="num mt-2 text-xl font-semibold">{s.v}</p>
+                  {s.sub && <p className="mt-1 text-xs text-muted-foreground">{s.sub}</p>}
                 </div>
               ))}
+            </div>
+
+            <div className="mt-6 rounded-xl border border-border bg-card">
+              <div className="border-b border-border p-4">
+                <p className="text-sm font-medium">SEBI algo-registration status by strategy</p>
+                <p className="mt-1 text-xs text-muted-foreground">
+                  Record-keeping only -- nothing in the trading path is gated on this yet, since no
+                  automation places a real broker order today (every "live-sim" fill is still
+                  simulated). Track actual registration progress here ahead of that changing.
+                </p>
+              </div>
+              <table className="w-full text-sm">
+                <thead className="text-xs uppercase text-muted-foreground">
+                  <tr>
+                    <th className="p-4 text-left">Strategy</th>
+                    <th className="p-4 text-left">Status</th>
+                    <th className="p-4 text-right">Change</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-border">
+                  {(strategies ?? []).map((s) => (
+                    <tr key={s.id}>
+                      <td className="p-4 font-medium">{s.name}</td>
+                      <td className="p-4">
+                        <span
+                          className={`rounded-full px-2 py-1 text-[10px] uppercase ${
+                            s.sebi_registration_status === "registered"
+                              ? "bg-success/10 text-success"
+                              : s.sebi_registration_status === "pending"
+                                ? "bg-warning/10 text-warning"
+                                : "bg-muted text-muted-foreground"
+                          }`}
+                        >
+                          {s.sebi_registration_status}
+                        </span>
+                      </td>
+                      <td className="p-4 text-right">
+                        <select
+                          value={s.sebi_registration_status}
+                          onChange={(e) =>
+                            setSebiStatus(
+                              s.id,
+                              e.target.value as "unregistered" | "pending" | "registered",
+                            )
+                          }
+                          className="rounded-md border border-border bg-surface px-2 py-1 text-xs"
+                        >
+                          <option value="unregistered">Unregistered</option>
+                          <option value="pending">Pending</option>
+                          <option value="registered">Registered</option>
+                        </select>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
             </div>
           </TabsContent>
         </Tabs>
       </main>
     </div>
   );
+}
+
+function formatUptime(seconds: number): string {
+  const d = Math.floor(seconds / 86400);
+  const h = Math.floor((seconds % 86400) / 3600);
+  const m = Math.floor((seconds % 3600) / 60);
+  if (d > 0) return `${d}d ${h}h`;
+  if (h > 0) return `${h}h ${m}m`;
+  return `${m}m`;
 }

@@ -17,8 +17,16 @@ import type {
   Trade,
   Notification,
   RiskEvent,
+  ReconciliationRun,
+  ShadowStatus,
+  BacktestRun,
+  BacktestRunWithWindows,
+  BacktestWindowResult,
   ManualTradeResult,
   AdminDashboard,
+  AdminSystemStats,
+  AlertPreferences,
+  KYCSubmission,
   LiveQuote,
   LiveCandle,
   WatchlistItem,
@@ -118,6 +126,18 @@ export const userApi = {
   updateProfile(updates: { full_name?: string; risk_profile?: string }) {
     return apiRequest<User>("/api/user/profile", { method: "POST", body: updates });
   },
+
+  submitKYC(input: { full_name: string; pan: string; dob: string }) {
+    return apiRequest<User>("/api/user/kyc", { method: "POST", body: input });
+  },
+
+  alertPreferences: () => apiRequest<AlertPreferences>("/api/user/alert-preferences"),
+  updateAlertPreferences: (input: {
+    email_enabled: boolean;
+    email_address: string;
+    webhook_enabled: boolean;
+    webhook_url: string;
+  }) => apiRequest<AlertPreferences>("/api/user/alert-preferences", { method: "POST", body: input }),
 };
 
 export const portfoliosApi = {
@@ -180,7 +200,20 @@ export const brokersApi = {
       method: "POST",
       body: { query, accountLabel },
     }).then(mapBrokerConnection),
+
+  reconcileNow: (id: string) =>
+    apiRequest<ReconciliationRun>(`/api/brokers/${id}/reconcile`, { method: "POST" }).then(
+      mapReconciliationRun,
+    ),
+  reconciliationHistory: async (id: string) =>
+    (await apiRequest<ReconciliationRun[]>(`/api/brokers/${id}/reconciliation`)).map(
+      mapReconciliationRun,
+    ),
 };
+
+function mapReconciliationRun(r: ReconciliationRun): ReconciliationRun {
+  return { ...r, discrepancies: parseJsonField(r.discrepancies, []) };
+}
 
 /** Motilal Oswal's own market data -- separate from marketApi (TwelveData/
  * synthetic, see /api/market/*): this hits MO's Market Data API directly.
@@ -206,13 +239,28 @@ export const riskApi = {
 export const strategiesApi = {
   listPublic: async () => (await apiRequest<Strategy[]>("/api/strategies")).map(mapStrategy),
   getById: (id: string) => apiRequest<Strategy>(`/api/strategies/${id}`).then(mapStrategy),
+  shadowStatus: (id: string) => apiRequest<ShadowStatus>(`/api/strategies/${id}/shadow-status`),
   favorites: () => apiRequest<UserStrategyFavorite[]>("/api/strategies/favorites"),
   toggleFavorite: (strategyId: string) =>
     apiRequest<{ isFavorite: boolean }>("/api/strategies/favorites/toggle", {
       method: "POST",
       body: { strategyId },
     }),
+
+  runBacktest: (id: string) =>
+    apiRequest<{ run: BacktestRun; windows: BacktestWindowResult[] }>(
+      `/api/strategies/${id}/backtest`,
+      { method: "POST" },
+    ).then((r) => ({ ...r, run: mapBacktestRun(r.run) })),
+  backtestHistory: async (id: string) =>
+    (await apiRequest<BacktestRunWithWindows[]>(`/api/strategies/${id}/backtests`)).map(
+      mapBacktestRun,
+    ),
 };
+
+function mapBacktestRun<T extends BacktestRun>(r: T): T {
+  return { ...r, assumptions: parseJsonField(r.assumptions, []) };
+}
 
 export const automationsApi = {
   list: async () => (await apiRequest<Automation[]>("/api/automations")).map(mapAutomation),
@@ -244,6 +292,8 @@ export const tradesApi = {
     order_type: "market" | "limit" | "stop";
     limit_price?: number;
     broker_connection_id?: string | null;
+    /** Retry the same request (network timeout, double click) with this unchanged and the backend returns the original order instead of placing a second one. */
+    idempotency_key?: string;
   }) => apiRequest<ManualTradeResult>("/api/trades/manual", { method: "POST", body: input }),
 };
 
@@ -267,6 +317,19 @@ export const adminApi = {
     (await apiRequest<BrokerConnection[]>("/api/admin/brokers")).map(mapBrokerConnection),
   riskEvents: async () =>
     (await apiRequest<RiskEvent[]>("/api/admin/risk-events")).map(mapRiskEvent),
+  systemStats: () => apiRequest<AdminSystemStats>("/api/admin/system-stats"),
+  kycSubmissions: (status: string = "submitted") =>
+    apiRequest<KYCSubmission[]>("/api/admin/kyc", { query: { status } }),
+  reviewKYC: (userId: string, decision: "approve" | "reject", notes?: string) =>
+    apiRequest<KYCSubmission>(`/api/admin/kyc/${userId}/decision`, {
+      method: "POST",
+      body: { decision, notes: notes ?? "" },
+    }),
+  updateSebiStatus: (strategyId: string, status: "unregistered" | "pending" | "registered") =>
+    apiRequest<Strategy>(`/api/admin/strategies/${strategyId}/sebi-status`, {
+      method: "PATCH",
+      body: { status },
+    }),
   haltAutomations: () =>
     apiRequest<{ success: boolean }>("/api/admin/halt-automations", { method: "POST" }),
 };

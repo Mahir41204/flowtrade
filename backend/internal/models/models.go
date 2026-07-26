@@ -15,13 +15,26 @@ type User struct {
 	UpdatedAt    time.Time `gorm:"default:now();not null" json:"updated_at"`
 }
 
+// Profile.KYCStatus moves through pending -> submitted -> verified|rejected.
+// A rejected user can resubmit (back to submitted); verified is terminal --
+// see api/handlers/kyc.go for the state machine.
 type Profile struct {
-	ID          uuid.UUID `gorm:"type:uuid;primaryKey" json:"id"`
-	FullName    string    `gorm:"type:text" json:"full_name"`
-	Email       string    `gorm:"type:text" json:"email"`
-	KYCStatus   string    `gorm:"type:text;default:'pending';not null" json:"kyc_status"`
-	RiskProfile string    `gorm:"type:text;default:'moderate';not null" json:"risk_profile"`
-	CreatedAt   time.Time `gorm:"default:now();not null" json:"created_at"`
+	ID        uuid.UUID `gorm:"type:uuid;primaryKey" json:"id"`
+	FullName  string    `gorm:"type:text" json:"full_name"`
+	Email     string    `gorm:"type:text" json:"email"`
+	KYCStatus string    `gorm:"type:text;default:'pending';not null" json:"kyc_status"`
+	// PAN/DOB are only ever populated once the user submits KYC -- both
+	// empty is indistinguishable from "never submitted" (KYCStatus still
+	// 'pending' covers that case).
+	PAN            string     `gorm:"type:text" json:"pan"`
+	DOB            string     `gorm:"type:text" json:"dob"` // dd/mm/yyyy, same convention as broker.Credentials.DOB
+	KYCSubmittedAt *time.Time `gorm:"type:timestamptz" json:"kyc_submitted_at"`
+	KYCReviewedAt  *time.Time `gorm:"type:timestamptz" json:"kyc_reviewed_at"`
+	// KYCReviewerNotes carries the admin's reason on rejection, or an
+	// optional note on approval -- shown back to the user either way.
+	KYCReviewerNotes string    `gorm:"type:text" json:"kyc_reviewer_notes"`
+	RiskProfile      string    `gorm:"type:text;default:'moderate';not null" json:"risk_profile"`
+	CreatedAt        time.Time `gorm:"default:now();not null" json:"created_at"`
 }
 
 type UserRole struct {
@@ -44,7 +57,17 @@ type Strategy struct {
 	MinCapital      float64    `gorm:"type:numeric;default:50000;not null" json:"min_capital"`
 	IsPublic        bool       `gorm:"default:true;not null" json:"is_public"`
 	AuthorID        *uuid.UUID `gorm:"type:uuid" json:"author_id"`
-	CreatedAt       time.Time  `gorm:"default:now();not null" json:"created_at"`
+	// SEBIRegistrationStatus is a record-keeping field, not an enforcement
+	// gate: unregistered|pending|registered. No code path checks this today
+	// because no automation places a real broker order yet (see
+	// internal/engine -- "live_sim" automations only simulate fills), and
+	// SEBI's algo-registration requirement is specifically about automated
+	// order flow reaching an exchange, not manual/paper trading. It exists
+	// so the operator has one visible, admin-editable place to track actual
+	// registration progress for each strategy ahead of that gap closing --
+	// see api/handlers/admin.go's UpdateSEBIStatus.
+	SEBIRegistrationStatus string    `gorm:"type:text;default:'unregistered';not null" json:"sebi_registration_status"`
+	CreatedAt              time.Time `gorm:"default:now();not null" json:"created_at"`
 }
 
 type UserStrategy struct {
@@ -188,8 +211,18 @@ type Order struct {
 	BrokerConnectionID *uuid.UUID `gorm:"type:uuid" json:"broker_connection_id"`
 	// BrokerOrderID is the broker's own order identifier, for reconciling
 	// against its order book/execution reports later.
-	BrokerOrderID string    `gorm:"type:text" json:"broker_order_id"`
-	CreatedAt     time.Time `gorm:"default:now();not null" json:"created_at"`
+	BrokerOrderID string `gorm:"type:text" json:"broker_order_id"`
+	// IdempotencyKey makes every order-creation path safe to retry: callers
+	// (engine.go, manual_trade.go) always set this before Create(), which
+	// uses INSERT ... ON CONFLICT (idempotency_key) DO NOTHING -- a retried
+	// tick/request with the same key is a no-op, not a duplicate order.
+	// Deliberately no `not null`/`default` here: AutoMigrate would otherwise
+	// need to backfill a unique value into every pre-existing row in one
+	// statement. Left nullable at the DB level (Postgres allows any number
+	// of NULLs in a unique index) -- old rows stay NULL, every new row gets
+	// a real key from application code.
+	IdempotencyKey string    `gorm:"type:text;uniqueIndex" json:"idempotency_key"`
+	CreatedAt      time.Time `gorm:"default:now();not null" json:"created_at"`
 }
 
 type Trade struct {
@@ -270,6 +303,72 @@ type StrategyDecision struct {
 	DecidedAt time.Time `gorm:"default:now();not null;index:idx_decision_user_time;index:idx_decision_automation_time" json:"decided_at"`
 }
 
+// ReconciliationRun is an append-only audit trail of comparing this app's
+// local record of a broker connection's orders against what the broker
+// itself reports (see internal/reconcile) -- one row per run, never
+// updated, so "did we check, and what did we find" stays answerable after
+// the fact even if the discrepancies it found were later fixed.
+type ReconciliationRun struct {
+	ID                 uuid.UUID `gorm:"type:uuid;primaryKey;default:gen_random_uuid()" json:"id"`
+	UserID             uuid.UUID `gorm:"type:uuid;not null;index" json:"user_id"`
+	BrokerConnectionID uuid.UUID `gorm:"type:uuid;not null;index" json:"broker_connection_id"`
+	Status             string    `gorm:"type:text;not null" json:"status"` // ok|discrepancies_found|error
+	OrdersChecked      int       `gorm:"not null;default:0" json:"orders_checked"`
+	OrdersUpdated      int       `gorm:"not null;default:0" json:"orders_updated"`
+	// Discrepancies is a jsonb array of {type, order_id, symbol, detail}
+	// objects -- see internal/reconcile.discrepancy.
+	Discrepancies string    `gorm:"type:jsonb;default:'[]';not null" json:"discrepancies"`
+	ErrorMessage  string    `gorm:"type:text" json:"error_message"`
+	RanAt         time.Time `gorm:"default:now();not null;index" json:"ran_at"`
+}
+
+// BacktestRun is one full replay of a strategy against stored real market
+// history (see internal/backtest) -- append-only: a strategy's rule logic
+// doesn't change between runs, but re-running periodically as more real
+// history accumulates is expected, so history isn't overwritten in place.
+// The aggregate numbers here are also copied onto Strategy.Stats (jsonb)
+// after a successful run so the marketplace UI, which already reads
+// stats.cagr/sharpe/max_dd/win_rate, picks them up with no separate query.
+type BacktestRun struct {
+	ID                uuid.UUID `gorm:"type:uuid;primaryKey;default:gen_random_uuid()" json:"id"`
+	StrategyID        uuid.UUID `gorm:"type:uuid;not null;index" json:"strategy_id"`
+	RequestedByUserID uuid.UUID `gorm:"type:uuid;not null" json:"requested_by_user_id"`
+	Status            string    `gorm:"type:text;not null" json:"status"` // completed|failed
+	BarsAvailable     int       `gorm:"not null;default:0" json:"bars_available"`
+	StartDate         time.Time `json:"start_date"`
+	EndDate           time.Time `json:"end_date"`
+	CAGRPct           float64   `gorm:"type:numeric" json:"cagr_pct"`
+	Sharpe            float64   `gorm:"type:numeric" json:"sharpe"`
+	MaxDrawdownPct    float64   `gorm:"type:numeric" json:"max_drawdown_pct"`
+	WinRatePct        float64   `gorm:"type:numeric" json:"win_rate_pct"`
+	TotalTrades       int       `gorm:"not null;default:0" json:"total_trades"`
+	AvgHoldDays       float64   `gorm:"type:numeric" json:"avg_hold_days"`
+	// Assumptions is a jsonb array of plain-English strings describing what
+	// this run does and doesn't model (see backtest.Result.Assumptions) --
+	// carried onto the row so a result viewed later still shows its own
+	// caveats, not just whatever the current code comment says.
+	Assumptions  string    `gorm:"type:jsonb;default:'[]';not null" json:"assumptions"`
+	ErrorMessage string    `gorm:"type:text" json:"error_message"`
+	CreatedAt    time.Time `gorm:"default:now();not null;index" json:"created_at"`
+}
+
+// BacktestWindowResult is one walk-forward slice of a BacktestRun -- same
+// shape as the run's own aggregate fields, scoped to [WindowStart,
+// WindowEnd) instead of the full period. See backtest.PeriodResult.
+type BacktestWindowResult struct {
+	ID             uuid.UUID `gorm:"type:uuid;primaryKey;default:gen_random_uuid()" json:"id"`
+	BacktestRunID  uuid.UUID `gorm:"type:uuid;not null;index" json:"backtest_run_id"`
+	WindowIndex    int       `gorm:"not null" json:"window_index"`
+	WindowStart    time.Time `json:"window_start"`
+	WindowEnd      time.Time `json:"window_end"`
+	CAGRPct        float64   `gorm:"type:numeric" json:"cagr_pct"`
+	Sharpe         float64   `gorm:"type:numeric" json:"sharpe"`
+	MaxDrawdownPct float64   `gorm:"type:numeric" json:"max_drawdown_pct"`
+	WinRatePct     float64   `gorm:"type:numeric" json:"win_rate_pct"`
+	TotalTrades    int       `gorm:"not null;default:0" json:"total_trades"`
+	AvgHoldDays    float64   `gorm:"type:numeric" json:"avg_hold_days"`
+}
+
 type Notification struct {
 	ID     uuid.UUID `gorm:"type:uuid;primaryKey;default:gen_random_uuid()" json:"id"`
 	UserID uuid.UUID `gorm:"type:uuid;not null" json:"user_id"`
@@ -283,6 +382,23 @@ type Notification struct {
 	Meta      string     `gorm:"type:jsonb;default:'{}'" json:"meta"`
 	ReadAt    *time.Time `json:"read_at"`
 	CreatedAt time.Time  `gorm:"default:now();not null" json:"created_at"`
+}
+
+// UserAlertPreference is one row per user (see internal/alerts), created
+// lazily on first read/write rather than at signup -- most users never
+// touch this, so there's no reason every registration should insert one.
+// Applies to every Notification.Kind uniformly; no per-kind granularity
+// (e.g. "email me on rejections but not fills") yet.
+type UserAlertPreference struct {
+	ID           uuid.UUID `gorm:"type:uuid;primaryKey;default:gen_random_uuid()" json:"id"`
+	UserID       uuid.UUID `gorm:"type:uuid;not null;uniqueIndex" json:"user_id"`
+	EmailEnabled bool      `gorm:"default:false;not null" json:"email_enabled"`
+	// EmailAddress overrides the account's login email when set -- blank
+	// means "use User.Email".
+	EmailAddress   string    `gorm:"type:text" json:"email_address"`
+	WebhookEnabled bool      `gorm:"default:false;not null" json:"webhook_enabled"`
+	WebhookURL     string    `gorm:"type:text" json:"webhook_url"`
+	UpdatedAt      time.Time `gorm:"default:now();not null" json:"updated_at"`
 }
 
 type RiskEvent struct {
@@ -387,5 +503,9 @@ func Migrate(db *gorm.DB) error {
 		&WatchlistItem{},
 		&MarketBar{},
 		&StrategyDecision{},
+		&UserAlertPreference{},
+		&ReconciliationRun{},
+		&BacktestRun{},
+		&BacktestWindowResult{},
 	)
 }

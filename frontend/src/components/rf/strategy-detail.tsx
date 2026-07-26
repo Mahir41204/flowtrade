@@ -1,0 +1,254 @@
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useState } from "react";
+import { strategiesApi } from "@/lib/api/resources";
+import { ApiError } from "@/lib/api/http";
+import type { BacktestRunWithWindows } from "@/lib/api/types";
+import { Section, Empty } from "@/components/rf/primitives";
+import { inr, pct, relTime } from "@/lib/format";
+import { Button } from "@/components/ui/button";
+import { ShieldCheck, Clock, Target, AlertTriangle, PlayCircle } from "lucide-react";
+import { toast } from "sonner";
+
+/**
+ * The full strategy-detail content -- stat tiles, walk-forward breakdown,
+ * rule set, at-a-glance panel -- with no page chrome (title/back/deploy
+ * buttons) of its own, so it can be dropped into either a full page
+ * (routes/_authenticated/app/marketplace/$id.tsx) or a modal (the
+ * marketplace list's "Details" button) without duplicating ~200 lines of
+ * JSX between them.
+ */
+export function StrategyDetailBody({ strategyId }: { strategyId: string }) {
+  const qc = useQueryClient();
+  const [running, setRunning] = useState(false);
+
+  const { data: strategy, isLoading } = useQuery({
+    queryKey: ["strategy", strategyId],
+    queryFn: () => strategiesApi.getById(strategyId),
+  });
+  const { data: history } = useQuery({
+    queryKey: ["backtest-history", strategyId],
+    queryFn: () => strategiesApi.backtestHistory(strategyId),
+  });
+
+  async function runBacktest() {
+    setRunning(true);
+    try {
+      await strategiesApi.runBacktest(strategyId);
+      qc.invalidateQueries({ queryKey: ["backtest-history", strategyId] });
+      qc.invalidateQueries({ queryKey: ["strategy", strategyId] });
+      qc.invalidateQueries({ queryKey: ["marketplace"] });
+      toast.success("Backtest complete");
+    } catch (err) {
+      toast.error(err instanceof ApiError ? err.message : "Backtest failed");
+    } finally {
+      setRunning(false);
+    }
+  }
+
+  if (isLoading) return <div className="p-10 text-sm text-muted-foreground">Loading…</div>;
+  if (!strategy)
+    return <div className="p-10 text-sm text-muted-foreground">Strategy not found.</div>;
+
+  const stats = strategy.stats;
+  const rules = strategy.config.rules ?? [];
+  // Every strategy is seeded with stats = {"backtest_status":"pending"} --
+  // no cagr/sharpe/max_dd/win_rate keys at all -- so treat their absence as
+  // "not backtested", not as real zeros (a 0.00 Sharpe reads as a verified
+  // bad result, not as "nobody's checked yet").
+  const backtested = stats.cagr !== undefined && stats.sharpe !== undefined;
+  const latestRun = history?.[0];
+
+  return (
+    <div className="space-y-6">
+      {backtested ? (
+        <div className="space-y-4">
+          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+            {[
+              { k: "CAGR (backtest)", v: pct(stats.cagr ?? 0, 1), tone: "success" as const },
+              { k: "Sharpe", v: (stats.sharpe ?? 0).toFixed(2) },
+              {
+                k: "Max drawdown",
+                v: pct(stats.max_dd ?? 0, 1, false),
+                tone: "destructive" as const,
+              },
+              { k: "Win rate", v: pct(stats.win_rate ?? 0, 1, false) },
+            ].map((s) => (
+              <div key={s.k} className="rounded-xl border border-border bg-card p-5">
+                <p className="text-xs uppercase tracking-widest text-muted-foreground">{s.k}</p>
+                <p
+                  className={`num mt-2 text-2xl font-semibold ${s.tone === "success" ? "text-success" : s.tone === "destructive" ? "text-destructive" : ""}`}
+                >
+                  {s.v}
+                </p>
+              </div>
+            ))}
+          </div>
+          <BacktestDetail run={latestRun} onRerun={runBacktest} running={running} />
+        </div>
+      ) : (
+        <Section title="Backtest">
+          <div className="space-y-4 p-5">
+            <Empty
+              title="Not backtested yet"
+              body="This strategy hasn't been run against historical data. CAGR, Sharpe, drawdown, and win rate will appear here once a backtest exists -- shown honestly as unavailable rather than as a fabricated result."
+            />
+            <Button onClick={runBacktest} disabled={running} size="sm">
+              <PlayCircle className="mr-1.5 h-4 w-4" />
+              {running ? "Running backtest…" : "Run backtest now"}
+            </Button>
+          </div>
+        </Section>
+      )}
+
+      <div className="grid gap-6 lg:grid-cols-3">
+        <Section title="How it works" className="lg:col-span-2">
+          <div className="space-y-4 p-5 text-sm leading-relaxed text-muted-foreground">
+            <p>{strategy.long_description || strategy.description}</p>
+            <div>
+              <p className="mb-2 text-xs uppercase tracking-widest text-foreground">Rule set</p>
+              <ul className="space-y-1">
+                {rules.map((r, i) => (
+                  <li key={i} className="flex items-start gap-2">
+                    <div className="mt-1 h-1.5 w-1.5 shrink-0 rounded-full bg-primary" />
+                    <code className="num text-xs text-foreground/80">{JSON.stringify(r)}</code>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          </div>
+        </Section>
+        <Section title="At a glance">
+          <div className="space-y-4 p-5 text-sm">
+            <div className="flex items-start gap-3">
+              <Clock className="mt-0.5 h-4 w-4 text-primary" />
+              <div>
+                <p className="font-medium">Holding period</p>
+                <p className="text-xs text-muted-foreground capitalize">
+                  {strategy.holding_period} · avg {stats.avg_hold_days ?? "—"} days
+                </p>
+              </div>
+            </div>
+            <div className="flex items-start gap-3">
+              <Target className="mt-0.5 h-4 w-4 text-primary" />
+              <div>
+                <p className="font-medium">Suited for</p>
+                <p className="text-xs text-muted-foreground">
+                  Investors comfortable with {strategy.risk_level} volatility, seeking{" "}
+                  {strategy.category.toLowerCase()} exposure.
+                </p>
+              </div>
+            </div>
+            <div className="flex items-start gap-3">
+              <ShieldCheck className="mt-0.5 h-4 w-4 text-primary" />
+              <div>
+                <p className="font-medium">Risk profile</p>
+                <p className="text-xs text-muted-foreground capitalize">
+                  {strategy.risk_level} · min capital {inr(Number(strategy.min_capital), { compact: true })}
+                </p>
+              </div>
+            </div>
+            <div className="flex items-start gap-3">
+              <AlertTriangle className="mt-0.5 h-4 w-4 text-warning" />
+              <div>
+                <p className="font-medium">Watch outs</p>
+                <p className="text-xs text-muted-foreground">
+                  {backtested
+                    ? "Past performance shown above is historical and not a guarantee of future results."
+                    : "No backtest exists yet, so behavior across different market regimes hasn't been verified."}
+                </p>
+              </div>
+            </div>
+          </div>
+        </Section>
+      </div>
+    </div>
+  );
+}
+
+// BacktestDetail shows the walk-forward window breakdown and the run's own
+// stated assumptions/caveats (see backend internal/backtest's package doc
+// comment) -- the numbers in the stat tiles above are the full-period
+// aggregate; this is where "does it hold up consistently, and what does
+// this NOT model" live.
+function BacktestDetail({
+  run,
+  onRerun,
+  running,
+}: {
+  run: BacktestRunWithWindows | undefined;
+  onRerun: () => void;
+  running: boolean;
+}) {
+  if (!run) return null;
+  const assumptions = Array.isArray(run.assumptions) ? run.assumptions : [];
+
+  return (
+    <Section
+      title="Walk-forward breakdown"
+      subtitle={`Last run ${relTime(run.created_at)} · ${run.bars_available.toLocaleString("en-IN")} bars of history used`}
+    >
+      <div className="space-y-4 p-5">
+        {run.windows.length > 0 ? (
+          <div className="overflow-x-auto">
+            <table className="w-full text-sm">
+              <thead className="text-xs uppercase text-muted-foreground">
+                <tr>
+                  <th className="p-2 text-left">Window</th>
+                  <th className="p-2 text-right">CAGR</th>
+                  <th className="p-2 text-right">Sharpe</th>
+                  <th className="p-2 text-right">Max DD</th>
+                  <th className="p-2 text-right">Win rate</th>
+                  <th className="p-2 text-right">Trades</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-border">
+                {run.windows.map((w) => (
+                  <tr key={w.id}>
+                    <td className="p-2">
+                      {new Date(w.window_start).toLocaleDateString("en-IN")} –{" "}
+                      {new Date(w.window_end).toLocaleDateString("en-IN")}
+                    </td>
+                    <td
+                      className={`num p-2 text-right ${w.cagr_pct >= 0 ? "text-success" : "text-destructive"}`}
+                    >
+                      {pct(w.cagr_pct, 1)}
+                    </td>
+                    <td className="num p-2 text-right">{w.sharpe.toFixed(2)}</td>
+                    <td className="num p-2 text-right text-destructive">
+                      {pct(w.max_drawdown_pct, 1, false)}
+                    </td>
+                    <td className="num p-2 text-right">{pct(w.win_rate_pct, 1, false)}</td>
+                    <td className="num p-2 text-right">{w.total_trades}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : (
+          <p className="text-xs text-muted-foreground">
+            Not enough history to split into walk-forward windows -- only the full-period
+            aggregate above is available.
+          </p>
+        )}
+
+        {assumptions.length > 0 && (
+          <div className="rounded-md border border-dashed border-border p-3">
+            <p className="mb-1 text-xs font-medium text-muted-foreground">
+              What this backtest does and doesn't model
+            </p>
+            <ul className="space-y-1 text-xs text-muted-foreground">
+              {assumptions.map((a, i) => (
+                <li key={i}>· {a}</li>
+              ))}
+            </ul>
+          </div>
+        )}
+
+        <Button variant="outline" size="sm" onClick={onRerun} disabled={running}>
+          <PlayCircle className="mr-1.5 h-3.5 w-3.5" />
+          {running ? "Running…" : "Re-run backtest"}
+        </Button>
+      </div>
+    </Section>
+  );
+}

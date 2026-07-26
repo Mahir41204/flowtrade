@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"ruleforge/internal/database"
 	"ruleforge/internal/models"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
@@ -28,6 +29,34 @@ func (h *StrategyHandler) GetById(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, strategy)
+}
+
+// GetShadowStatus reports this user's live_sim eligibility for a strategy
+// -- see automation.go's shadowModeMinDays gate, which this mirrors so the
+// deploy screen can show a countdown before the user even attempts to
+// submit, instead of only finding out on a rejected request.
+func (h *StrategyHandler) GetShadowStatus(c *gin.Context) {
+	userID, _ := c.Get("user_id")
+	id := c.Param("id")
+
+	strategyUUID, err := uuid.Parse(id)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid strategy ID"})
+		return
+	}
+
+	age, everPaper := paperTrackRecordAge(userID.(uuid.UUID), strategyUUID)
+	daysDone := int(age.Hours() / 24)
+	if daysDone > shadowModeMinDays {
+		daysDone = shadowModeMinDays
+	}
+
+	c.JSON(http.StatusOK, gin.H{
+		"ever_paper":            everPaper,
+		"days_in_paper":         daysDone,
+		"days_required":         shadowModeMinDays,
+		"eligible_for_live_sim": everPaper && age >= shadowModeMinDays*24*time.Hour,
+	})
 }
 
 func (h *StrategyHandler) GetUserFavorites(c *gin.Context) {

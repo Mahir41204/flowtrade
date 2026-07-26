@@ -9,11 +9,13 @@ import (
 	"ruleforge/internal/marketdata"
 	"ruleforge/internal/marketfeed"
 	"ruleforge/internal/models"
+	"ruleforge/internal/notify"
 	"ruleforge/internal/risk"
 	"time"
 
 	"github.com/google/uuid"
 	"go.uber.org/zap"
+	"gorm.io/gorm/clause"
 )
 
 type SimulationRuntime struct {
@@ -143,6 +145,16 @@ func referencePrice(candles []marketdata.Candle, symbol string, now time.Time) (
 		return last.Close, "stored_bar", &ts
 	}
 	return marketdata.PriceAtAny(symbol, now.UnixMilli()), "synthetic", nil
+}
+
+// idempotencyKey builds a deterministic key for an engine-originated order.
+// now is the tick's shared timestamp (set once at the top of tick(), see
+// (*SimulationRuntime).tick), so two orders for the same
+// automation+symbol+side within the same tick collide on this key by
+// construction -- the ON CONFLICT DO NOTHING on Create() then makes the
+// second one a no-op instead of a duplicate fill.
+func idempotencyKey(scope string, automationID uuid.UUID, symbol, side string, now time.Time) string {
+	return fmt.Sprintf("%s:%s:%s:%s:%d", scope, automationID, symbol, side, now.UnixNano())
 }
 
 // recordDecision appends one trade-journal row. Best-effort by design: a
@@ -393,8 +405,9 @@ func (s *SimulationRuntime) tick() {
 					ID: uuid.New(), UserID: auto.UserID, AutomationID: &auto.ID, Mode: auto.Mode,
 					Symbol: target.Symbol, Side: guessSide, OrderType: "market", Qty: 0,
 					Status: "rejected", Reason: decision.Reason, RiskEval: string(riskEvalJSON),
+					IdempotencyKey: idempotencyKey("engine-reject", auto.ID, target.Symbol, guessSide, now),
 				}
-				database.DB.Create(&rejected)
+				database.DB.Clauses(clause.OnConflict{DoNothing: true}).Create(&rejected)
 
 				journal.Outcome = "rejected"
 				journal.RiskReason = decision.Reason
@@ -425,8 +438,18 @@ func (s *SimulationRuntime) tick() {
 				Symbol: target.Symbol, Side: decision.FinalSide, OrderType: "market", Qty: decision.FinalQty,
 				StopPrice: target.StopLossPrice, AlgoID: decision.AlgoID, Status: "filled",
 				Reason: target.Reason, RiskEval: string(riskEvalJSON),
+				IdempotencyKey: idempotencyKey("engine-fill", auto.ID, target.Symbol, decision.FinalSide, now),
 			}
-			database.DB.Create(&order)
+			createResult := database.DB.Clauses(clause.OnConflict{DoNothing: true}).Create(&order)
+			if createResult.RowsAffected == 0 {
+				// Same automation+symbol+side already filled this tick --
+				// either a duplicate target from the strategy or a retried
+				// tick. Do not double-fill the portfolio.
+				journal.Outcome = "noop"
+				journal.RiskReason = "duplicate signal this tick, already actioned"
+				recordDecision(journal)
+				continue
+			}
 
 			pos, isHeld := posMap[target.Symbol]
 			var pnl float64
@@ -494,10 +517,8 @@ func (s *SimulationRuntime) tick() {
 				title = fmt.Sprintf("Sold %.0f %s @ Rs.%.2f", decision.FinalQty, target.Symbol, price)
 			}
 			meta, _ := json.Marshal(map[string]interface{}{"symbol": target.Symbol, "pnl": pnl})
-			database.DB.Create(&models.Notification{
-				ID: uuid.New(), UserID: auto.UserID, Kind: "trade_executed", Title: title,
-				Body: fmt.Sprintf("%s -- %s", auto.Strategy.Name, target.Reason), Meta: string(meta),
-			})
+			notify.Create(auto.UserID, "trade_executed", title,
+				fmt.Sprintf("%s -- %s", auto.Strategy.Name, target.Reason), string(meta))
 		}
 
 		updates := map[string]interface{}{"last_tick_at": now}

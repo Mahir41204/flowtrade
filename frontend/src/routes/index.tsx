@@ -241,7 +241,7 @@ function Landing() {
               { name: "Risk Engine", body: "Position, drawdown, and correlation limits" },
               { name: "Order Manager", body: "Idempotent order creation, every attempt logged" },
               { name: "Broker Adapter", body: "One interface, swappable broker underneath" },
-              { name: "Portfolio", body: "Fills and positions, append-only" },
+              { name: "Portfolio", body: "Trade fills logged append-only; positions kept current" },
             ].map((m, i) => (
               <div
                 key={m.name}

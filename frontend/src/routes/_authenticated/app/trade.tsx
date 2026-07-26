@@ -1,5 +1,5 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { tradesApi, brokersApi, marketApi } from "@/lib/api/resources";
 import { ApiError } from "@/lib/api/http";
@@ -8,7 +8,7 @@ import { PageBody, PageHeader, Section } from "@/components/rf/primitives";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { NIFTY50_INDEX_SYMBOL, isNifty50Index } from "@/lib/nifty50";
-import { LivePriceChart } from "@/components/rf/charts";
+import { TradingChart } from "@/components/rf/trading-chart";
 import { inr, pct } from "@/lib/format";
 import { toast } from "sonner";
 import { Search, Radio } from "lucide-react";
@@ -47,6 +47,21 @@ function ManualTrade() {
   const [placing, setPlacing] = useState(false);
   const [venue, setVenue] = useState<string>(PAPER_VENUE);
 
+  // One key per distinct order intent, not per click: reused across a
+  // manual retry of the SAME order (e.g. the request times out and the
+  // user clicks "Place order" again without changing anything) so the
+  // backend can recognize the retry and avoid a duplicate fill, but reset
+  // whenever an input that defines the order changes -- that's a new order,
+  // not a retry of the old one.
+  const idemKeyRef = useRef<string | null>(null);
+  useEffect(() => {
+    idemKeyRef.current = null;
+  }, [symbol, side, type, qty, limitPrice, venue]);
+  function nextIdempotencyKey(): string {
+    if (!idemKeyRef.current) idemKeyRef.current = crypto.randomUUID();
+    return idemKeyRef.current;
+  }
+
   const { data: connections } = useQuery({
     queryKey: ["brokers", user?.id],
     queryFn: () => brokersApi.list(),
@@ -58,16 +73,34 @@ function ManualTrade() {
 
   const isIndex = isNifty50Index(symbol);
 
-  const {
-    data: quote,
-    isError: quoteUntracked,
-  } = useQuery({
+  const { data: quote, error: quoteError } = useQuery({
     queryKey: ["market-quote", symbol],
     queryFn: () => marketApi.quote(symbol),
     refetchInterval: POLL_MS,
     enabled: !isIndex,
-    retry: false,
+    retry: (failureCount, err) => {
+      // A 4xx isn't worth retrying on a tight loop: 400 means the symbol
+      // genuinely isn't tracked (retrying can't change that), and 429 means
+      // backing off IS the point. refetchInterval still recovers both once
+      // the cause clears. Everything else (5xx, network blip) gets a couple
+      // of backed-off attempts rather than being shown as a hard failure.
+      if (err instanceof ApiError && err.status >= 400 && err.status < 500) return false;
+      return failureCount < 2;
+    },
   });
+
+  // Only a 400 from GET /api/market/quote means "this ticker isn't in the
+  // backend's universe" -- and for anything reachable from the picker below
+  // that can't actually happen, since the picker is populated from
+  // GET /api/market/symbols, the same marketdata.NSESymbols list the quote
+  // handler validates against. Any OTHER error is transient (a 429 from the
+  // per-IP limiter, a 5xx, a dropped connection), and treating it as
+  // "untracked" is what made throttled symbols look like they had no data at
+  // all: it hid the OHLC block AND swapped the chart out for a permanent-
+  // sounding "not tracked yet" message, even though GET /api/market/candles
+  // succeeds or fails entirely independently of the quote call.
+  const quoteUntracked = quoteError instanceof ApiError && quoteError.status === 400;
+  const quoteUnavailable = !!quoteError && !quoteUntracked;
   const price = quote?.price ?? 0;
   const changePct =
     quote && quote.previous_close > 0
@@ -104,7 +137,12 @@ function ManualTrade() {
         order_type: type,
         limit_price: type !== "market" ? limitPrice : undefined,
         broker_connection_id: venue === PAPER_VENUE ? undefined : venue,
+        idempotency_key: nextIdempotencyKey(),
       });
+      // Order placed (or a retry landed on the original outcome) -- either
+      // way this specific intent is resolved, so the next click is a new
+      // order and gets a fresh key.
+      idemKeyRef.current = null;
       if (result.broker_result) {
         toast.success(`Order submitted to broker · ${result.broker_result.status}`);
       } else if (result.trade) {
@@ -114,6 +152,10 @@ function ManualTrade() {
       }
       qc.invalidateQueries();
     } catch (err) {
+      // Left in place deliberately: a network failure or timeout here means
+      // the request may or may not have reached the backend, so the next
+      // click on "Place order" reuses the same key -- retry-safe rather
+      // than risking a duplicate.
       toast.error(err instanceof ApiError ? err.message : "Order failed");
     } finally {
       setPlacing(false);
@@ -130,7 +172,7 @@ function ManualTrade() {
       />
       <PageBody>
         <div className="grid gap-6 lg:grid-cols-3">
-          <div className="space-y-4 lg:col-span-2">
+          <div className="min-w-0 space-y-4 lg:col-span-2">
             <div className="rounded-xl border border-border bg-card p-5">
               <div className="flex items-center justify-between gap-4">
                 <div>
@@ -142,7 +184,9 @@ function ManualTrade() {
                       Reference index -- not individually tracked here, see below
                     </p>
                   ) : (
-                    <p className="mt-1 num text-3xl font-semibold">₹{price.toFixed(2)}</p>
+                    <p className="mt-1 num text-3xl font-semibold">
+                      {quote ? `₹${price.toFixed(2)}` : "--"}
+                    </p>
                   )}
                   {quote && (
                     <p
@@ -156,6 +200,10 @@ function ManualTrade() {
                   (quoteUntracked ? (
                     <span className="rounded-full bg-muted px-3 py-1 text-xs text-muted-foreground">
                       Not tracked yet
+                    </span>
+                  ) : quoteUnavailable ? (
+                    <span className="rounded-full bg-muted px-3 py-1 text-xs text-muted-foreground">
+                      Price unavailable -- retrying
                     </span>
                   ) : (
                     <span
@@ -192,24 +240,22 @@ function ManualTrade() {
                   </div>
                 </div>
               )}
-
-              <div className="mt-4">
-                {isIndex ? (
-                  <div className="flex h-[240px] items-center justify-center rounded-md border border-dashed border-border text-xs text-muted-foreground">
-                    Chart not available for the index itself -- shown as a live level for reference.
-                    Trade the underlying stocks, or use futures/options/an ETF (e.g. NIFTYBEES)
-                    directly with your broker.
-                  </div>
-                ) : quoteUntracked ? (
-                  <div className="flex h-[240px] items-center justify-center rounded-md border border-dashed border-border text-xs text-muted-foreground">
-                    {symbol} isn't in the tracked NSE universe yet -- no real-time chart available
-                    for it here.
-                  </div>
-                ) : (
-                  <LivePriceChart symbol={symbol} height={240} interval="1day" />
-                )}
-              </div>
             </div>
+
+            {isIndex ? (
+              <div className="flex h-[240px] items-center justify-center rounded-xl border border-dashed border-border text-xs text-muted-foreground">
+                Chart not available for the index itself -- shown as a live level for reference.
+                Trade the underlying stocks, or use futures/options/an ETF (e.g. NIFTYBEES)
+                directly with your broker.
+              </div>
+            ) : quoteUntracked ? (
+              <div className="flex h-[240px] items-center justify-center rounded-xl border border-dashed border-border text-xs text-muted-foreground">
+                {symbol} isn't in the tracked NSE universe yet -- no real-time chart available for
+                it here.
+              </div>
+            ) : (
+              <TradingChart symbol={symbol} height={420} />
+            )}
 
             {isIndex ? (
               <Section title="Order">
