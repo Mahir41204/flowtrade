@@ -47,6 +47,10 @@ func (s *stubBroker) PlaceOrder(ctx context.Context, session Session, req OrderR
 	return OrderResult{}, ErrNotImplemented
 }
 
+func (s *stubBroker) ModifyOrder(ctx context.Context, session Session, brokerOrderID string, req OrderRequest) (OrderResult, error) {
+	return OrderResult{}, ErrNotImplemented
+}
+
 func (s *stubBroker) CancelOrder(ctx context.Context, session Session, brokerOrderID string) error {
 	return ErrNotImplemented
 }

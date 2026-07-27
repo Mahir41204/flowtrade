@@ -133,6 +133,17 @@ func scripSymbol(row map[string]any) string {
 
 // bareSymbol strips a "-EQ" series suffix if present, matching how the rest
 // of this app keys NSE symbols (see internal/marketdata.NSESymbols).
+// bareSymbol strips MO's equity-segment suffix so Position/Holding symbols
+// line up with the bare tickers this app tracks orders under (see
+// reconcile.go's trackedSymbols). Handles both separators: "-EQ" was the
+// original guess, but a real live Positions response came back
+// space-separated ("BAJFINANCE EQ") -- with only the hyphen form stripped,
+// that position kept its " EQ" suffix and never matched the bare-ticker
+// local order it actually corresponded to, so every real equity position
+// falsely reconciled as "untracked".
 func bareSymbol(s string) string {
-	return strings.TrimSuffix(strings.ToUpper(strings.TrimSpace(s)), "-EQ")
+	s = strings.ToUpper(strings.TrimSpace(s))
+	s = strings.TrimSuffix(s, "-EQ")
+	s = strings.TrimSuffix(s, " EQ")
+	return strings.TrimSpace(s)
 }

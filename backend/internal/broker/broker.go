@@ -118,6 +118,14 @@ type OrderRequest struct {
 	Price        float64 `json:"price"`
 	TriggerPrice float64 `json:"trigger_price"`
 	Product      string  `json:"product"`
+	// AlgoID identifies which automated strategy generated this order (see
+	// risk.GenerateAlgoID) -- empty for a manually-placed order, which has
+	// no strategy behind it. Locally generated, not an exchange-issued ID
+	// (see GenerateAlgoID's own doc comment); adapters that accept a
+	// dedicated algo-order field (Motilal Oswal's `algoid`, per its Place
+	// Order docs) pass it through as the best identifier this app has,
+	// pending real exchange empanelment.
+	AlgoID string `json:"algo_id"`
 }
 
 // OrderResult's Status is the broker's own vocabulary (not this platform's
@@ -152,6 +160,11 @@ type Broker interface {
 	Balance(ctx context.Context, session Session) (Balance, error)
 
 	PlaceOrder(ctx context.Context, session Session, req OrderRequest) (OrderResult, error)
+	// ModifyOrder changes a still-resting (not yet filled/cancelled) order's
+	// quantity and/or price -- e.g. widening a stop-loss's quantity after a
+	// separate buy increased the position it protects. req carries the NEW
+	// values; brokerOrderID identifies which existing order to change.
+	ModifyOrder(ctx context.Context, session Session, brokerOrderID string, req OrderRequest) (OrderResult, error)
 	CancelOrder(ctx context.Context, session Session, brokerOrderID string) error
 	OrderBook(ctx context.Context, session Session) ([]OrderResult, error)
 }

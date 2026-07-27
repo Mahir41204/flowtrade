@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"ruleforge/internal/broker"
 	"strings"
 
@@ -104,8 +105,65 @@ func (c *Client) Balance(ctx context.Context, session broker.Session) (broker.Ba
 	}, nil
 }
 
+// resolveOrder bundles what PlaceOrder and ModifyOrder both need from a
+// broker.OrderRequest before building their request body: the resolved
+// scrip/token, and the final ordertype/price after MARKET->LIMIT and
+// STOPLOSS trigger resolution (see the switch below for why neither can be
+// sent to MO as-is). Shared so a modify uses the exact same price-derivation
+// rules a fresh placement would, rather than a second, driftable copy.
+func (c *Client) resolveOrder(ctx context.Context, session broker.Session, req broker.OrderRequest) (scrip scripEntry, token int64, orderType string, price float64, err error) {
+	scrip, err = c.resolveScrip(ctx, session, req.Symbol)
+	if err != nil {
+		return
+	}
+	// Numeric, not the quoted string: getltpdata provably rejects a quoted
+	// token with MO1050 "Invalid Input Parameter" (see scripEntry.tokenNumber).
+	// Applied here by consistency rather than live proof -- verifying it
+	// against placeorder would mean submitting a real order for real money.
+	token, err = scrip.tokenNumber()
+	if err != nil {
+		return
+	}
+
+	orderType = moOrderType(req.OrderType)
+	price = req.Price
+
+	switch orderType {
+	case "MARKET":
+		// MO rejects ordertype=MARKET outright on this endpoint -- "Cannot
+		// place Market orders for Algo Orders" (M01108), verified live.
+		// There is no real market order on the API/algo channel, so a
+		// "market" request here is placed as a marketable LIMIT instead:
+		// priced just through the current LTP (see marketableLimitPrice)
+		// so it fills immediately like a market order would, while still
+		// giving the exchange the definite price an algo order requires.
+		var ltp float64
+		ltp, err = c.ltpFor(ctx, session, scrip, token)
+		if err != nil {
+			err = fmt.Errorf("motilaloswal: fetching reference price for market order: %w", err)
+			return
+		}
+		orderType = "LIMIT"
+		price = marketableLimitPrice(ltp, req.Side)
+	case "STOPLOSS":
+		// req.TriggerPrice is the level the caller wants this to arm at
+		// ("sell if it falls to 1030") -- MO's STOPLOSS type is a
+		// stop-LIMIT, not stop-market, so it still needs a real execution
+		// price alongside the trigger. Derived the same way a market
+		// order's price is: just through the trigger (see
+		// marketableLimitPrice) so it fills promptly once armed, rather
+		// than asking the caller to reason about a second number.
+		if req.TriggerPrice <= 0 {
+			err = fmt.Errorf("motilaloswal: a stop order needs a trigger price")
+			return
+		}
+		price = marketableLimitPrice(req.TriggerPrice, req.Side)
+	}
+	return
+}
+
 func (c *Client) PlaceOrder(ctx context.Context, session broker.Session, req broker.OrderRequest) (broker.OrderResult, error) {
-	scrip, err := c.resolveScrip(ctx, session, req.Symbol)
+	scrip, token, orderType, price, err := c.resolveOrder(ctx, session, req)
 	if err != nil {
 		return broker.OrderResult{}, err
 	}
@@ -115,38 +173,50 @@ func (c *Client) PlaceOrder(ctx context.Context, session broker.Session, req bro
 		product = "DELIVERY" // equity-cash default -- MO's equivalent of a plain delivery buy
 	}
 
-	// Numeric, not the quoted string: getltpdata provably rejects a quoted
-	// token with MO1050 "Invalid Input Parameter" (see scripEntry.tokenNumber).
-	// Applied here by consistency rather than live proof -- verifying it
-	// against placeorder would mean submitting a real order for real money.
-	token, err := scrip.tokenNumber()
-	if err != nil {
-		return broker.OrderResult{}, err
+	tag := "rf-manual"
+	if req.AlgoID != "" {
+		tag = "rf-auto"
 	}
-
 	body := map[string]any{
 		"exchange":          scrip.Exchange,
 		"symboltoken":       token,
 		"buyorsell":         strings.ToUpper(req.Side),
-		"ordertype":         moOrderType(req.OrderType),
+		"ordertype":         orderType,
 		"producttype":       product,
 		"orderduration":     "DAY",
-		"price":             req.Price,
+		"price":             price,
 		"triggerprice":      req.TriggerPrice,
 		"quantityinlot":     req.Qty,
 		"disclosedquantity": 0,
 		"amoorder":          "N",
-		"tag":               "ruleforge-manual",
+		// MO caps this field at 10 characters -- "ruleforge-manual" (16)
+		// was rejected outright with M01080 "Tag Field can not be More
+		// then 10 character" on a real placeorder call before this fix.
+		"tag": tag,
 	}
-	data, err := c.do(ctx, "/rest/trans/v2/placeorder", body, &session)
+	if req.AlgoID != "" {
+		// Documented Place Order field (see
+		// docs/motilal-oswal-openapi-reference.md), previously never sent --
+		// this app's own locally-generated algo ID (see broker.OrderRequest's
+		// doc comment on AlgoID), not an exchange-issued one. Unverified
+		// against MO's real validation for this field; if it starts
+		// rejecting automated orders, check here first.
+		body["algoid"] = req.AlgoID
+	}
+	// doObject, not do(): a SUCCESS envelope on this endpoint has been
+	// observed live with uniqueorderid on the envelope itself and no
+	// `data` member at all -- the same shape doObject's doc comment
+	// already documents for the login endpoints. Using do() here (only
+	// `data`) meant a genuinely ACCEPTED order with an empty `data` field
+	// decoded as "unexpected end of JSON input" and got recorded as
+	// rejected in this app's own orders table while the real order sat
+	// live at the broker -- exactly the false-negative this adapter can't
+	// afford. See docs/motilal-oswal-openapi-reference.md's Place Order
+	// section; MO's response shape here still isn't fully documented, so
+	// keep doObject's flat-envelope fallback rather than reverting to do().
+	obj, err := c.doObject(ctx, "/rest/trans/v2/placeorder", body, &session)
 	if err != nil {
 		return broker.OrderResult{}, fmt.Errorf("motilaloswal: placing order: %w", err)
-	}
-
-	var obj map[string]any
-	if err := json.Unmarshal(data, &obj); err != nil {
-		zap.L().Debug("motilaloswal: unexpected place-order response shape", zap.ByteString("data", truncate(data, 500)))
-		return broker.OrderResult{}, fmt.Errorf("motilaloswal: decoding place-order response: %w", err)
 	}
 	uniqueOrderID := extractString(obj, "uniqueorderid", "orderid")
 	if uniqueOrderID == "" {
@@ -157,6 +227,56 @@ func (c *Client) PlaceOrder(ctx context.Context, session broker.Session, req bro
 		BrokerOrderID: uniqueOrderID,
 		Status:        "submitted", // MO confirms acceptance here; fill status comes via the order book
 	}, nil
+}
+
+// ModifyOrder changes a still-resting order's quantity and/or price. MO's
+// docs list a real Modify Order endpoint (/rest/trans/v5/modifyorder, see
+// docs/motilal-oswal-openapi-reference.md's Trading API table) but, like
+// several others in this file, don't specify its body beyond the endpoint
+// existing -- only Place Order's fields are documented. This mirrors
+// PlaceOrder's own body (the same identifying fields MO requires there)
+// plus uniqueorderid to target the existing order, the common shape for a
+// modify endpoint that mirrors its sibling place endpoint -- not verified
+// live (doing so would mean modifying a real resting order for real money).
+// If MO rejects this shape, check here first against a real response.
+func (c *Client) ModifyOrder(ctx context.Context, session broker.Session, brokerOrderID string, req broker.OrderRequest) (broker.OrderResult, error) {
+	scrip, token, orderType, price, err := c.resolveOrder(ctx, session, req)
+	if err != nil {
+		return broker.OrderResult{}, err
+	}
+
+	product := req.Product
+	if product == "" {
+		product = "DELIVERY"
+	}
+
+	body := map[string]any{
+		"uniqueorderid":     brokerOrderID,
+		"exchange":          scrip.Exchange,
+		"symboltoken":       token,
+		"buyorsell":         strings.ToUpper(req.Side),
+		"ordertype":         orderType,
+		"producttype":       product,
+		"orderduration":     "DAY",
+		"price":             price,
+		"triggerprice":      req.TriggerPrice,
+		"quantityinlot":     req.Qty,
+		"disclosedquantity": 0,
+	}
+
+	obj, err := c.doObject(ctx, "/rest/trans/v5/modifyorder", body, &session)
+	if err != nil {
+		return broker.OrderResult{}, fmt.Errorf("motilaloswal: modifying order %s: %w", brokerOrderID, err)
+	}
+
+	// A successful modify may echo the same uniqueorderid back, or MO may
+	// issue a fresh one for the modified order -- try both, falling back to
+	// the original ID (order identity unchanged) if neither is present.
+	newID := extractString(obj, "uniqueorderid", "orderid")
+	if newID == "" {
+		newID = brokerOrderID
+	}
+	return broker.OrderResult{BrokerOrderID: newID, Status: "submitted"}, nil
 }
 
 func (c *Client) CancelOrder(ctx context.Context, session broker.Session, brokerOrderID string) error {
@@ -209,4 +329,46 @@ func moOrderType(platformType string) string {
 	default:
 		return "MARKET"
 	}
+}
+
+// ltpFor fetches the current last-traded price for an already-resolved
+// scrip, used to convert a "market" order into a marketable limit order
+// (see PlaceOrder) -- a standalone helper rather than reusing Quotes since
+// Quotes re-resolves the scrip per symbol, which PlaceOrder has already
+// done. getltpdata reports paisa, not rupees (same /100 conversion as
+// Quotes, verified live against the same endpoint).
+func (c *Client) ltpFor(ctx context.Context, session broker.Session, scrip scripEntry, token int64) (float64, error) {
+	body := map[string]any{
+		"userid":    session.ExternalUserID,
+		"exchange":  scrip.Exchange,
+		"scripcode": token,
+	}
+	data, err := c.do(ctx, "/rest/report/v3/getltpdata", body, &session)
+	if err != nil {
+		return 0, err
+	}
+	var row map[string]any
+	if err := json.Unmarshal(data, &row); err != nil {
+		zap.L().Debug("motilaloswal: unexpected LTP shape", zap.ByteString("data", truncate(data, 300)))
+		return 0, fmt.Errorf("motilaloswal: decoding LTP response")
+	}
+	ltp := extractFloat(row, "ltp", "lasttradedprice") / 100
+	if ltp <= 0 {
+		return 0, fmt.Errorf("motilaloswal: no LTP available for this symbol")
+	}
+	return ltp, nil
+}
+
+// marketableLimitPrice turns a reference price into a LIMIT price close
+// enough to fill immediately like a market order, without being a truly
+// unbounded market order: 0.5% through the current price, rounded to NSE's
+// 0.05 tick size. Buy rounds UP and sell rounds DOWN -- both away from ltp,
+// so rounding never undoes the buffer that makes the order marketable.
+func marketableLimitPrice(ltp float64, side string) float64 {
+	const buffer = 0.005
+	const tick = 0.05
+	if strings.EqualFold(side, "sell") {
+		return math.Floor(ltp*(1-buffer)/tick) * tick
+	}
+	return math.Ceil(ltp*(1+buffer)/tick) * tick
 }
