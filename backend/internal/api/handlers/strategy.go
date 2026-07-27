@@ -1,9 +1,12 @@
 package handlers
 
 import (
+	"encoding/json"
+	"fmt"
 	"net/http"
 	"ruleforge/internal/database"
 	"ruleforge/internal/models"
+	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -21,10 +24,26 @@ func (h *StrategyHandler) GetPublic(c *gin.Context) {
 	c.JSON(http.StatusOK, strategies)
 }
 
+// strategyVisibleTo reports whether userID may see this strategy: public,
+// or private and authored by them. Shared by every endpoint that takes a
+// strategy ID directly from the caller (GetById here, and
+// BacktestHandler.Run/History) -- CreateBlend introduced private,
+// user-authored strategies, and a private blend's whole point is that only
+// its creator can see it (including which components/weights make it up).
+func strategyVisibleTo(s models.Strategy, userID uuid.UUID) bool {
+	return s.IsPublic || (s.AuthorID != nil && *s.AuthorID == userID)
+}
+
 func (h *StrategyHandler) GetById(c *gin.Context) {
+	userID, _ := c.Get("user_id")
 	id := c.Param("id")
+
 	var strategy models.Strategy
 	if err := database.DB.Where("id = ?", id).First(&strategy).Error; err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "strategy not found"})
+		return
+	}
+	if !strategyVisibleTo(strategy, userID.(uuid.UUID)) {
 		c.JSON(http.StatusNotFound, gin.H{"error": "strategy not found"})
 		return
 	}
@@ -57,6 +76,173 @@ func (h *StrategyHandler) GetShadowStatus(c *gin.Context) {
 		"days_required":         shadowModeMinDays,
 		"eligible_for_live_sim": everPaper && age >= shadowModeMinDays*24*time.Hour,
 	})
+}
+
+// GetMine returns every strategy this user authored -- including private
+// blends (see CreateBlend), which deliberately don't appear in GetPublic's
+// marketplace listing.
+func (h *StrategyHandler) GetMine(c *gin.Context) {
+	userID, _ := c.Get("user_id")
+	var strategies []models.Strategy
+	if err := database.DB.Where("author_id = ?", userID).Order("created_at desc").Find(&strategies).Error; err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to fetch your strategies"})
+		return
+	}
+	c.JSON(http.StatusOK, strategies)
+}
+
+// riskRank orders Strategy.RiskLevel from least to most risky so a blend
+// can roll its components up to "whichever one is riskiest" -- combining
+// strategies doesn't average away risk, a blend is at least as risky as
+// its riskiest piece.
+var riskRank = map[string]int{"very-low": 0, "low": 1, "medium": 2, "medium-high": 3, "high": 4}
+
+type CreateBlendRequest struct {
+	Name        string    `json:"name" binding:"required"`
+	Description string    `json:"description"`
+	StrategyIDs []string  `json:"strategy_ids" binding:"required"`
+	Weights     []float64 `json:"weights" binding:"required"`
+	// IsPublic defaults false -- a blend is private to its creator unless
+	// they explicitly choose to list it, matching how a user-authored
+	// strategy should behave (nobody else's blend should suddenly start
+	// referencing components the creator later changes their mind about
+	// sharing).
+	IsPublic bool `json:"is_public"`
+}
+
+type blendComponentSnapshot struct {
+	StrategyID string         `json:"strategy_id"`
+	Name       string         `json:"name"`
+	EngineKey  string         `json:"engine_key"`
+	Weight     float64        `json:"weight"`
+	Config     map[string]any `json:"config"`
+}
+
+// CreateBlend combines 2-3 existing public marketplace strategies into one
+// new, deployable strategy (EngineKey "blended" -- see
+// internal/engine.BlendedStrategy) whose target weights are each
+// component's own weighted by its share of the blend. Restricted to
+// PUBLIC, non-blended components: referencing another user's private
+// strategy would leak its existence to someone who shouldn't see it, and
+// nesting blends adds real complexity (weight normalization, risk/capital
+// rollup, recursion) for no clearly-asked-for benefit -- a deliberate
+// extension to make later, not an oversight now.
+func (h *StrategyHandler) CreateBlend(c *gin.Context) {
+	userIDVal, _ := c.Get("user_id")
+	userID := userIDVal.(uuid.UUID)
+
+	var req CreateBlendRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	if len(req.StrategyIDs) < 2 || len(req.StrategyIDs) > 3 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "a blend needs 2 or 3 component strategies"})
+		return
+	}
+	if len(req.Weights) != len(req.StrategyIDs) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "weights must match the number of strategies"})
+		return
+	}
+
+	seen := make(map[string]bool, len(req.StrategyIDs))
+	var weightSum float64
+	for i, w := range req.Weights {
+		if w <= 0 {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "every component weight must be greater than zero"})
+			return
+		}
+		weightSum += w
+		if seen[req.StrategyIDs[i]] {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "a strategy can't be included twice in the same blend"})
+			return
+		}
+		seen[req.StrategyIDs[i]] = true
+	}
+
+	components := make([]blendComponentSnapshot, 0, len(req.StrategyIDs))
+	var maxMinCapital float64
+	bestRisk := "low"
+	var firstHoldingPeriod string
+	descParts := make([]string, 0, len(req.StrategyIDs))
+
+	for i, idStr := range req.StrategyIDs {
+		id, err := uuid.Parse(idStr)
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid strategy id: " + idStr})
+			return
+		}
+		var s models.Strategy
+		if err := database.DB.Where("id = ?", id).First(&s).Error; err != nil {
+			c.JSON(http.StatusNotFound, gin.H{"error": "strategy not found: " + idStr})
+			return
+		}
+		if !s.IsPublic {
+			c.JSON(http.StatusForbidden, gin.H{"error": s.Name + " isn't a public strategy and can't be used in a blend"})
+			return
+		}
+		if s.EngineKey == "blended" {
+			c.JSON(http.StatusUnprocessableEntity, gin.H{"error": s.Name + " is itself a blend -- nested blends aren't supported"})
+			return
+		}
+
+		var cfg map[string]any
+		_ = json.Unmarshal([]byte(s.Config), &cfg)
+
+		normalizedWeight := req.Weights[i] / weightSum
+		components = append(components, blendComponentSnapshot{
+			StrategyID: s.ID.String(), Name: s.Name, EngineKey: s.EngineKey,
+			Weight: normalizedWeight, Config: cfg,
+		})
+		if s.MinCapital > maxMinCapital {
+			maxMinCapital = s.MinCapital
+		}
+		if riskRank[s.RiskLevel] > riskRank[bestRisk] {
+			bestRisk = s.RiskLevel
+		}
+		if firstHoldingPeriod == "" {
+			firstHoldingPeriod = s.HoldingPeriod
+		}
+		descParts = append(descParts, fmt.Sprintf("%.0f%% %s", normalizedWeight*100, s.Name))
+	}
+
+	configJSON, err := json.Marshal(gin.H{"components": components})
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to encode blend config"})
+		return
+	}
+
+	description := req.Description
+	if description == "" {
+		description = "Blend: " + strings.Join(descParts, " + ")
+	}
+
+	blend := models.Strategy{
+		Name: req.Name, EngineKey: "blended", Category: "Blend",
+		Description: description, Config: string(configJSON),
+		RiskLevel: bestRisk, HoldingPeriod: firstHoldingPeriod, MinCapital: maxMinCapital,
+		IsPublic: req.IsPublic, AuthorID: &userID,
+	}
+	if err := database.DB.Create(&blend).Error; err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to create blend"})
+		return
+	}
+
+	// Strategy.IsPublic has `gorm:"default:true"`, and GORM's Create()
+	// omits any field left at its Go zero value when the column has a
+	// declared default -- meaning req.IsPublic == false (a perfectly
+	// valid, explicit choice) silently came back as true from Postgres's
+	// own default instead, since false IS bool's zero value. Verified
+	// live: a blend requested as private was created public, and
+	// Select("*") on the Create call (the usual fix for this) didn't
+	// change that outcome either. This follow-up UPDATE has no such
+	// ambiguity -- it always writes the exact value given.
+	if req.IsPublic != blend.IsPublic {
+		database.DB.Model(&blend).Update("is_public", req.IsPublic)
+		blend.IsPublic = req.IsPublic
+	}
+
+	c.JSON(http.StatusCreated, blend)
 }
 
 func (h *StrategyHandler) GetUserFavorites(c *gin.Context) {

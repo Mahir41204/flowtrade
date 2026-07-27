@@ -104,6 +104,8 @@ func SetupRoutes(r *gin.Engine) {
 			// Strategies
 			strategyHandler := &handlers.StrategyHandler{}
 			protected.GET("/strategies", strategyHandler.GetPublic)
+			protected.GET("/strategies/mine", strategyHandler.GetMine)
+			protected.POST("/strategies/blend", strategyHandler.CreateBlend)
 			protected.GET("/strategies/:id", strategyHandler.GetById)
 			protected.GET("/strategies/:id/shadow-status", strategyHandler.GetShadowStatus)
 

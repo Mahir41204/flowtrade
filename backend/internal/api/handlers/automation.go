@@ -101,6 +101,10 @@ func (h *AutomationHandler) Create(c *gin.Context) {
 		c.JSON(http.StatusNotFound, gin.H{"error": "strategy not found"})
 		return
 	}
+	if !strategyVisibleTo(strategy, userID.(uuid.UUID)) {
+		c.JSON(http.StatusNotFound, gin.H{"error": "strategy not found"})
+		return
+	}
 
 	if req.Mode == "live_sim" || req.Mode == "live" {
 		age, everPaper := paperTrackRecordAge(userID.(uuid.UUID), strategyUUID)

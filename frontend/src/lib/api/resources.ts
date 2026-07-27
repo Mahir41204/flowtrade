@@ -267,7 +267,15 @@ export const riskApi = {
 
 export const strategiesApi = {
   listPublic: async () => (await apiRequest<Strategy[]>("/api/strategies")).map(mapStrategy),
+  mine: async () => (await apiRequest<Strategy[]>("/api/strategies/mine")).map(mapStrategy),
   getById: (id: string) => apiRequest<Strategy>(`/api/strategies/${id}`).then(mapStrategy),
+  createBlend: (input: {
+    name: string;
+    description?: string;
+    strategy_ids: string[];
+    weights: number[];
+    is_public: boolean;
+  }) => apiRequest<Strategy>("/api/strategies/blend", { method: "POST", body: input }).then(mapStrategy),
   shadowStatus: (id: string) => apiRequest<ShadowStatus>(`/api/strategies/${id}/shadow-status`),
   favorites: () => apiRequest<UserStrategyFavorite[]>("/api/strategies/favorites"),
   toggleFavorite: (strategyId: string) =>

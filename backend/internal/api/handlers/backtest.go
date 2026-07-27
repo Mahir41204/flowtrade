@@ -44,6 +44,10 @@ func (h *BacktestHandler) Run(c *gin.Context) {
 		c.JSON(http.StatusNotFound, gin.H{"error": "strategy not found"})
 		return
 	}
+	if !strategyVisibleTo(strategy, userID.(uuid.UUID)) {
+		c.JSON(http.StatusNotFound, gin.H{"error": "strategy not found"})
+		return
+	}
 
 	result, err := backtest.Run(backtest.Config{
 		EngineKey:          strategy.EngineKey,
@@ -120,7 +124,18 @@ func round2(f float64) float64 {
 // History returns this strategy's past backtest runs, newest first, each
 // with its walk-forward window breakdown nested in.
 func (h *BacktestHandler) History(c *gin.Context) {
+	userID, _ := c.Get("user_id")
 	strategyID := c.Param("id")
+
+	var strategy models.Strategy
+	if err := database.DB.First(&strategy, "id = ?", strategyID).Error; err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "strategy not found"})
+		return
+	}
+	if !strategyVisibleTo(strategy, userID.(uuid.UUID)) {
+		c.JSON(http.StatusNotFound, gin.H{"error": "strategy not found"})
+		return
+	}
 
 	var runs []models.BacktestRun
 	if err := database.DB.Where("strategy_id = ?", strategyID).

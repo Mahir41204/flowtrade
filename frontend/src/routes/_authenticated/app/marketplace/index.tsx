@@ -7,7 +7,7 @@ import { PageBody, PageHeader, Section } from "@/components/rf/primitives";
 import { StrategyDetailBody } from "@/components/rf/strategy-detail";
 import { pct, inr } from "@/lib/format";
 import { Input } from "@/components/ui/input";
-import { Search, Heart, ArrowRight, Filter } from "lucide-react";
+import { Search, Heart, ArrowRight, Filter, Blend } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from "@/components/ui/dialog";
 import { cn } from "@/lib/utils";
@@ -47,6 +47,11 @@ function Marketplace() {
     queryFn: () => strategiesApi.favorites(),
     enabled: !!user,
   });
+  const { data: mine } = useQuery({
+    queryKey: ["my-strategies", user?.id],
+    queryFn: () => strategiesApi.mine(),
+    enabled: !!user,
+  });
 
   const favIds = new Set((favs ?? []).filter((f) => f.is_favorite).map((f) => f.strategy_id));
 
@@ -70,8 +75,47 @@ function Marketplace() {
       <PageHeader
         title="Strategy Marketplace"
         subtitle="Curated strategies for every objective, each running on real market data."
+        actions={
+          <Link to="/app/marketplace/combine">
+            <Button variant="outline" size="sm">
+              <Blend className="mr-1.5 h-3.5 w-3.5" /> Combine strategies
+            </Button>
+          </Link>
+        }
       />
       <PageBody>
+        {mine && mine.length > 0 && (
+          <Section title="My strategies" subtitle="Blends and custom strategies you've created">
+            <ul className="divide-y divide-border">
+              {mine.map((s) => (
+                <li key={s.id} className="flex items-center justify-between gap-4 p-4">
+                  <div className="min-w-0">
+                    <p className="flex items-center gap-2 text-sm font-medium">
+                      {s.name}
+                      {!s.is_public && (
+                        <span className="rounded-full bg-muted px-2 py-0.5 text-[10px] text-muted-foreground">
+                          Private
+                        </span>
+                      )}
+                    </p>
+                    <p className="truncate text-xs text-muted-foreground">{s.description}</p>
+                  </div>
+                  <div className="flex shrink-0 gap-2">
+                    <Button variant="outline" size="sm" onClick={() => setDetailId(s.id)}>
+                      Details
+                    </Button>
+                    <Link to="/app/deploy/$id" params={{ id: s.id }}>
+                      <Button size="sm" className="gradient-primary text-primary-foreground">
+                        Deploy <ArrowRight className="ml-1 h-3.5 w-3.5" />
+                      </Button>
+                    </Link>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          </Section>
+        )}
+
         <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
           <div className="relative w-full md:w-96">
             <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
@@ -199,7 +243,12 @@ function Marketplace() {
           {detailId && (
             <>
               {(() => {
-                const s = (strategies ?? []).find((x) => x.id === detailId);
+                // Private blends (from "My strategies") never appear in
+                // the public `strategies` list -- fall back to `mine` so
+                // the dialog header still resolves for those.
+                const s =
+                  (strategies ?? []).find((x) => x.id === detailId) ??
+                  (mine ?? []).find((x) => x.id === detailId);
                 return (
                   <DialogHeader>
                     <DialogTitle>{s?.name ?? "Strategy details"}</DialogTitle>
