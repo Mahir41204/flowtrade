@@ -181,6 +181,20 @@ type Automation struct {
 	LastTickAt         *time.Time `json:"last_tick_at"`
 	LastRebalanceAt    *time.Time `json:"last_rebalance_at"`
 
+	// EntriesHaltedAt/EntriesHaltedReason record that the engine has stopped
+	// opening NEW positions for this automation while leaving exits enabled
+	// -- today only the funding gate sets them (see
+	// internal/engine/funding.go), when the account can no longer fund even
+	// the smallest permissible order.
+	//
+	// This is distinct from Status: the automation is still "running" and
+	// still evaluating the market, it just isn't allowed to add risk. Stored
+	// on the row rather than recomputed so the UI can explain a quiet
+	// automation without re-deriving the Risk Engine's cash arithmetic, and
+	// so the halt survives a restart.
+	EntriesHaltedAt     *time.Time `json:"entries_halted_at"`
+	EntriesHaltedReason string     `gorm:"type:text" json:"entries_halted_reason"`
+
 	Strategy Strategy `gorm:"foreignKey:StrategyID" json:"strategies"` // Eager load
 }
 

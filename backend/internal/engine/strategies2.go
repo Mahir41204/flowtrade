@@ -150,7 +150,7 @@ func BollingerMeanReversion(ctx StrategyContext) StrategyResult {
 
 	heldCount := 0
 	for sym := range ctx.CurrentPositions {
-		if !marketdata.IsAssetKey(sym) {
+		if inUniverse(ctx.Universe, sym) {
 			heldCount++
 		}
 	}
@@ -208,7 +208,7 @@ func FiftyTwoWeekHighMomentum(ctx StrategyContext) StrategyResult {
 
 	heldCount := 0
 	for sym := range ctx.CurrentPositions {
-		if !marketdata.IsAssetKey(sym) {
+		if inUniverse(ctx.Universe, sym) {
 			heldCount++
 		}
 	}
@@ -339,7 +339,7 @@ func ShortTermReversal(ctx StrategyContext) StrategyResult {
 			Features:      map[string]float64{"return_short": r.ret, "rank": float64(rank + 1)}})
 	}
 	for sym := range ctx.CurrentPositions {
-		if !selected[sym] && !marketdata.IsAssetKey(sym) {
+		if !selected[sym] && inUniverse(ctx.Universe, sym) {
 			targets = append(targets, TargetPosition{Symbol: sym, TargetWeight: 0,
 				Reason: "No longer among the weekly reversal candidates at this rebalance", TriggeredRule: "short_term_reversal_exit"})
 		}
@@ -457,7 +457,7 @@ func ConsecutiveUpStreak(ctx StrategyContext) StrategyResult {
 
 	heldCount := 0
 	for sym := range ctx.CurrentPositions {
-		if !marketdata.IsAssetKey(sym) {
+		if inUniverse(ctx.Universe, sym) {
 			heldCount++
 		}
 	}

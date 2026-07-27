@@ -4,9 +4,13 @@ import (
 	"fmt"
 )
 
-// minTradableNotional is the smallest order RuleForge will place -- a sanity
+// MinTradableNotional is the smallest order RuleForge will place -- a sanity
 // floor so sizing/rounding noise never produces a fractional-rupee order.
-const minTradableNotional = 100.0
+// Exported because the engine's funding gate (internal/engine/funding.go)
+// needs the same threshold to decide whether an automation can fund ANY
+// order before it starts generating entry signals; the two must agree, or
+// the engine would keep proposing trades this backstop always rejects.
+const MinTradableNotional = 100.0
 
 // ValidateTrade implements Section 12.2 Step 12: the final, post-sizing
 // backstop. Per Section 12.3's own description, this re-checks the
@@ -15,7 +19,7 @@ const minTradableNotional = 100.0
 // and sanity-checks the sizing model's own preconditions (e.g. a stop-loss
 // price that makes sense relative to the entry price and trade direction).
 func ValidateTrade(req EvalRequest, sizedNotional float64, model SizingModel) (approved bool, reason string) {
-	if sizedNotional < minTradableNotional {
+	if sizedNotional < MinTradableNotional {
 		return false, fmt.Sprintf("Sized position (Rs.%.0f) is below the minimum tradable order size", sizedNotional)
 	}
 

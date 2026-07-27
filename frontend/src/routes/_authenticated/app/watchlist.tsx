@@ -217,7 +217,7 @@ function Watchlist() {
             <Section
               title="Add a symbol"
               subtitle={
-                allSymbols ? `Browse all ${allSymbols.length} tracked NIFTY 50 stocks` : undefined
+                allSymbols ? `Browse all ${allSymbols.length} tracked NSE symbols` : undefined
               }
             >
               <div className="p-4">
@@ -258,7 +258,7 @@ function Watchlist() {
                 ) : (
                   allSymbols && (
                     <p className="mt-2 text-xs text-muted-foreground">
-                      No match, or every NIFTY 50 stock is already on your watchlist.
+                      No match, or every tracked symbol is already on your watchlist.
                     </p>
                   )
                 )}

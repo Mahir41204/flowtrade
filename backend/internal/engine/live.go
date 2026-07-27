@@ -115,6 +115,15 @@ func (s *LiveRuntime) evaluate(auto models.Automation, universeCandles map[strin
 		database.DB.Model(&auto).Update("last_tick_at", now)
 		return
 	}
+	cfg := ParseStrategyConfig(auto.Strategy.Config)
+
+	// Pacing gate -- identical rule to the simulated path (see engine.go's
+	// tick and pacing.go). Applied before the broker session is resolved, so
+	// a paced-out automation costs no vendor API calls at all.
+	if !dueForEvaluation(auto, cfg, now) {
+		return
+	}
+
 	if auto.BrokerConnectionID == nil {
 		// Should be unreachable -- automation.go's Create requires a
 		// broker connection for mode "live" -- but a defensive check here
@@ -160,9 +169,14 @@ func (s *LiveRuntime) evaluate(auto models.Automation, universeCandles map[strin
 		return
 	}
 
-	cfg := ParseStrategyConfig(auto.Strategy.Config)
+	// Same universe rule the simulated path uses -- a strategy deployed live
+	// trades the stocks the user actually added, not the whole index. See
+	// ResolveUniverse. The Risk Engine still receives the full index below
+	// for sector/correlation classification.
+	universe, universeSource := ResolveUniverse(auto.UserID)
+
 	sctx := StrategyContext{
-		Universe: marketdata.NSESymbols, Candles: universeCandles,
+		Universe: universe, Candles: universeCandles,
 		CurrentPositions: posMap, Config: cfg, Capital: auto.Capital, Now: now,
 	}
 	result := stratFn(sctx)
@@ -178,8 +192,49 @@ func (s *LiveRuntime) evaluate(auto models.Automation, universeCandles map[strin
 		return
 	}
 
+	// Funding gate. On this path portfolio.Cash is the smaller of the
+	// broker's real available cash and this automation's undeployed capital
+	// slice (see liveState), so "insufficient balance" here means the same
+	// thing a user would see in their broker app -- not a simulated figure.
+	entriesAllowed, haltReason := checkEntryFunding(auto, portfolio, riskSettings)
+	applyEntryHalt(&auto, !entriesAllowed, haltReason, now)
+
+	exits, entries := splitTargets(result.Targets, posMap)
+	ordered := exits
+	entryStart := len(exits)
+	if entriesAllowed {
+		cooling := symbolsInCooldown(auto.ID, symbolCooldown(cfg), now)
+		entryCap := maxNewEntries(cfg)
+		opened := 0
+		for _, e := range entries {
+			if _, held := posMap[e.Symbol]; !held {
+				if cooling[e.Symbol] {
+					continue
+				}
+				if entryCap > 0 && opened >= entryCap {
+					break
+				}
+				opened++
+			}
+			ordered = append(ordered, e)
+		}
+	}
+
 	actedThisTick := false
-	for _, target := range result.Targets {
+	for i, target := range ordered {
+		// Re-checked per entry. Unlike the simulated path the broker's cash
+		// figure won't have moved yet (a live order is only ACCEPTED
+		// synchronously, not filled -- see place), but the automation's own
+		// capital slice has: CheckRiskBudget reads the Trade rows place()
+		// writes on submission, so earlier entries in this same pass are
+		// already counted against it.
+		if i >= entryStart {
+			if ok, reason := checkEntryFunding(auto, portfolio, riskSettings); !ok {
+				applyEntryHalt(&auto, true, reason, now)
+				break
+			}
+		}
+
 		signal := risk.Signal{
 			Symbol: target.Symbol, PreliminaryWeight: target.TargetWeight,
 			StopLossPrice: target.StopLossPrice, Reason: target.Reason, TriggeredRule: target.TriggeredRule,
@@ -228,7 +283,7 @@ func (s *LiveRuntime) evaluate(auto models.Automation, universeCandles map[strin
 		}
 
 		actedThisTick = true
-		s.place(ctx, b, session, auto, conn, target, decision, price, posMap, &journal, now)
+		s.place(ctx, b, session, auto, conn, target, decision, price, universeSource, posMap, &journal, now)
 	}
 
 	updates := map[string]interface{}{"last_tick_at": now}
@@ -278,7 +333,27 @@ func (s *LiveRuntime) liveState(ctx context.Context, b broker.Broker, session br
 		remaining = 0
 	}
 
-	return posMap, models.Portfolio{Cash: remaining, EquityValue: equityValue}, nil
+	// Cash is the SMALLER of the automation's undeployed slice and the money
+	// actually sitting at the broker. Using the slice alone (as this did
+	// before) meant a live automation sized and gated against capital that
+	// might not exist in the account at all -- the strategy and risk stages
+	// would approve an order the broker then rejects for insufficient funds,
+	// which is precisely the failure the funding gate exists to pre-empt. A
+	// broker that can't report a balance (stub adapters, ErrNotImplemented)
+	// falls back to the slice, i.e. the old behaviour, rather than blocking
+	// the automation on a missing feature.
+	cash := remaining
+	if bal, err := b.Balance(ctx, session); err != nil {
+		zap.L().Debug("live: broker balance unavailable, gating on the automation's capital slice only",
+			zap.String("automation_id", auto.ID.String()), zap.Error(err))
+	} else if bal.AvailableCash < cash {
+		cash = bal.AvailableCash
+	}
+	if cash < 0 {
+		cash = 0
+	}
+
+	return posMap, models.Portfolio{Cash: cash, EquityValue: equityValue}, nil
 }
 
 // liveTrackedSymbols mirrors reconcile.go's trackedSymbols, scoped to one
@@ -302,7 +377,7 @@ func liveTrackedSymbols(automationID uuid.UUID) map[string]bool {
 // where they genuinely differ.
 func (s *LiveRuntime) place(ctx context.Context, b broker.Broker, session broker.Session, auto models.Automation,
 	conn models.BrokerConnection, target TargetPosition, decision risk.Decision, price float64,
-	posMap map[string]models.Position, journal *models.StrategyDecision, now time.Time) {
+	universeSource string, posMap map[string]models.Position, journal *models.StrategyDecision, now time.Time) {
 
 	orderReq := broker.OrderRequest{
 		Symbol: target.Symbol, Side: decision.FinalSide, Qty: decision.FinalQty,
@@ -364,12 +439,23 @@ func (s *LiveRuntime) place(ctx context.Context, b broker.Broker, session broker
 	// real order book today (reconcile.go), but not yet this Trade row's
 	// price/PnL if the real fill differs or the order is later
 	// cancelled/rejected at the exchange.
+	explanation, _ := json.Marshal(map[string]interface{}{
+		"strategy":       auto.Strategy.Name,
+		"reason":         target.Reason,
+		"triggeredRule":  target.TriggeredRule,
+		"sizingModel":    decision.SizingModel,
+		"sizingReason":   decision.SizingReason,
+		"algoId":         decision.AlgoID,
+		"riskStages":     decision.Stages,
+		"universeSource": universeSource,
+		"brokerOrderId":  result.BrokerOrderID,
+		"executionTs":    time.Now().Format(time.RFC3339),
+	})
 	database.DB.Create(&models.Trade{
 		ID: uuid.New(), UserID: auto.UserID, OrderID: &order.ID, AutomationID: &auto.ID, Mode: "live",
 		Symbol: target.Symbol, Side: decision.FinalSide, Qty: decision.FinalQty,
 		Price: price, IntendedPrice: price, PriceSource: "broker_submitted", PnL: pnl,
-		Explanation: fmt.Sprintf(`{"strategy":%q,"reason":%q,"broker_order_id":%q}`,
-			auto.Strategy.Name, target.Reason, result.BrokerOrderID),
+		Explanation: string(explanation),
 	})
 
 	// Keep this tick's in-memory position view consistent for any later

@@ -3,7 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { portfoliosApi, positionsApi, ordersApi, marketApi } from "@/lib/api/resources";
 import { useAuthUser } from "@/lib/use-auth";
 import { PageBody, PageHeader, Section, Empty } from "@/components/rf/primitives";
-import { inr, pct } from "@/lib/format";
+import { inr, pct, dateTime } from "@/lib/format";
 import { LivePriceChart, LivePriceSpark } from "@/components/rf/charts";
 
 export const Route = createFileRoute("/_authenticated/app/paper")({
@@ -67,15 +67,15 @@ function PaperTrading() {
         <div className="grid gap-4 md:grid-cols-4">
           <div className="rounded-xl border border-border bg-card p-5">
             <p className="text-xs uppercase tracking-widest text-muted-foreground">Total value</p>
-            <p className="num mt-2 text-2xl font-semibold">{inr(total, { compact: true })}</p>
+            <p className="num mt-2 text-2xl font-semibold">{inr(total)}</p>
           </div>
           <div className="rounded-xl border border-border bg-card p-5">
             <p className="text-xs uppercase tracking-widest text-muted-foreground">Cash</p>
-            <p className="num mt-2 text-2xl font-semibold">{inr(cash, { compact: true })}</p>
+            <p className="num mt-2 text-2xl font-semibold">{inr(cash)}</p>
           </div>
           <div className="rounded-xl border border-border bg-card p-5">
             <p className="text-xs uppercase tracking-widest text-muted-foreground">Equity</p>
-            <p className="num mt-2 text-2xl font-semibold">{inr(equity, { compact: true })}</p>
+            <p className="num mt-2 text-2xl font-semibold">{inr(equity)}</p>
           </div>
           <div className="rounded-xl border border-border bg-card p-5">
             <p className="text-xs uppercase tracking-widest text-muted-foreground">
@@ -84,7 +84,7 @@ function PaperTrading() {
             <p
               className={`num mt-2 text-2xl font-semibold ${unrealized >= 0 ? "text-success" : "text-destructive"}`}
             >
-              {inr(unrealized, { sign: true, compact: true })}
+              {inr(unrealized, { sign: true })}
             </p>
           </div>
         </div>
@@ -127,12 +127,12 @@ function PaperTrading() {
                         </td>
                         <td className="num px-5 py-3 text-right">₹{ltp.toFixed(2)}</td>
                         <td className="num px-5 py-3 text-right">
-                          {inr(value, { compact: true })}
+                          {inr(value)}
                         </td>
                         <td
                           className={`num px-5 py-3 text-right ${pl >= 0 ? "text-success" : "text-destructive"}`}
                         >
-                          {inr(pl, { sign: true, compact: true })} ({pct(plPct)})
+                          {inr(pl, { sign: true })} ({pct(plPct)})
                         </td>
                         <td className="w-32 px-5 py-2">
                           <LivePriceSpark symbol={p.symbol} height={28} points={30} />
@@ -178,10 +178,15 @@ function PaperTrading() {
                         </span>{" "}
                         {Number(o.qty)} {o.symbol}
                       </p>
-                      <span className="num text-[10px] uppercase text-muted-foreground">
+                      <span
+                        className={`num text-[10px] uppercase ${o.status === "rejected" ? "text-destructive" : "text-muted-foreground"}`}
+                      >
                         {o.status}
                       </span>
                     </div>
+                    <p className="num mt-0.5 text-[11px] text-muted-foreground">
+                      {dateTime(o.created_at)}
+                    </p>
                     {o.reason && <p className="mt-0.5 text-xs text-muted-foreground">{o.reason}</p>}
                   </li>
                 ))}

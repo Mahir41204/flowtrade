@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
-import { inr, pct, num, relTime } from "../../frontend/src/lib/format";
+import { inr, price, pct, num, relTime, dateTime, timeOnly, dateOnly } from "../../frontend/src/lib/format";
 
 describe("inr", () => {
   it("formats a plain rupee amount with locale grouping", () => {
@@ -90,5 +90,47 @@ describe("relTime", () => {
   it("accepts an ISO string as well as a Date", () => {
     vi.useFakeTimers().setSystemTime(new Date("2026-01-01T00:00:30Z"));
     expect(relTime("2026-01-01T00:00:00Z")).toBe("30s ago");
+  });
+});
+
+describe("price", () => {
+  // A fill price is quoted to the paisa -- trimming the trailing zeros the
+  // way inr() does makes ₹1,847.50 read as a truncated ₹1,847.5.
+  it("always shows two decimals", () => {
+    expect(price(1847.5)).toBe("₹1,847.50");
+    expect(price(500)).toBe("₹500.00");
+  });
+  it("groups with the Indian locale", () => {
+    expect(price(1234567.891)).toBe("₹12,34,567.89");
+  });
+  it("returns an em dash for non-finite input", () => {
+    expect(price(NaN)).toBe("—");
+  });
+});
+
+describe("dateTime", () => {
+  // Seconds are the point: several engine fills can land inside the same
+  // minute, and "which came first" is unanswerable without them.
+  it("includes date and a 24-hour time down to the second", () => {
+    const out = dateTime("2026-07-27T09:31:07Z");
+    expect(out).toMatch(/2026/);
+    expect(out).toMatch(/Jul/);
+    expect(out).toMatch(/\d{2}:\d{2}:\d{2}/);
+  });
+  it("accepts a Date as well as an ISO string", () => {
+    expect(dateTime(new Date("2026-07-27T09:31:07Z"))).toBe(dateTime("2026-07-27T09:31:07Z"));
+  });
+  it("returns an em dash for an unparseable timestamp", () => {
+    expect(dateTime("not a date")).toBe("—");
+    expect(timeOnly("not a date")).toBe("—");
+    expect(dateOnly("not a date")).toBe("—");
+  });
+});
+
+describe("timeOnly", () => {
+  it("is clock time to the second, no date", () => {
+    const out = timeOnly("2026-07-27T09:31:07Z");
+    expect(out).toMatch(/^\d{2}:\d{2}:\d{2}$/);
+    expect(out).not.toMatch(/2026/);
   });
 });

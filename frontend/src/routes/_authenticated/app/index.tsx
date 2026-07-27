@@ -12,7 +12,7 @@ import {
 } from "@/lib/api/resources";
 import { useAuthUser } from "@/lib/use-auth";
 import { PageHeader, PageBody, StatCard, Section, Empty } from "@/components/rf/primitives";
-import { inr, pct, relTime } from "@/lib/format";
+import { inr, pct, relTime, dateTime } from "@/lib/format";
 import { AreaChart, Area, ResponsiveContainer, PieChart, Pie, Cell, Tooltip } from "recharts";
 import { LivePriceSpark } from "@/components/rf/charts";
 import { ArrowRight, Bot, ShieldCheck, TrendingUp, Star } from "lucide-react";
@@ -183,7 +183,7 @@ function Dashboard() {
         <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-4">
           <StatCard
             label="Portfolio value"
-            value={inr(totalValue, { compact: true })}
+            value={inr(totalValue)}
             delta={totalReturnPct === null ? "Not enough history yet" : pct(totalReturnPct)}
             deltaTone={
               totalReturnPct === null ? "muted" : totalReturnPct >= 0 ? "success" : "destructive"
@@ -192,7 +192,7 @@ function Dashboard() {
           />
           <StatCard
             label="Today's P/L"
-            value={inr(pnlToday, { compact: true, sign: true })}
+            value={inr(pnlToday, { sign: true })}
             delta={
               todaysTrades.data?.some((t) => new Date(t.executed_at).toDateString() === todayStr)
                 ? "Realized, today's fills"
@@ -241,7 +241,7 @@ function Dashboard() {
                         borderRadius: 8,
                         fontSize: 12,
                       }}
-                      formatter={(v: number) => [inr(v, { compact: true }), "Equity"]}
+                      formatter={(v: number) => [inr(v), "Equity"]}
                     />
                     <Area
                       type="monotone"
@@ -295,7 +295,7 @@ function Dashboard() {
                         borderRadius: 8,
                         fontSize: 12,
                       }}
-                      formatter={(v: number) => inr(v, { compact: true })}
+                      formatter={(v: number) => inr(v)}
                     />
                   </PieChart>
                 </ResponsiveContainer>
@@ -310,7 +310,7 @@ function Dashboard() {
                         {d.name}
                       </span>
                       <span className="num text-muted-foreground">
-                        {inr(d.value, { compact: true })}
+                        {inr(d.value)}
                       </span>
                     </li>
                   ))}
@@ -384,7 +384,7 @@ function Dashboard() {
                         <p className="text-xs text-muted-foreground">
                           {a.strategies?.category} ·{" "}
                           {a.mode === "paper" ? "Paper" : a.mode === "live" ? "Live" : "Live-sim"} ·{" "}
-                          {inr(Number(a.capital), { compact: true })}
+                          {inr(Number(a.capital))}
                         </p>
                       </div>
                     </div>
@@ -454,18 +454,18 @@ function Dashboard() {
                     </div>
                   </div>
                   <div className="num text-xs text-muted-foreground">
-                    {Number(t.qty)} @ ₹{Number(t.price).toFixed(2)}
+                    {Number(t.qty)} @ {inr(Number(t.price))}
                   </div>
                   <div
                     className={`num text-xs ${Number(t.pnl) >= 0 ? "text-success" : "text-destructive"}`}
                   >
-                    {Number(t.pnl) === 0 ? "—" : inr(Number(t.pnl), { sign: true, compact: true })}
+                    {Number(t.pnl) === 0 ? "—" : inr(Number(t.pnl), { sign: true })}
                   </div>
                   <div className="hidden md:block">
                     <LivePriceSpark symbol={t.symbol} height={30} points={20} />
                   </div>
-                  <div className="text-right text-xs text-muted-foreground">
-                    {relTime(t.executed_at)}
+                  <div className="num text-right text-xs text-muted-foreground">
+                    {dateTime(t.executed_at)}
                   </div>
                 </div>
               ))}

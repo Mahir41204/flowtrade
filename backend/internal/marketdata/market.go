@@ -12,16 +12,36 @@ type Symbol struct {
 	BasePrice float64
 	Vol       float64 // annualized vol as fraction
 	Drift     float64 // annual drift
+	// IsETF marks a fund/proxy instrument rather than an individual company
+	// -- currently just GOLDBEES below. fundamentals.go's init() reads this
+	// to skip generating fake company financials (EBIT, book value, ...)
+	// for something that has none; Magic Formula and Piotroski F-Score
+	// already abstain on any symbol absent from FundamentalsMap, so this is
+	// the one flag that keeps both correctly out of an ETF's candidate set
+	// without hardcoding a symbol or sector exclusion in each strategy.
+	IsETF bool
 }
 
-// NSESymbols is the full, real NIFTY 50 constituent list -- kept in sync
-// with frontend/src/lib/nifty50.ts (that file is the source of truth,
-// "confirmed with the user as of Dec 2025"; NSE rebalances the index
+// NSESymbols is the tradable NSE universe: every real NIFTY 50 constituent,
+// kept in sync with frontend/src/lib/nifty50.ts (that file is the source of
+// truth, "confirmed with the user as of Dec 2025"; NSE rebalances the index
 // roughly every 6 months, re-verify both lists together against
-// nseindia.com/niftyindices.com if this ever looks stale). Previously a
-// 30-symbol subset that included two names no longer in the index
-// (TATAMOTORS -- demerged into TMPV/TMCV, TMPV is the index constituent;
-// DIVISLAB -- dropped in a rebalance) and was missing 22 real ones.
+// nseindia.com/niftyindices.com if this ever looks stale) -- PLUS GOLDBEES,
+// a real NSE-listed Gold ETF that isn't a NIFTY 50 constituent but is added
+// here so gold is a first-class, watchlist-able, strategy-tradable
+// instrument rather than something only reachable via the two allocation
+// strategies (Permanent Portfolio, Dual Momentum GEM) that already touch it
+// as a fixed asset-class sleeve (see marketdata.AssetGold in assets.go --
+// same underlying ETF, same ticker string, kept as a SEPARATE concept:
+// AssetGold's Key exists for those two strategies' fixed-weight sleeve
+// logic, this NSESymbols entry is what makes GOLDBEES reachable by every
+// OTHER per-stock strategy through the normal watchlist/ResolveUniverse
+// path). See engine.buildUniverseCandles for how the candle-loading paths
+// for these two concepts are kept from stepping on each other despite
+// sharing a ticker, and engine/strategies.go's inUniverse helper for why
+// the exit-cleanup logic in the per-stock strategies had to change
+// alongside this rather than silently inheriting AssetGold's "never auto-
+// exit" treatment.
 //
 // BasePrice/Vol/Drift only feed the synthetic fallback generator (see
 // GetCandles/PriceAt below) for the brief window before the marketfeed
@@ -78,6 +98,12 @@ var NSESymbols = []Symbol{
 	{Ticker: "TRENT", Name: "Trent", Sector: "Consumer", BasePrice: 5500, Vol: 0.36, Drift: 0.20},
 	{Ticker: "ULTRACEMCO", Name: "UltraTech Cement", Sector: "Materials", BasePrice: 11200, Vol: 0.24, Drift: 0.12},
 	{Ticker: "WIPRO", Name: "Wipro", Sector: "IT", BasePrice: 540, Vol: 0.26, Drift: 0.06},
+
+	// Not a NIFTY 50 constituent -- see this var's doc comment above for why
+	// it's here anyway. BasePrice/Vol/Drift match AssetGold's entry in
+	// assets.go exactly (same real instrument), so the synthetic fallback
+	// agrees with itself regardless of which code path asks for it.
+	{Ticker: AssetGold, Name: "Nippon India ETF Gold BeES", Sector: "Commodities", BasePrice: 62, Vol: 0.13, Drift: 0.09, IsETF: true},
 }
 
 var SymbolMap map[string]Symbol
@@ -95,6 +121,34 @@ func Tickers() []string {
 	out := make([]string, 0, len(NSESymbols))
 	for _, s := range NSESymbols {
 		out = append(out, s.Ticker)
+	}
+	return out
+}
+
+// CollectorSymbols is the full set of tickers the background feed
+// (internal/marketfeed) should poll: every NSESymbols ticker plus every
+// asset-class FeedSymbol, deduplicated. Kept as one function rather than
+// letting each caller in cmd/api/main.go concatenate Tickers() and
+// AssetFeedSymbols() itself, because as of GOLDBEES those two lists now
+// overlap (AssetGold's Key and one NSESymbols ticker are the same real
+// instrument -- see NSESymbols' doc comment) -- an un-deduplicated
+// concatenation would poll it twice every cycle for identical data, wasting
+// a call against the collector's fixed daily budget for nothing.
+func CollectorSymbols() []string {
+	seen := make(map[string]bool, len(NSESymbols)+len(AssetClasses))
+	out := make([]string, 0, len(NSESymbols)+len(AssetClasses))
+	add := func(sym string) {
+		if sym == "" || seen[sym] {
+			return
+		}
+		seen[sym] = true
+		out = append(out, sym)
+	}
+	for _, s := range NSESymbols {
+		add(s.Ticker)
+	}
+	for _, sym := range AssetFeedSymbols() {
+		add(sym)
 	}
 	return out
 }

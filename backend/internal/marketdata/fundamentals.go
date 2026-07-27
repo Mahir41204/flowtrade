@@ -57,6 +57,14 @@ var FundamentalsMap map[string]Fundamentals
 func init() {
 	FundamentalsMap = make(map[string]Fundamentals)
 	for _, s := range NSESymbols {
+		if s.IsETF {
+			// An ETF has no EBIT, book value, or Piotroski signals of its
+			// own to fabricate -- MagicFormula and PiotroskiFScoreStrategy
+			// already skip any ticker absent from this map, so simply not
+			// generating an entry is what makes both correctly abstain on
+			// it rather than ranking it against invented company financials.
+			continue
+		}
 		FundamentalsMap[s.Ticker] = generateFundamentals(s)
 	}
 }

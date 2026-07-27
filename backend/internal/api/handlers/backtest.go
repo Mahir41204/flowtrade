@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"ruleforge/internal/backtest"
 	"ruleforge/internal/database"
+	"ruleforge/internal/engine"
 	"ruleforge/internal/models"
 
 	"github.com/gin-gonic/gin"
@@ -49,11 +50,18 @@ func (h *BacktestHandler) Run(c *gin.Context) {
 		return
 	}
 
+	// Same candidate pool a deployment for this user would get, so the
+	// backtest measures the strategy they're actually about to run rather
+	// than the same rules over a different (usually much wider) universe --
+	// see engine.ResolveUniverse.
+	universe, _ := engine.ResolveUniverse(userID.(uuid.UUID))
+
 	result, err := backtest.Run(backtest.Config{
 		EngineKey:          strategy.EngineKey,
 		Capital:            strategy.MinCapital,
 		StrategyConfigJSON: strategy.Config,
 		Windows:            defaultWalkForwardWindows,
+		Universe:           universe,
 	})
 	if err != nil {
 		run := models.BacktestRun{

@@ -210,7 +210,7 @@ function Marketplace() {
                   <span>
                     Risk · <span className="capitalize text-foreground">{s.risk_level}</span>
                   </span>
-                  <span>Min · {inr(Number(s.min_capital), { compact: true })}</span>
+                  <span>Min · {inr(Number(s.min_capital))}</span>
                 </div>
                 <div className="mt-5 flex gap-2">
                   <Button

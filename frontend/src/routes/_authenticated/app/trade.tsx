@@ -31,9 +31,9 @@ const PAPER_VENUE = "paper";
 // This used to require a connected Motilal Oswal account because market
 // data came from MO's own API; that's no longer true since the Yahoo
 // switch, but this page kept the old gate until now. Coverage note: this
-// endpoint only serves the ~30 symbols internal/marketdata.NSESymbols
-// tracks, a subset of the 50 NIFTY constituents searchable below -- a
-// symbol outside that set shows "not tracked yet" rather than a raw error.
+// endpoint only serves the symbols internal/marketdata.NSESymbols tracks
+// (the 50 NIFTY constituents plus the Gold ETF) -- a symbol outside that
+// set shows "not tracked yet" rather than a raw error.
 const POLL_MS = 10_000;
 
 function ManualTrade() {
@@ -429,7 +429,7 @@ function ManualTrade() {
                   )}
                   <div className="flex justify-between border-t border-border pt-3 text-sm">
                     <span className="text-muted-foreground">Notional</span>
-                    <span className="num">{inr(notional, { compact: true })}</span>
+                    <span className="num">{inr(notional)}</span>
                   </div>
                   <Button
                     onClick={place}
@@ -530,7 +530,7 @@ function ManualTrade() {
           </div>
 
           <div className="space-y-4">
-            <Section title="Symbol" subtitle="NIFTY 50 index + its 50 constituents -- browse or search">
+            <Section title="Symbol" subtitle="NIFTY 50 index + the tracked NSE universe -- browse or search">
               <div className="p-4">
                 <div className="relative">
                   <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />

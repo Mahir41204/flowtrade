@@ -105,7 +105,9 @@ func main() {
 			// classes (see marketdata.AssetFeedSymbols) -- DualMomentumGEM,
 			// PermanentPortfolio and TrendFollowing200SMA trade those rather
 			// than individual stocks, so they need bars collected too.
-			Symbols: append(marketdata.Tickers(), marketdata.AssetFeedSymbols()...),
+			// Deduplicated (see CollectorSymbols) since GOLDBEES now appears
+			// in both lists.
+			Symbols: marketdata.CollectorSymbols(),
 		})
 		collector.Start()
 		defer collector.Stop()
@@ -125,7 +127,7 @@ func main() {
 	// whatever's in models.MarketBar rather than calling Yahoo per-timeframe.
 	deepBackfillCtx, cancelDeepBackfill := context.WithCancel(context.Background())
 	defer cancelDeepBackfill()
-	go marketfeed.DeepBackfill(deepBackfillCtx, yahooClient, append(marketdata.Tickers(), marketdata.AssetFeedSymbols()...))
+	go marketfeed.DeepBackfill(deepBackfillCtx, yahooClient, marketdata.CollectorSymbols())
 
 	// 5d. Background broker reconciliation sweep (internal/reconcile) --
 	// periodically cross-checks local order/position records against

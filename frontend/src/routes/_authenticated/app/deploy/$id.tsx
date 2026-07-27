@@ -1,7 +1,7 @@
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
-import { strategiesApi, brokersApi, automationsApi } from "@/lib/api/resources";
+import { strategiesApi, brokersApi, automationsApi, watchlistApi } from "@/lib/api/resources";
 import { ApiError } from "@/lib/api/http";
 import { useAuthUser } from "@/lib/use-auth";
 import { PageBody, PageHeader, Section } from "@/components/rf/primitives";
@@ -62,6 +62,16 @@ function Deploy() {
     enabled: !!user,
   });
 
+  // The candidate pool this deployment will actually get -- mirrors
+  // engine.ResolveUniverse on the backend, shown here so the answer to "which
+  // stocks will this trade?" is visible before deploying rather than inferred
+  // afterwards from the order book.
+  const { data: watchlist } = useQuery({
+    queryKey: ["watchlist", user?.id],
+    queryFn: () => watchlistApi.list(),
+    enabled: !!user,
+  });
+
   async function submit() {
     if (!user || !strategy) return;
     setSubmitting(true);
@@ -111,8 +121,8 @@ function Deploy() {
                     className={`mt-1 text-xs ${belowMin ? "font-medium text-destructive" : "text-muted-foreground"}`}
                   >
                     {belowMin
-                      ? `Below this strategy's minimum -- raise to at least ${inr(Number(strategy.min_capital), { compact: true })} to deploy.`
-                      : `Min for this strategy: ${inr(Number(strategy.min_capital), { compact: true })}`}
+                      ? `Below this strategy's minimum -- raise to at least ${inr(Number(strategy.min_capital))} to deploy.`
+                      : `Min for this strategy: ${inr(Number(strategy.min_capital))}`}
                   </p>
                 </div>
                 <div>
@@ -242,6 +252,55 @@ function Deploy() {
                 </div>
               </Section>
             )}
+
+            <Section
+              title="Stocks this strategy can trade"
+              subtitle="The candidate pool it ranks over. Which of these it actually buys is the strategy's own decision, made on its criteria."
+            >
+              <div className="p-5">
+                {watchlist === undefined ? (
+                  <p className="text-sm text-muted-foreground">Loading your watchlist…</p>
+                ) : watchlist.length > 0 ? (
+                  <>
+                    <p className="text-sm">
+                      Confined to the{" "}
+                      <span className="font-medium">{watchlist.length} stocks on your watchlist</span>
+                      . It will never open a position outside this list.
+                    </p>
+                    <div className="mt-3 flex flex-wrap gap-1.5">
+                      {watchlist.map((w) => (
+                        <span
+                          key={w.id}
+                          className="rounded-full border border-border bg-surface px-2 py-0.5 text-xs"
+                        >
+                          {w.symbol}
+                        </span>
+                      ))}
+                    </div>
+                    <p className="mt-3 text-xs text-muted-foreground">
+                      Add or remove stocks on the{" "}
+                      <a href="/app/watchlist" className="text-primary hover:underline">
+                        Watchlist page
+                      </a>{" "}
+                      — changes apply to running automations from their next evaluation.
+                    </p>
+                  </>
+                ) : (
+                  <div className="flex items-start gap-2 rounded-md border border-warning/30 bg-warning/5 p-3 text-xs text-warning">
+                    <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+                    <p>
+                      Your watchlist is empty, so this strategy will rank over the entire tracked
+                      universe (all 50 NIFTY constituents plus the Gold ETF). That spreads your
+                      capital thinly and produces a lot of orders.{" "}
+                      <a href="/app/watchlist" className="underline">
+                        Add the stocks you want traded
+                      </a>{" "}
+                      to confine it to those.
+                    </p>
+                  </div>
+                )}
+              </div>
+            </Section>
 
             <Section title="Risk controls">
               <div className="grid gap-4 p-5 md:grid-cols-2">

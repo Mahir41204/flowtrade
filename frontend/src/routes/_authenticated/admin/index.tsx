@@ -188,7 +188,7 @@ function Admin() {
                     <td className="p-4 font-medium">{a.strategies?.name}</td>
                     <td className="p-4 text-xs uppercase">{a.mode}</td>
                     <td className="num p-4 text-right">
-                      {inr(Number(a.capital), { compact: true })}
+                      {inr(Number(a.capital))}
                     </td>
                     <td className="p-4">
                       <span className="rounded-full bg-surface-2 px-2 py-1 text-[10px] uppercase">
@@ -229,7 +229,7 @@ function Admin() {
                     <td
                       className={`num p-4 text-right ${Number(t.pnl) >= 0 ? "text-success" : "text-destructive"}`}
                     >
-                      {inr(Number(t.pnl), { sign: true, compact: true })}
+                      {inr(Number(t.pnl), { sign: true })}
                     </td>
                     <td className="p-4 text-right text-xs text-muted-foreground">
                       {relTime(t.executed_at)}

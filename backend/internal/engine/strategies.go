@@ -145,6 +145,35 @@ func maxInt(a, b int) int {
 	return b
 }
 
+// inUniverse reports whether symbol is one this strategy was actually asked
+// to consider this tick (ctx.Universe -- see ResolveUniverse, and
+// StrategyContext's own doc comment).
+//
+// This replaces the old `!marketdata.IsAssetKey(sym)` guard every
+// exit-cleanup loop below used to use. That guard happened to work only
+// because the four asset-class sleeve keys (NIFTYBEES, GLOBALEQ,
+// LIQUIDBEES, GILT5YBEES) were never reachable through ctx.Universe at all
+// -- so "not an asset key" and "in my universe" were accidentally the same
+// test. GOLDBEES broke that equivalence: it's now BOTH a real per-stock
+// pick a user can watchlist (see NSESymbols' doc comment in market.go) AND
+// still the literal key Permanent Portfolio/Dual Momentum GEM use for their
+// fixed sleeve. A strategy holding its own GOLDBEES position needs to be
+// able to exit it like any other pick when its own criteria say so; a
+// strategy that merely happens to SHARE a portfolio with another
+// automation's GOLDBEES sleeve position must not touch it. Testing universe
+// membership directly gets both right: true for a symbol this strategy
+// actually picked (in its universe, tradeable, exitable), false for
+// anything it was never asked to consider (another automation's holding,
+// whatever the underlying instrument).
+func inUniverse(universe []marketdata.Symbol, symbol string) bool {
+	for _, s := range universe {
+		if s.Ticker == symbol {
+			return true
+		}
+	}
+	return false
+}
+
 // -----------------------------------------------------------------------------
 // STRATEGY 1 -- Cross-Sectional Price Momentum ("12-1 Momentum")
 // -----------------------------------------------------------------------------
@@ -200,7 +229,7 @@ func Momentum12_1(ctx StrategyContext) StrategyResult {
 		})
 	}
 	for sym := range ctx.CurrentPositions {
-		if !selected[sym] && !marketdata.IsAssetKey(sym) {
+		if !selected[sym] && inUniverse(ctx.Universe, sym) {
 			targets = append(targets, TargetPosition{Symbol: sym, TargetWeight: 0,
 				Reason: "Fell out of the top-ranked momentum names at this rebalance", TriggeredRule: "momentum_12_1_exit"})
 		}
@@ -254,7 +283,7 @@ func RSI2MeanReversion(ctx StrategyContext) StrategyResult {
 
 	heldCount := 0
 	for sym := range ctx.CurrentPositions {
-		if !marketdata.IsAssetKey(sym) {
+		if inUniverse(ctx.Universe, sym) {
 			heldCount++
 		}
 	}
@@ -394,7 +423,7 @@ func MagicFormula(ctx StrategyContext) StrategyResult {
 			TriggeredRule: "magic_formula_entry"})
 	}
 	for sym := range ctx.CurrentPositions {
-		if !selected[sym] && !marketdata.IsAssetKey(sym) {
+		if !selected[sym] && inUniverse(ctx.Universe, sym) {
 			targets = append(targets, TargetPosition{Symbol: sym, TargetWeight: 0,
 				Reason: "Fell out of the Magic Formula top ranking at the annual rebalance", TriggeredRule: "magic_formula_exit"})
 		}
@@ -450,7 +479,7 @@ func PiotroskiFScoreStrategy(ctx StrategyContext) StrategyResult {
 			TriggeredRule: "piotroski_entry"})
 	}
 	for sym := range ctx.CurrentPositions {
-		if !selected[sym] && !marketdata.IsAssetKey(sym) {
+		if !selected[sym] && inUniverse(ctx.Universe, sym) {
 			targets = append(targets, TargetPosition{Symbol: sym, TargetWeight: 0,
 				Reason: "No longer in the cheap-and-improving value+quality universe at the annual rebalance", TriggeredRule: "piotroski_exit"})
 		}
@@ -463,10 +492,32 @@ func PiotroskiFScoreStrategy(ctx StrategyContext) StrategyResult {
 // -----------------------------------------------------------------------------
 func SectorRotation(ctx StrategyContext) StrategyResult {
 	topK := ctx.Config.Int("sectorsHeld", 3)
+	// Per-sector stock cap. Without it this strategy bought EVERY stock in
+	// each leading sector -- with Financials alone carrying 9 NIFTY names,
+	// picking 3 sectors could mean 20+ simultaneous positions, which spreads
+	// the account so thin that most orders get rejected for want of capital
+	// and reads as the engine buying indiscriminately. Leadership at the
+	// sector level is this strategy's thesis; which names express it is still
+	// a selection decision, made here on the same relative-strength measure
+	// the sector ranking uses.
+	perSectorCap := ctx.Config.Int("stocksPerSector", 2)
 
 	bySector := map[string][]marketdata.Symbol{}
 	for _, s := range ctx.Universe {
 		bySector[s.Sector] = append(bySector[s.Sector], s)
+	}
+
+	// relStrength is the same combined 3-/6-month trailing return used to
+	// rank sectors, evaluated per stock. Returns ok=false when the symbol has
+	// too little history to score, so it can be skipped rather than ranked
+	// against a zero it didn't earn.
+	relStrength := func(ticker string) (score float64, ok bool) {
+		c := ctx.Candles[ticker]
+		if len(c) < 130 {
+			return 0, false
+		}
+		closes := marketdata.Closes(c)
+		return (marketdata.TrailingReturn(closes, 63, 0) + marketdata.TrailingReturn(closes, 126, 0)) / 2, true
 	}
 
 	type sectorScore struct {
@@ -478,14 +529,11 @@ func SectorRotation(ctx StrategyContext) StrategyResult {
 		var total float64
 		var n int
 		for _, s := range syms {
-			c := ctx.Candles[s.Ticker]
-			if len(c) < 130 {
+			score, ok := relStrength(s.Ticker)
+			if !ok {
 				continue
 			}
-			closes := marketdata.Closes(c)
-			r3 := marketdata.TrailingReturn(closes, 63, 0)
-			r6 := marketdata.TrailingReturn(closes, 126, 0)
-			total += (r3 + r6) / 2
+			total += score
 			n++
 		}
 		if n == 0 {
@@ -502,17 +550,43 @@ func SectorRotation(ctx StrategyContext) StrategyResult {
 	selected := map[string]bool{}
 	var targets []TargetPosition
 	for _, sc := range scores {
-		syms := bySector[sc.sector]
-		perStock := sectorWeight / float64(maxInt(1, len(syms)))
-		for _, s := range syms {
-			selected[s.Ticker] = true
-			targets = append(targets, TargetPosition{Symbol: s.Ticker, TargetWeight: perStock,
-				Reason:        fmt.Sprintf("%s sector ranked in the top %d by combined 3-/6-month relative return (avg +%.1f%%)", sc.sector, topK, sc.score),
-				TriggeredRule: "sector_rotation_entry"})
+		type stockScore struct {
+			ticker string
+			score  float64
+		}
+		var ranked []stockScore
+		for _, s := range bySector[sc.sector] {
+			score, ok := relStrength(s.Ticker)
+			if !ok {
+				continue
+			}
+			ranked = append(ranked, stockScore{s.Ticker, score})
+		}
+		sort.Slice(ranked, func(i, j int) bool { return ranked[i].score > ranked[j].score })
+		if perSectorCap > 0 && len(ranked) > perSectorCap {
+			ranked = ranked[:perSectorCap]
+		}
+		if len(ranked) == 0 {
+			continue
+		}
+
+		perStock := sectorWeight / float64(len(ranked))
+		for rank, r := range ranked {
+			selected[r.ticker] = true
+			targets = append(targets, TargetPosition{Symbol: r.ticker, TargetWeight: perStock,
+				Reason: fmt.Sprintf("%s sector ranked in the top %d by combined 3-/6-month relative return (avg +%.1f%%), and %s is the #%d strongest name within it (+%.1f%%)",
+					sc.sector, topK, sc.score, r.ticker, rank+1, r.score),
+				TriggeredRule: "sector_rotation_entry",
+				Features: map[string]float64{
+					"sector_score":     sc.score,
+					"stock_score":      r.score,
+					"rank_in_sector":   float64(rank + 1),
+					"stocks_in_sector": float64(len(ranked)),
+				}})
 		}
 	}
 	for sym := range ctx.CurrentPositions {
-		if !selected[sym] && !marketdata.IsAssetKey(sym) {
+		if !selected[sym] && inUniverse(ctx.Universe, sym) {
 			targets = append(targets, TargetPosition{Symbol: sym, TargetWeight: 0,
 				Reason: "This position's sector fell out of the top-ranked leadership group at this month's rebalance", TriggeredRule: "sector_rotation_exit"})
 		}
@@ -566,7 +640,7 @@ func LowVolatilityFactor(ctx StrategyContext) StrategyResult {
 			TriggeredRule: "low_vol_entry"})
 	}
 	for sym := range ctx.CurrentPositions {
-		if !selected[sym] && !marketdata.IsAssetKey(sym) {
+		if !selected[sym] && inUniverse(ctx.Universe, sym) {
 			targets = append(targets, TargetPosition{Symbol: sym, TargetWeight: 0,
 				Reason: "No longer in the low-volatility basket at this rebalance", TriggeredRule: "low_vol_exit"})
 		}

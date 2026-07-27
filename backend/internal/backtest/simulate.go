@@ -27,6 +27,7 @@ func lastClose(candles []marketdata.Candle) float64 {
 func simulate(
 	stratFn engine.StrategyFunc,
 	strategyCfg engine.StrategyConfig,
+	universe []marketdata.Symbol,
 	dayCandles []map[string][]marketdata.Candle,
 	days []time.Time,
 	startIdx, endIdx int,
@@ -43,7 +44,7 @@ func simulate(
 		candles := dayCandles[i]
 
 		ctx := engine.StrategyContext{
-			Universe:         marketdata.NSESymbols,
+			Universe:         universe,
 			Candles:          candles,
 			CurrentPositions: positions,
 			Config:           strategyCfg,

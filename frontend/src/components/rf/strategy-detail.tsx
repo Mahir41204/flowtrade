@@ -143,7 +143,7 @@ export function StrategyDetailBody({ strategyId }: { strategyId: string }) {
               <div>
                 <p className="font-medium">Risk profile</p>
                 <p className="text-xs text-muted-foreground capitalize">
-                  {strategy.risk_level} · min capital {inr(Number(strategy.min_capital), { compact: true })}
+                  {strategy.risk_level} · min capital {inr(Number(strategy.min_capital))}
                 </p>
               </div>
             </div>

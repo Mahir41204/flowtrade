@@ -293,6 +293,9 @@ export interface Automation {
   started_at: string;
   last_tick_at: string | null;
   last_rebalance_at: string | null;
+  /** Set when the engine has stopped opening NEW positions (exits still run) — today only the insufficient-balance gate. */
+  entries_halted_at: string | null;
+  entries_halted_reason: string;
   strategies: Strategy;
 }
 
@@ -327,6 +330,10 @@ export interface TradeExplanation {
   algoId?: string;
   executionTs?: string;
   source?: string;
+  /** Which candidate pool the strategy ranked over: "watchlist" or "nifty50" (see engine.ResolveUniverse). */
+  universeSource?: string;
+  universeSize?: number;
+  brokerOrderId?: string;
 }
 
 export interface Trade {

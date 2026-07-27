@@ -7,6 +7,7 @@ import (
 	"ruleforge/internal/marketdata"
 	"ruleforge/internal/models"
 	"ruleforge/internal/notify"
+	"time"
 
 	"github.com/google/uuid"
 )
@@ -221,6 +222,10 @@ func auditAndReturn(req EvalRequest, d Decision) Decision {
 		}
 	}
 
+	// Checked BEFORE the event below is written, so the event this call is
+	// about doesn't count as its own prior occurrence.
+	alreadyReported := !d.Approved && rejectionAlreadyNotifiedToday(req, ruleTriggered)
+
 	database.DB.Create(&models.RiskEvent{
 		ID:            uuid.New(),
 		UserID:        req.Automation.UserID,
@@ -235,10 +240,33 @@ func auditAndReturn(req EvalRequest, d Decision) Decision {
 		Payload:       string(stagesJSON),
 	})
 
-	if !d.Approved {
+	// One notification per automation/symbol/rule per day. The risk_events
+	// row above is still written every single time -- the audit trail stays
+	// complete, this only stops the notification feed. A rejection cause is
+	// usually a standing condition (a sector at its cap, a cash floor that
+	// hasn't moved), so re-telling the user on every evaluation buries the
+	// one-off rejections that actually warrant reading.
+	if !d.Approved && !alreadyReported {
 		notify.Create(req.Automation.UserID, "trade_rejected",
 			fmt.Sprintf("Trade rejected: %s", req.Signal.Symbol), d.Reason, "")
 	}
 
 	return d
+}
+
+// rejectionAlreadyNotifiedToday reports whether this automation has already
+// recorded a rejection for the same symbol and rule today.
+func rejectionAlreadyNotifiedToday(req EvalRequest, ruleTriggered string) bool {
+	startOfDay := time.Now().Truncate(24 * time.Hour)
+	var count int64
+	err := database.DB.Model(&models.RiskEvent{}).
+		Where("automation_id = ? AND symbol = ? AND rule_triggered = ? AND decision = ? AND created_at >= ?",
+			req.Automation.ID, req.Signal.Symbol, ruleTriggered, "rejected", startOfDay).
+		Limit(1).Count(&count).Error
+	if err != nil {
+		// Fail open: a failed dedupe read must not swallow a notification
+		// the user might genuinely need to see.
+		return false
+	}
+	return count > 0
 }

@@ -2,9 +2,10 @@ import { createFileRoute } from "@tanstack/react-router";
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { tradesApi } from "@/lib/api/resources";
+import { strategyOf, todaysActivity } from "@/lib/trades";
 import { useAuthUser } from "@/lib/use-auth";
 import { PageBody, PageHeader, Section, Empty } from "@/components/rf/primitives";
-import { inr, relTime } from "@/lib/format";
+import { inr, price, dateTime } from "@/lib/format";
 import { X } from "lucide-react";
 
 export const Route = createFileRoute("/_authenticated/app/trades")({
@@ -29,6 +30,21 @@ function Trades() {
   const selectedTrade = filtered.find((t) => t.id === selected);
   const exp = selectedTrade?.explanation;
 
+  // Realized P&L across the filtered set, split into its two halves rather
+  // than shown only as a net figure. Every closing trade carries a signed
+  // pnl, so the net below IS after losses are deducted -- showing the gross
+  // sides alongside it is what makes that visible instead of something the
+  // user has to take on trust.
+  const grossProfit = filtered.reduce((s, t) => (Number(t.pnl) > 0 ? s + Number(t.pnl) : s), 0);
+  const grossLoss = filtered.reduce((s, t) => (Number(t.pnl) < 0 ? s + Number(t.pnl) : s), 0);
+  const netPnl = grossProfit + grossLoss;
+  const closingTrades = filtered.filter((t) => Number(t.pnl) !== 0).length;
+
+  // Counted off the UNFILTERED list on purpose: this answers "how much did
+  // the engine do today", which a side or mode filter would quietly
+  // understate.
+  const today = todaysActivity(trades ?? []);
+
   return (
     <>
       <PageHeader
@@ -36,6 +52,54 @@ function Trades() {
         subtitle="Every trade the engine made, with a full explanation."
       />
       <PageBody>
+        <Section
+          title="Executed today"
+          subtitle={`${today.trades.length} trade${today.trades.length === 1 ? "" : "s"} across ${today.byStrategy.length} source${today.byStrategy.length === 1 ? "" : "s"} — a high total spread over many strategies is not the same as one strategy overtrading.`}
+        >
+          <div className="grid gap-4 p-5 md:grid-cols-3">
+            <div className="rounded-lg border border-border bg-surface p-4">
+              <p className="text-xs uppercase text-muted-foreground">Total trades today</p>
+              <p className="num mt-1 text-2xl font-semibold">{today.trades.length}</p>
+            </div>
+            <div className="rounded-lg border border-border bg-surface p-4">
+              <p className="text-xs uppercase text-muted-foreground">Buys</p>
+              <p className="num mt-1 text-2xl font-semibold text-success">{today.buys}</p>
+            </div>
+            <div className="rounded-lg border border-border bg-surface p-4">
+              <p className="text-xs uppercase text-muted-foreground">Sells</p>
+              <p className="num mt-1 text-2xl font-semibold text-destructive">{today.sells}</p>
+            </div>
+          </div>
+          {today.byStrategy.length > 0 ? (
+            <div className="overflow-x-auto border-t border-border">
+              <table className="w-full text-sm">
+                <thead className="text-xs uppercase text-muted-foreground">
+                  <tr>
+                    <th className="px-5 py-2 text-left">Strategy</th>
+                    <th className="px-5 py-2 text-right">Buys</th>
+                    <th className="px-5 py-2 text-right">Sells</th>
+                    <th className="px-5 py-2 text-right">Total</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-border">
+                  {today.byStrategy.map((r) => (
+                    <tr key={r.name}>
+                      <td className="px-5 py-2">{r.name}</td>
+                      <td className="num px-5 py-2 text-right text-success">{r.buys}</td>
+                      <td className="num px-5 py-2 text-right text-destructive">{r.sells}</td>
+                      <td className="num px-5 py-2 text-right font-medium">{r.total}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ) : (
+            <p className="border-t border-border px-5 py-4 text-sm text-muted-foreground">
+              No trades executed today yet.
+            </p>
+          )}
+        </Section>
+
         <div className="flex items-center gap-2 text-sm">
           <select
             value={modeFilter}
@@ -58,19 +122,51 @@ function Trades() {
           </select>
         </div>
 
-        <Section title={`${filtered.length} trades`}>
+        <div className="grid gap-4 md:grid-cols-3">
+          <div className="rounded-xl border border-border bg-card p-5">
+            <p className="text-xs uppercase text-muted-foreground">Gross profit</p>
+            <p className="num mt-2 text-xl font-semibold text-success">
+              {inr(grossProfit, { sign: true })}
+            </p>
+            <p className="mt-1 text-xs text-muted-foreground">Winning trades only</p>
+          </div>
+          <div className="rounded-xl border border-border bg-card p-5">
+            <p className="text-xs uppercase text-muted-foreground">Gross loss</p>
+            <p className="num mt-2 text-xl font-semibold text-destructive">{inr(grossLoss)}</p>
+            <p className="mt-1 text-xs text-muted-foreground">Losing trades only</p>
+          </div>
+          <div className="rounded-xl border border-primary/40 bg-card p-5">
+            <p className="text-xs uppercase text-muted-foreground">Net realized P/L</p>
+            <p
+              className={`num mt-2 text-xl font-semibold ${netPnl >= 0 ? "text-success" : "text-destructive"}`}
+            >
+              {inr(netPnl, { sign: true })}
+            </p>
+            <p className="mt-1 text-xs text-muted-foreground">
+              Profit minus loss, across {closingTrades} closing trade
+              {closingTrades === 1 ? "" : "s"}
+            </p>
+          </div>
+        </div>
+
+        <Section
+          title={`${filtered.length} trades`}
+          subtitle="Buys show the price paid; sells show the price received and the P/L realized against average cost."
+        >
           {filtered.length > 0 ? (
             <div className="overflow-x-auto">
               <table className="w-full text-sm">
                 <thead className="text-xs uppercase text-muted-foreground">
                   <tr>
+                    <th className="px-5 py-3 text-left">Date &amp; time</th>
                     <th className="px-5 py-3 text-left">Symbol</th>
+                    <th className="px-5 py-3 text-left">Strategy</th>
                     <th className="px-5 py-3">Side</th>
                     <th className="px-5 py-3 text-right">Qty</th>
                     <th className="px-5 py-3 text-right">Price</th>
-                    <th className="px-5 py-3 text-right">P/L</th>
+                    <th className="px-5 py-3 text-right">Trade value</th>
+                    <th className="px-5 py-3 text-right">Realized P/L</th>
                     <th className="px-5 py-3">Mode</th>
-                    <th className="px-5 py-3 text-right">When</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-border">
@@ -80,26 +176,33 @@ function Trades() {
                       onClick={() => setSelected(t.id)}
                       className="cursor-pointer hover:bg-surface-2"
                     >
+                      <td className="num whitespace-nowrap px-5 py-3 text-xs text-muted-foreground">
+                        {dateTime(t.executed_at)}
+                      </td>
                       <td className="px-5 py-3 font-medium">{t.symbol}</td>
+                      <td className="px-5 py-3 text-xs">{strategyOf(t)}</td>
                       <td
                         className={`px-5 py-3 uppercase ${t.side === "buy" ? "text-success" : "text-destructive"}`}
                       >
                         {t.side}
                       </td>
                       <td className="num px-5 py-3 text-right">{Number(t.qty)}</td>
-                      <td className="num px-5 py-3 text-right">₹{Number(t.price).toFixed(2)}</td>
+                      <td className="num px-5 py-3 text-right">
+                        <span className="text-[10px] uppercase text-muted-foreground">
+                          {t.side === "buy" ? "bought @ " : "sold @ "}
+                        </span>
+                        {price(Number(t.price))}
+                      </td>
+                      <td className="num px-5 py-3 text-right">
+                        {inr(Number(t.qty) * Number(t.price))}
+                      </td>
                       <td
                         className={`num px-5 py-3 text-right ${Number(t.pnl) >= 0 ? "text-success" : "text-destructive"}`}
                       >
-                        {Number(t.pnl) === 0
-                          ? "—"
-                          : inr(Number(t.pnl), { sign: true, compact: true })}
+                        {Number(t.pnl) === 0 ? "—" : inr(Number(t.pnl), { sign: true })}
                       </td>
                       <td className="px-5 py-3 text-xs uppercase text-muted-foreground">
                         {t.mode.replace("_", "-")}
-                      </td>
-                      <td className="px-5 py-3 text-right text-xs text-muted-foreground">
-                        {relTime(t.executed_at)}
                       </td>
                     </tr>
                   ))}
@@ -123,11 +226,17 @@ function Trades() {
               onClick={(e) => e.stopPropagation()}
               className="w-full max-w-lg rounded-xl border border-border bg-card p-6"
             >
-              <div className="mb-4 flex items-center justify-between">
-                <p className="text-lg font-semibold">
-                  {selectedTrade.side.toUpperCase()} {Number(selectedTrade.qty)}{" "}
-                  {selectedTrade.symbol} @ ₹{Number(selectedTrade.price).toFixed(2)}
-                </p>
+              <div className="mb-4 flex items-start justify-between">
+                <div>
+                  <p className="text-lg font-semibold">
+                    {selectedTrade.side.toUpperCase()} {Number(selectedTrade.qty)}{" "}
+                    {selectedTrade.symbol} @ {price(Number(selectedTrade.price))}
+                  </p>
+                  <p className="num mt-0.5 text-xs text-muted-foreground">
+                    {dateTime(selectedTrade.executed_at)} ·{" "}
+                    {inr(Number(selectedTrade.qty) * Number(selectedTrade.price))} total
+                  </p>
+                </div>
                 <button onClick={() => setSelected(null)}>
                   <X className="h-5 w-5" />
                 </button>
@@ -135,7 +244,15 @@ function Trades() {
               <div className="space-y-4 text-sm">
                 <div>
                   <p className="text-xs uppercase text-muted-foreground">Strategy</p>
-                  <p>{exp.strategy ?? "Manual"}</p>
+                  <p>{strategyOf(selectedTrade)}</p>
+                  {exp.universeSource && (
+                    <p className="mt-0.5 text-xs text-muted-foreground">
+                      Selected from{" "}
+                      {exp.universeSource === "watchlist"
+                        ? `your watchlist${exp.universeSize ? ` (${exp.universeSize} stocks)` : ""}`
+                        : "the full tracked universe (NIFTY 50 + the Gold ETF) — add symbols to your watchlist to narrow this"}
+                    </p>
+                  )}
                 </div>
                 <div>
                   <p className="text-xs uppercase text-muted-foreground">Why this trade</p>
@@ -179,11 +296,11 @@ function Trades() {
                   <span
                     className={`num ${Number(selectedTrade.pnl) >= 0 ? "text-success" : "text-destructive"}`}
                   >
-                    {inr(Number(selectedTrade.pnl), { sign: true })}
+                    {Number(selectedTrade.pnl) === 0
+                      ? "— (opening trade, P/L realizes on exit)"
+                      : inr(Number(selectedTrade.pnl), { sign: true })}
                   </span>
-                  {exp.executionTs && (
-                    <> · executed {new Date(exp.executionTs).toLocaleString("en-IN")}</>
-                  )}
+                  {exp.executionTs && <> · executed {dateTime(exp.executionTs)}</>}
                 </div>
               </div>
             </div>

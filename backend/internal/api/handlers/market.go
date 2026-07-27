@@ -30,7 +30,8 @@ func validSymbols(raw []string) ([]string, []string) {
 }
 
 // GetSymbols handles GET /api/market/symbols -- static metadata (ticker,
-// display name, sector) for the tracked NIFTY 50 universe. No upstream call
+// display name, sector) for the tracked NSE universe (NIFTY 50 + the Gold
+// ETF, see marketdata.NSESymbols). No upstream call
 // and no quote/price data on purpose: this is for UI lookups that need a
 // name or sector without pulling a live price (sector allocation charts,
 // watchlist/search labels), so it stays cheap and doesn't imply freshness it

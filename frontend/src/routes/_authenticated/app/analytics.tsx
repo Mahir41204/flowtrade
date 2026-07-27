@@ -54,9 +54,19 @@ function Analytics() {
   });
 
   const t = trades ?? [];
-  const totalPnl = t.reduce((s, x) => s + Number(x.pnl), 0);
+  // Gross profit and gross loss are shown alongside the net rather than
+  // instead of it. Trade.pnl is signed per closing trade, so summing it
+  // already deducts losses -- but "Realized P/L: +₹4,120" alone doesn't say
+  // whether that's ₹4,120 of pure profit or ₹18,000 of wins against ₹13,880
+  // of losses, and those are very different results.
+  const grossProfit = t.reduce((s, x) => (Number(x.pnl) > 0 ? s + Number(x.pnl) : s), 0);
+  const grossLoss = t.reduce((s, x) => (Number(x.pnl) < 0 ? s + Number(x.pnl) : s), 0);
+  const totalPnl = grossProfit + grossLoss;
   const winners = t.filter((x) => Number(x.pnl) > 0).length;
   const losers = t.filter((x) => Number(x.pnl) < 0).length;
+  // Gross profit divided by gross loss -- above 1.0 means wins outweigh
+  // losses. Undefined with no losses yet, which reads honestly as "—".
+  const profitFactor = grossLoss < 0 ? grossProfit / Math.abs(grossLoss) : null;
   const winRate = winners + losers > 0 ? (winners / (winners + losers)) * 100 : 0;
   const avgWin =
     winners > 0
@@ -110,15 +120,33 @@ function Analytics() {
     <>
       <PageHeader title="Analytics" subtitle="Performance, risk exposure, and behavioral stats." />
       <PageBody>
-        <div className="grid gap-4 md:grid-cols-4">
+        <div className="grid gap-4 md:grid-cols-3">
           <div className="rounded-xl border border-border bg-card p-5">
-            <p className="text-xs uppercase text-muted-foreground">Realized P/L</p>
+            <p className="text-xs uppercase text-muted-foreground">Gross profit</p>
+            <p className="num mt-2 text-2xl font-semibold text-success">
+              {inr(grossProfit, { sign: true })}
+            </p>
+            <p className="mt-1 text-xs text-muted-foreground">{winners} winning trades</p>
+          </div>
+          <div className="rounded-xl border border-border bg-card p-5">
+            <p className="text-xs uppercase text-muted-foreground">Gross loss</p>
+            <p className="num mt-2 text-2xl font-semibold text-destructive">{inr(grossLoss)}</p>
+            <p className="mt-1 text-xs text-muted-foreground">{losers} losing trades</p>
+          </div>
+          <div className="rounded-xl border border-primary/40 bg-card p-5">
+            <p className="text-xs uppercase text-muted-foreground">Net realized P/L</p>
             <p
               className={`num mt-2 text-2xl font-semibold ${totalPnl >= 0 ? "text-success" : "text-destructive"}`}
             >
-              {inr(totalPnl, { sign: true, compact: true })}
+              {inr(totalPnl, { sign: true })}
+            </p>
+            <p className="mt-1 text-xs text-muted-foreground">
+              Gross profit minus gross loss — losses already deducted
             </p>
           </div>
+        </div>
+
+        <div className="grid gap-4 md:grid-cols-4">
           <div className="rounded-xl border border-border bg-card p-5">
             <p className="text-xs uppercase text-muted-foreground">Win rate</p>
             <p className="num mt-2 text-2xl font-semibold">{pct(winRate, 1, false)}</p>
@@ -127,15 +155,24 @@ function Analytics() {
             </p>
           </div>
           <div className="rounded-xl border border-border bg-card p-5">
+            <p className="text-xs uppercase text-muted-foreground">Profit factor</p>
+            <p className="num mt-2 text-2xl font-semibold">
+              {profitFactor === null ? "—" : profitFactor.toFixed(2)}
+            </p>
+            <p className="text-xs text-muted-foreground">
+              {profitFactor === null ? "No losing trades yet" : "Gross profit ÷ gross loss"}
+            </p>
+          </div>
+          <div className="rounded-xl border border-border bg-card p-5">
             <p className="text-xs uppercase text-muted-foreground">Avg win</p>
             <p className="num mt-2 text-2xl font-semibold text-success">
-              {inr(avgWin, { sign: true, compact: true })}
+              {inr(avgWin, { sign: true })}
             </p>
           </div>
           <div className="rounded-xl border border-border bg-card p-5">
             <p className="text-xs uppercase text-muted-foreground">Avg loss</p>
             <p className="num mt-2 text-2xl font-semibold text-destructive">
-              {inr(avgLoss, { sign: true, compact: true })}
+              {inr(avgLoss, { sign: true })}
             </p>
           </div>
         </div>
@@ -167,7 +204,7 @@ function Analytics() {
                         borderRadius: 8,
                         fontSize: 12,
                       }}
-                      formatter={(v: number) => [inr(v, { sign: true, compact: true }), "P/L"]}
+                      formatter={(v: number) => [inr(v, { sign: true }), "P/L"]}
                     />
                     <Bar dataKey="pnl" fill="oklch(0.78 0.13 170)" radius={[4, 4, 0, 0]} />
                   </BarChart>
@@ -203,7 +240,7 @@ function Analytics() {
                         borderRadius: 8,
                         fontSize: 12,
                       }}
-                      formatter={(v: number) => inr(v, { compact: true })}
+                      formatter={(v: number) => inr(v)}
                     />
                   </PieChart>
                 </ResponsiveContainer>

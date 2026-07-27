@@ -112,6 +112,21 @@ func buildUniverseCandles() map[string][]marketdata.Candle {
 	}
 
 	for _, a := range marketdata.AssetClasses {
+		// Already loaded above -- true today only for AssetGold, whose Key
+		// ("GOLDBEES") deliberately matches an NSESymbols ticker (see that
+		// var's doc comment). Skipping here matters, not just saves a
+		// redundant fetch: the NSESymbols loop already gave this key
+		// correct STOCK semantics (abstain on thin history, never fabricate
+		// a series for an individual name -- see checkDataGate's own
+		// reasoning). Falling through to this loop's synthetic-fallback
+		// branch below would silently overwrite that with a random walk
+		// the moment real history is thin, which is exactly the failure
+		// mode the stock path exists to avoid -- it's just normally only a
+		// risk for the fixed-allocation sleeves this loop is meant for,
+		// where an empty leg is worse than a plausible one.
+		if _, loaded := out[a.Key]; loaded {
+			continue
+		}
 		bars, err := marketfeed.LoadBars(a.FeedSymbol, dailyBarInterval, 400)
 		if err != nil {
 			zap.L().Debug("engine: failed to load stored bars for asset class",
@@ -268,7 +283,21 @@ func loadOrCreatePortfolio(auto models.Automation) (models.Portfolio, error) {
 
 func (s *SimulationRuntime) tick() {
 	var automations []models.Automation
-	if err := database.DB.Preload("Strategy").Where("status = ?", "running").Find(&automations).Error; err != nil {
+	// mode != 'live' matters, not just filters noise: LiveRuntime (live.go)
+	// separately evaluates every "live" automation on its own 60s loop and
+	// places REAL broker orders for it. Without this exclusion, a "live"
+	// automation was ALSO picked up here and given a fabricated fill at the
+	// reference price every ~8s -- writing fake Position/Portfolio/Trade
+	// rows under the same mode="live" that risk.CheckRiskBudget's deployed-
+	// capital sum (internal/risk/budget.go) reads from indiscriminately.
+	// That mixes phantom simulated trades into the same figure real order
+	// sizing depends on, and populates a local Portfolio row for "live"
+	// that has nothing to do with the broker's actual account -- exactly
+	// what LiveRuntime's own doc comment says must never happen ("Positions
+	// /cash for a live automation are never simulated locally"). paper and
+	// live_sim both stay on this simulated path; only real-money "live" is
+	// LiveRuntime's exclusively.
+	if err := database.DB.Preload("Strategy").Where("status = ? AND mode != ?", "running", "live").Find(&automations).Error; err != nil {
 		s.logger.Error("Failed to fetch running automations", zap.Error(err))
 		return
 	}
@@ -315,6 +344,19 @@ func (s *SimulationRuntime) tick() {
 			continue
 		}
 
+		cfg := ParseStrategyConfig(auto.Strategy.Config)
+
+		// Pacing gate, checked before any work is done for this automation --
+		// including before its universe and portfolio are read. Strategies
+		// decide from daily bars, so evaluating one every 8 seconds cannot
+		// surface new information; it only manufactures orders. See
+		// pacing.go's defaultMinDecisionMinutes. Note this leaves LastTickAt
+		// untouched on a skip, so it means "last evaluated", not "last seen
+		// by the loop".
+		if !dueForEvaluation(auto, cfg, now) {
+			continue
+		}
+
 		riskSettings := loadRiskSettings(auto.UserID)
 		risk.ApplyRiskConfigOverrides(&riskSettings, auto.RiskConfig)
 
@@ -335,9 +377,15 @@ func (s *SimulationRuntime) tick() {
 			posMap[p.Symbol] = p
 		}
 
-		cfg := ParseStrategyConfig(auto.Strategy.Config)
+		// The stocks this automation is allowed to consider, which is not the
+		// same thing as the ones it will trade -- see ResolveUniverse. The
+		// full index is still what's passed to the Risk Engine below, because
+		// its sector/correlation checks must classify positions the user has
+		// since removed from their watchlist, not silently exclude them.
+		universe, universeSource := ResolveUniverse(auto.UserID)
+
 		ctx := StrategyContext{
-			Universe:         marketdata.NSESymbols,
+			Universe:         universe,
 			Candles:          universeCandles,
 			CurrentPositions: posMap,
 			Config:           cfg,
@@ -357,9 +405,54 @@ func (s *SimulationRuntime) tick() {
 			continue
 		}
 
+		// Funding gate. Evaluated once per automation per evaluation, before
+		// any entry signal is pushed at the Risk Engine, so an account that
+		// has run out of money goes quiet instead of generating a rejection
+		// per symbol per evaluation. Exits are unaffected -- see
+		// checkEntryFunding.
+		entriesAllowed, haltReason := checkEntryFunding(auto, portfolio, riskSettings)
+		applyEntryHalt(&auto, !entriesAllowed, haltReason, now)
+
+		// Exits first: cash they free is available to entries in the same
+		// pass, and an exit must never lose its slot to an entry cap.
+		exits, entries := splitTargets(result.Targets, posMap)
+		ordered := exits
+		entryStart := len(exits)
+		if entriesAllowed {
+			cooling := symbolsInCooldown(auto.ID, symbolCooldown(cfg), now)
+			entryCap := maxNewEntries(cfg)
+			opened := 0
+			for _, e := range entries {
+				_, held := posMap[e.Symbol]
+				if !held {
+					if cooling[e.Symbol] {
+						continue // traded too recently -- see defaultSymbolCooldownMinutes
+					}
+					if entryCap > 0 && opened >= entryCap {
+						break // build into the rest on later evaluations
+					}
+					opened++
+				}
+				ordered = append(ordered, e)
+			}
+		}
+
 		actedThisTick := false
 
-		for _, target := range result.Targets {
+		for i, target := range ordered {
+			// Re-checked per entry, not just once above: fills earlier in this
+			// same pass have already moved portfolio.Cash. Without this, an
+			// automation that runs out of money halfway down its candidate
+			// list would push every remaining name at the Risk Engine only to
+			// have each rejected for the same reason. Exits (everything before
+			// entryStart) are never subject to it.
+			if i >= entryStart {
+				if ok, reason := checkEntryFunding(auto, portfolio, riskSettings); !ok {
+					applyEntryHalt(&auto, true, reason, now)
+					break
+				}
+			}
+
 			signal := risk.Signal{
 				Symbol:            target.Symbol,
 				PreliminaryWeight: target.TargetWeight,
@@ -405,13 +498,22 @@ func (s *SimulationRuntime) tick() {
 					ID: uuid.New(), UserID: auto.UserID, AutomationID: &auto.ID, Mode: auto.Mode,
 					Symbol: target.Symbol, Side: guessSide, OrderType: "market", Qty: 0,
 					Status: "rejected", Reason: decision.Reason, RiskEval: string(riskEvalJSON),
-					IdempotencyKey: idempotencyKey("engine-reject", auto.ID, target.Symbol, guessSide, now),
+					// Day-bucketed, not per-nanosecond: a standing condition
+					// records one rejection, not one per evaluation. See
+					// pacing.go's rejectionKey.
+					IdempotencyKey: rejectionKey(auto.ID, target.Symbol, guessSide, target.TriggeredRule, now),
 				}
-				database.DB.Clauses(clause.OnConflict{DoNothing: true}).Create(&rejected)
+				res := database.DB.Clauses(clause.OnConflict{DoNothing: true}).Create(&rejected)
 
 				journal.Outcome = "rejected"
 				journal.RiskReason = decision.Reason
-				journal.OrderID = &rejected.ID
+				if res.RowsAffected > 0 {
+					// Only link when a row was actually written -- with the
+					// day-bucketed key above, a repeat rejection collides and
+					// inserts nothing, and pointing the journal at an ID that
+					// was never persisted would be worse than leaving it null.
+					journal.OrderID = &rejected.ID
+				}
 				recordDecision(journal)
 				continue
 			}
@@ -487,14 +589,16 @@ func (s *SimulationRuntime) tick() {
 			database.DB.Save(&portfolio)
 
 			explanation, _ := json.Marshal(map[string]interface{}{
-				"strategy":      auto.Strategy.Name,
-				"reason":        target.Reason,
-				"triggeredRule": target.TriggeredRule,
-				"sizingModel":   decision.SizingModel,
-				"sizingReason":  decision.SizingReason,
-				"algoId":        decision.AlgoID,
-				"riskStages":    decision.Stages,
-				"executionTs":   time.Now().Format(time.RFC3339),
+				"strategy":       auto.Strategy.Name,
+				"reason":         target.Reason,
+				"triggeredRule":  target.TriggeredRule,
+				"sizingModel":    decision.SizingModel,
+				"sizingReason":   decision.SizingReason,
+				"algoId":         decision.AlgoID,
+				"riskStages":     decision.Stages,
+				"universeSource": universeSource,
+				"universeSize":   len(universe),
+				"executionTs":    time.Now().Format(time.RFC3339),
 			})
 			// IntendedPrice equals Price here because this engine fills at the
 			// reference price by construction -- there is no order book to slip

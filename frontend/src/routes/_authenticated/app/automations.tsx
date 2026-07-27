@@ -5,8 +5,8 @@ import { ApiError } from "@/lib/api/http";
 import { useAuthUser } from "@/lib/use-auth";
 import { PageBody, PageHeader, Section, Empty } from "@/components/rf/primitives";
 import { Button } from "@/components/ui/button";
-import { Bot, Pause, Play, Square } from "lucide-react";
-import { inr, relTime } from "@/lib/format";
+import { AlertTriangle, Bot, Pause, Play, Square } from "lucide-react";
+import { inr, relTime, dateTime } from "@/lib/format";
 import { toast } from "sonner";
 
 export const Route = createFileRoute("/_authenticated/app/automations")({
@@ -63,9 +63,26 @@ function Automations() {
                       <p className="text-xs text-muted-foreground">
                         {a.strategies?.category} ·{" "}
                         {a.mode === "paper" ? "Paper" : a.mode === "live" ? "Live" : "Live-sim"} ·{" "}
-                        {inr(Number(a.capital), { compact: true })} · started{" "}
+                        {inr(Number(a.capital))} · started{" "}
                         {relTime(a.started_at)}
                       </p>
+                      {a.last_tick_at && (
+                        <p className="num text-xs text-muted-foreground">
+                          Last evaluated {dateTime(a.last_tick_at)}
+                        </p>
+                      )}
+                      {/* The engine can stop opening positions while still
+                          running and still exiting -- without this the
+                          automation just looks inexplicably idle. */}
+                      {a.entries_halted_at && (
+                        <p className="mt-1 flex items-start gap-1.5 rounded-md bg-warning/10 px-2 py-1 text-xs text-warning">
+                          <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                          <span>
+                            <span className="font-medium">New trades paused:</span>{" "}
+                            {a.entries_halted_reason}
+                          </span>
+                        </p>
+                      )}
                     </div>
                   </div>
                   <div className="flex items-center gap-2">

@@ -1,3 +1,13 @@
+/**
+ * Money, always exact by default.
+ *
+ * `compact` (₹1.8K / ₹2.4L / ₹1.2Cr) is deliberately opt-in and reserved for
+ * places where a number is a tick mark rather than a figure -- chart axes,
+ * where the alternative is overlapping labels. Anywhere a user reads a P&L,
+ * a balance, or a fill, they get the full rupee amount: "₹1.8K" hides
+ * whether that was ₹1,750 or ₹1,849, and that difference is the whole point
+ * of the number.
+ */
 export function inr(n: number, opts: { compact?: boolean; sign?: boolean } = {}): string {
   if (!isFinite(n)) return "—";
   const sign = opts.sign && n > 0 ? "+" : "";
@@ -11,6 +21,22 @@ export function inr(n: number, opts: { compact?: boolean; sign?: boolean } = {})
   return `${sign}₹${n.toLocaleString("en-IN", { maximumFractionDigits: 2 })}`;
 }
 
+/**
+ * A traded price, always to the paisa.
+ *
+ * Distinct from `inr` on purpose: `inr` trims trailing zeros (₹1,50,000, not
+ * ₹1,50,000.00) which reads better for balances and P&L, but a fill price is
+ * quoted to two decimals and "₹1,847.5" looks like a truncation rather than
+ * a price.
+ */
+export function price(n: number): string {
+  if (!isFinite(n)) return "—";
+  return `₹${n.toLocaleString("en-IN", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  })}`;
+}
+
 export function pct(n: number, digits = 2, sign = true): string {
   if (!isFinite(n)) return "—";
   const s = sign && n > 0 ? "+" : "";
@@ -20,6 +46,47 @@ export function pct(n: number, digits = 2, sign = true): string {
 export function num(n: number, digits = 2): string {
   if (!isFinite(n)) return "—";
   return n.toLocaleString("en-IN", { maximumFractionDigits: digits });
+}
+
+/**
+ * Absolute date and time, to the second, in the viewer's local zone.
+ *
+ * Timestamps are stored UTC (see CLAUDE.md) and converted here, at the
+ * presentation layer. Seconds are included on purpose: several fills can
+ * land inside the same minute, and "which came first" is unanswerable
+ * without them.
+ */
+export function dateTime(ts: string | Date): string {
+  const d = typeof ts === "string" ? new Date(ts) : ts;
+  if (isNaN(d.getTime())) return "—";
+  return d.toLocaleString("en-IN", {
+    day: "2-digit",
+    month: "short",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hour12: false,
+  });
+}
+
+/** Clock time only, to the second -- for rows already grouped under a date. */
+export function timeOnly(ts: string | Date): string {
+  const d = typeof ts === "string" ? new Date(ts) : ts;
+  if (isNaN(d.getTime())) return "—";
+  return d.toLocaleTimeString("en-IN", {
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hour12: false,
+  });
+}
+
+/** Date only -- for grouping headers and axis labels. */
+export function dateOnly(ts: string | Date): string {
+  const d = typeof ts === "string" ? new Date(ts) : ts;
+  if (isNaN(d.getTime())) return "—";
+  return d.toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" });
 }
 
 export function relTime(ts: string | Date): string {

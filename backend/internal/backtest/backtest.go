@@ -65,6 +65,12 @@ type Config struct {
 	// report alongside the full-period aggregate. 0 or 1 disables
 	// windowing (aggregate only).
 	Windows int
+	// Universe is the candidate pool the strategy ranks over. Nil means the
+	// full tracked NIFTY 50. Callers pass the SAME pool a deployment of this
+	// strategy would get (engine.ResolveUniverse) -- a backtest that ranks
+	// over 50 names while the live deployment ranks over the user's 6-stock
+	// watchlist is not a test of the thing they're about to run.
+	Universe []marketdata.Symbol
 }
 
 type Trade struct {
@@ -119,6 +125,9 @@ func Run(cfg Config) (Result, error) {
 	if cfg.Capital <= 0 {
 		cfg.Capital = 100000
 	}
+	if len(cfg.Universe) == 0 {
+		cfg.Universe = marketdata.NSESymbols
+	}
 
 	fullCandles, barsAvailable := loadUniverse()
 	days := tradingDays(fullCandles)
@@ -146,7 +155,7 @@ func Run(cfg Config) (Result, error) {
 
 	strategyCfg := engine.ParseStrategyConfig(cfg.StrategyConfigJSON)
 
-	result.Aggregate = simulate(stratFn, strategyCfg, dayCandles, days, 0, len(days), cfg.Capital)
+	result.Aggregate = simulate(stratFn, strategyCfg, cfg.Universe, dayCandles, days, 0, len(days), cfg.Capital)
 
 	if cfg.Windows > 1 {
 		windowSize := len(days) / cfg.Windows
@@ -161,7 +170,7 @@ func Run(cfg Config) (Result, error) {
 			if w == cfg.Windows-1 {
 				end = len(days) // last window absorbs any remainder
 			}
-			result.Windows = append(result.Windows, simulate(stratFn, strategyCfg, dayCandles, days, start, end, cfg.Capital))
+			result.Windows = append(result.Windows, simulate(stratFn, strategyCfg, cfg.Universe, dayCandles, days, start, end, cfg.Capital))
 		}
 	}
 

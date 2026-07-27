@@ -130,7 +130,7 @@ function CombineStrategies() {
                         <div className="min-w-0">
                           <p className="font-medium">{s.name}</p>
                           <p className="truncate text-xs text-muted-foreground">
-                            {s.category} · {s.risk_level} risk · min {inr(Number(s.min_capital), { compact: true })}
+                            {s.category} · {s.risk_level} risk · min {inr(Number(s.min_capital))}
                           </p>
                         </div>
                         <div
@@ -229,7 +229,7 @@ function CombineStrategies() {
                   ))}
                 </ul>
                 <div className="mt-3 border-t border-border pt-3 text-xs text-muted-foreground">
-                  Min capital: {inr(Math.max(...selected.map((s) => Number(s.min_capital))), { compact: true })}
+                  Min capital: {inr(Math.max(...selected.map((s) => Number(s.min_capital))))}
                 </div>
               </div>
             )}
