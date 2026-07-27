@@ -65,6 +65,20 @@ function Admin() {
     }
   }
 
+  async function setMinCapital(strategyId: string, minCapital: number) {
+    if (!(minCapital > 0)) {
+      toast.error("Minimum capital must be greater than zero");
+      return;
+    }
+    try {
+      await adminApi.updateMinCapital(strategyId, minCapital);
+      qc.invalidateQueries({ queryKey: ["adm-strategies"] });
+      toast.success("Minimum capital updated");
+    } catch (err) {
+      toast.error(err instanceof ApiError ? err.message : "Failed to update minimum capital");
+    }
+  }
+
   async function decideKyc(userId: string, decision: "approve" | "reject") {
     const notes =
       decision === "reject" ? window.prompt("Reason for rejection (shown to the user):") ?? "" : "";
@@ -359,6 +373,7 @@ function Admin() {
                     <th className="p-4 text-left">Strategy</th>
                     <th className="p-4 text-left">Status</th>
                     <th className="p-4 text-right">Change</th>
+                    <th className="p-4 text-right">Min capital (Rs.)</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-border">
@@ -393,6 +408,20 @@ function Admin() {
                           <option value="pending">Pending</option>
                           <option value="registered">Registered</option>
                         </select>
+                      </td>
+                      <td className="p-4 text-right">
+                        <input
+                          key={`${s.id}-${s.min_capital}`}
+                          type="number"
+                          min={1}
+                          step={1000}
+                          defaultValue={s.min_capital}
+                          onBlur={(e) => {
+                            const next = Number(e.target.value);
+                            if (next !== s.min_capital) setMinCapital(s.id, next);
+                          }}
+                          className="w-28 rounded-md border border-border bg-surface px-2 py-1 text-right text-xs"
+                        />
                       </td>
                     </tr>
                   ))}

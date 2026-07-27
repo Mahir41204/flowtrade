@@ -382,7 +382,8 @@ function Dashboard() {
                       <div>
                         <p className="text-sm font-medium">{a.strategies?.name}</p>
                         <p className="text-xs text-muted-foreground">
-                          {a.strategies?.category} · {a.mode === "paper" ? "Paper" : "Live-sim"} ·{" "}
+                          {a.strategies?.category} ·{" "}
+                          {a.mode === "paper" ? "Paper" : a.mode === "live" ? "Live" : "Live-sim"} ·{" "}
                           {inr(Number(a.capital), { compact: true })}
                         </p>
                       </div>

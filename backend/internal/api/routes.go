@@ -43,6 +43,12 @@ func SetupRoutes(r *gin.Engine) {
 			alertPrefHandler := &handlers.AlertPreferencesHandler{}
 			protected.GET("/user/alert-preferences", alertPrefHandler.GetAlertPreferences)
 			protected.POST("/user/alert-preferences", alertPrefHandler.UpdateAlertPreferences)
+
+			reportHandler := &handlers.ReportHandler{}
+			protected.GET("/user/report-preferences", reportHandler.GetReportPreferences)
+			protected.POST("/user/report-preferences", reportHandler.UpdateReportPreferences)
+			protected.GET("/reports", reportHandler.ListReports)
+			protected.GET("/reports/:id", reportHandler.DownloadReport)
 			protected.GET("/me", func(c *gin.Context) {
 				userID, _ := c.Get("user_id")
 				role, _ := c.Get("role")
@@ -121,6 +127,8 @@ func SetupRoutes(r *gin.Engine) {
 			// Orders
 			orderHandler := &handlers.OrderHandler{}
 			protected.GET("/orders", orderHandler.GetAll)
+			protected.PATCH("/orders/:id", orderHandler.ModifyOrder)
+			protected.POST("/orders/:id/cancel", orderHandler.CancelOrder)
 
 			// Notifications
 			notificationHandler := &handlers.NotificationHandler{}
@@ -178,6 +186,7 @@ func SetupRoutes(r *gin.Engine) {
 				adminGroup.GET("/kyc", kycHandler.ListKYCSubmissions)
 				adminGroup.POST("/kyc/:userId/decision", kycHandler.ReviewKYC)
 				adminGroup.PATCH("/strategies/:id/sebi-status", adminHandler.UpdateSEBIStatus)
+				adminGroup.PATCH("/strategies/:id/min-capital", adminHandler.UpdateMinCapital)
 			}
 		}
 	}

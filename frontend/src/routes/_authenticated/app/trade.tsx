@@ -1,7 +1,8 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { tradesApi, brokersApi, marketApi } from "@/lib/api/resources";
+import { tradesApi, brokersApi, marketApi, ordersApi } from "@/lib/api/resources";
+import type { Order } from "@/lib/api/types";
 import { ApiError } from "@/lib/api/http";
 import { useAuthUser } from "@/lib/use-auth";
 import { PageBody, PageHeader, Section } from "@/components/rf/primitives";
@@ -62,7 +63,11 @@ function ManualTrade() {
     return idemKeyRef.current;
   }
 
-  const { data: connections } = useQuery({
+  const {
+    data: connections,
+    error: connectionsError,
+    isFetching: connectionsFetching,
+  } = useQuery({
     queryKey: ["brokers", user?.id],
     queryFn: () => brokersApi.list(),
     enabled: !!user,
@@ -70,6 +75,71 @@ function ManualTrade() {
   const liveVenues = (connections ?? []).filter(
     (c) => c.broker === "motilal_oswal" && c.status === "connected",
   );
+
+  // If the previously-selected live venue is no longer in the (successfully
+  // loaded) list -- broker disconnected, connection removed -- fall back to
+  // Paper rather than silently submitting against a venue value the <select>
+  // no longer has an <option> for. Gated on `connections` actually being
+  // loaded (not just absent because the request is still in flight or
+  // failed) so a transient fetch error doesn't yank the user's selection out
+  // from under them right as they're placing a live order.
+  useEffect(() => {
+    if (!connections) return;
+    if (venue !== PAPER_VENUE && !liveVenues.some((c) => c.id === venue)) {
+      setVenue(PAPER_VENUE);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [connections]);
+
+  // Real (mode "live") resting orders for the selected symbol -- stop
+  // orders placed earlier that haven't filled/been cancelled yet. Paper/
+  // live-sim orders never appear here: they fill instantly, so there's
+  // nothing left resting to modify.
+  const { data: openOrders } = useQuery({
+    queryKey: ["open-orders", symbol],
+    queryFn: () => ordersApi.list({ symbol, open: true }),
+    enabled: !!user && !isNifty50Index(symbol),
+    refetchInterval: 15_000,
+  });
+  const [orderEdits, setOrderEdits] = useState<Record<string, { qty: number; stopPrice: number }>>({});
+  const [savingOrderId, setSavingOrderId] = useState<string | null>(null);
+  const [cancellingOrderId, setCancellingOrderId] = useState<string | null>(null);
+
+  function draftFor(order: Order): { qty: number; stopPrice: number } {
+    return orderEdits[order.id] ?? { qty: order.qty, stopPrice: order.stop_price ?? 0 };
+  }
+
+  async function saveOrderEdit(order: Order) {
+    const draft = draftFor(order);
+    setSavingOrderId(order.id);
+    try {
+      await ordersApi.modify(order.id, { qty: draft.qty, stop_price: draft.stopPrice || undefined });
+      setOrderEdits((prev) => {
+        const next = { ...prev };
+        delete next[order.id];
+        return next;
+      });
+      qc.invalidateQueries({ queryKey: ["open-orders", symbol] });
+      toast.success(`Order updated -- now ${draft.qty} ${order.symbol}`);
+    } catch (err) {
+      toast.error(err instanceof ApiError ? err.message : "Failed to modify order");
+    } finally {
+      setSavingOrderId(null);
+    }
+  }
+
+  async function cancelOrder(order: Order) {
+    setCancellingOrderId(order.id);
+    try {
+      await ordersApi.cancel(order.id);
+      qc.invalidateQueries({ queryKey: ["open-orders", symbol] });
+      toast.success("Order cancelled");
+    } catch (err) {
+      toast.error(err instanceof ApiError ? err.message : "Failed to cancel order");
+    } finally {
+      setCancellingOrderId(null);
+    }
+  }
 
   const isIndex = isNifty50Index(symbol);
 
@@ -135,7 +205,8 @@ function ManualTrade() {
         side,
         qty,
         order_type: type,
-        limit_price: type !== "market" ? limitPrice : undefined,
+        limit_price: type === "limit" ? limitPrice : undefined,
+        stop_price: type === "stop" ? limitPrice : undefined,
         broker_connection_id: venue === PAPER_VENUE ? undefined : venue,
         idempotency_key: nextIdempotencyKey(),
       });
@@ -286,6 +357,12 @@ function ManualTrade() {
                         Real order via Motilal Oswal, using your connected account's login.
                       </p>
                     )}
+                    {connectionsError && !connectionsFetching && (
+                      <p className="mt-1 text-xs text-destructive">
+                        Couldn't load your connected brokers, so live venues may be missing below --
+                        this isn't the same as having none connected. Reload the page to retry.
+                      </p>
+                    )}
                   </div>
                   <div className="grid grid-cols-2 gap-2">
                     <button
@@ -367,6 +444,87 @@ function ManualTrade() {
                     {placing ? "Placing…" : `${side === "buy" ? "Buy" : "Sell"} ${qty} ${symbol}`}
                   </Button>
                 </div>
+              </Section>
+            )}
+
+            {!isIndex && openOrders && openOrders.length > 0 && (
+              <Section
+                title="Open orders"
+                subtitle={`Resting real orders for ${symbol} -- modify a stop's quantity or price, or cancel it`}
+              >
+                <ul className="divide-y divide-border">
+                  {openOrders.map((o) => {
+                    const draft = draftFor(o);
+                    const dirty = draft.qty !== o.qty || draft.stopPrice !== (o.stop_price ?? 0);
+                    return (
+                      <li key={o.id} className="space-y-2 p-4">
+                        <div className="flex items-center justify-between text-sm">
+                          <span>
+                            <span
+                              className={o.side === "buy" ? "text-success" : "text-destructive"}
+                            >
+                              {o.side}
+                            </span>{" "}
+                            {o.order_type} · {o.status}
+                          </span>
+                          <span className="text-xs text-muted-foreground">
+                            broker order {o.broker_order_id || "--"}
+                          </span>
+                        </div>
+                        <div className="flex flex-wrap items-end gap-2">
+                          <div>
+                            <label className="text-xs text-muted-foreground">Qty</label>
+                            <Input
+                              type="number"
+                              value={draft.qty}
+                              onChange={(e) =>
+                                setOrderEdits((prev) => ({
+                                  ...prev,
+                                  [o.id]: { ...draft, qty: Number(e.target.value) },
+                                }))
+                              }
+                              className="mt-1 w-24"
+                            />
+                          </div>
+                          {o.order_type === "stop" && (
+                            <div>
+                              <label className="text-xs text-muted-foreground">Stop price</label>
+                              <Input
+                                type="number"
+                                step="0.05"
+                                value={draft.stopPrice}
+                                onChange={(e) =>
+                                  setOrderEdits((prev) => ({
+                                    ...prev,
+                                    [o.id]: { ...draft, stopPrice: Number(e.target.value) },
+                                  }))
+                                }
+                                className="mt-1 w-28"
+                              />
+                            </div>
+                          )}
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            disabled={!dirty || savingOrderId === o.id}
+                            onClick={() => saveOrderEdit(o)}
+                          >
+                            {savingOrderId === o.id ? "Saving…" : "Save"}
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            className="text-destructive hover:text-destructive"
+                            disabled={cancellingOrderId === o.id}
+                            onClick={() => cancelOrder(o)}
+                          >
+                            {cancellingOrderId === o.id ? "Cancelling…" : "Cancel"}
+                          </Button>
+                        </div>
+                      </li>
+                    );
+                  })}
+                </ul>
               </Section>
             )}
           </div>

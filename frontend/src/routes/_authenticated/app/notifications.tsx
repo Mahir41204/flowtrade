@@ -1,11 +1,13 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { notificationsApi } from "@/lib/api/resources";
+import { notificationsApi, reportsApi } from "@/lib/api/resources";
+import { ApiError } from "@/lib/api/http";
 import { useAuthUser } from "@/lib/use-auth";
 import { PageBody, PageHeader, Section, Empty } from "@/components/rf/primitives";
 import { Button } from "@/components/ui/button";
 import { relTime } from "@/lib/format";
-import { Bell, Check } from "lucide-react";
+import { Bell, Check, Download } from "lucide-react";
+import { toast } from "sonner";
 
 export const Route = createFileRoute("/_authenticated/app/notifications")({
   component: Notifications,
@@ -27,6 +29,14 @@ function Notifications() {
     if (!user) return;
     await notificationsApi.markAllRead();
     qc.invalidateQueries();
+  }
+
+  async function downloadReport(reportId: string, cadence: string) {
+    try {
+      await reportsApi.download(reportId, `ruleforge-${cadence}-report.html`);
+    } catch (err) {
+      toast.error(err instanceof ApiError ? err.message : "Failed to download report");
+    }
   }
 
   return (
@@ -58,6 +68,22 @@ function Notifications() {
                     <p className="mt-1 text-[10px] text-muted-foreground">
                       {relTime(n.created_at)} · {n.kind.replace(/_/g, " ")}
                     </p>
+                    {n.kind === "trade_report" &&
+                      typeof n.meta?.report_id === "string" && (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          className="mt-2"
+                          onClick={() =>
+                            downloadReport(
+                              n.meta!.report_id as string,
+                              typeof n.meta?.cadence === "string" ? n.meta.cadence : "trade",
+                            )
+                          }
+                        >
+                          <Download className="mr-1 h-3.5 w-3.5" /> Download report
+                        </Button>
+                      )}
                   </div>
                 </li>
               ))}

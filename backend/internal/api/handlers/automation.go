@@ -34,23 +34,27 @@ type CreateAutomationRequest struct {
 	RiskConfig         string  `json:"risk_config"`
 }
 
-// validAutomationModes mirrors the two modes engine.go's tick() and
-// loadOrCreatePortfolio actually understand -- anything else would still
-// get stored and ticked, just against a portfolio row under whatever
-// arbitrary mode string was submitted (see models.Portfolio's
-// (user_id, mode) unique index), silently fragmenting a user's real
-// portfolio state rather than failing loudly.
-var validAutomationModes = map[string]bool{"paper": true, "live_sim": true}
+// validAutomationModes mirrors the three modes engine.go's tick()/live.go's
+// LiveRuntime actually understand -- anything else would still get stored
+// and ticked, just against state under whatever arbitrary mode string was
+// submitted (see models.Portfolio's (user_id, mode) unique index for
+// paper/live_sim), silently fragmenting a user's real state rather than
+// failing loudly. "live" is real money via a connected broker -- see the
+// dedicated gate below, well beyond just being an allowed string here.
+var validAutomationModes = map[string]bool{"paper": true, "live_sim": true, "live": true}
 
 // shadowModeMinDays is the probation period a (user, strategy) pair must
 // spend in paper mode before that user can deploy the same strategy in
-// live_sim -- previously nothing stopped a strategy going straight to
-// live_sim with zero track record. The probation belongs to the
+// live_sim OR live -- previously nothing stopped a strategy going straight
+// to live_sim with zero track record. The probation belongs to the
 // user+strategy combination, not to a single automation's lifetime: once
 // ANY paper automation for that pair has existed this long (running,
 // paused, or stopped -- calendar time, not "time spent running"), every
-// subsequent live_sim deploy of that strategy for that user is allowed,
-// including a brand new automation instance.
+// subsequent live_sim/live deploy of that strategy for that user is
+// allowed, including a brand new automation instance. live and live_sim
+// share this same bar rather than live requiring its own separate live_sim
+// track record first -- both are "has this been proven in paper," not a
+// three-stage ladder the chat that specified this never asked for.
 const shadowModeMinDays = 14
 
 // paperTrackRecordAge reports how long ago (userID, strategyID) was first
@@ -84,7 +88,7 @@ func (h *AutomationHandler) Create(c *gin.Context) {
 	}
 
 	if !validAutomationModes[req.Mode] {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "mode must be \"paper\" or \"live_sim\""})
+		c.JSON(http.StatusBadRequest, gin.H{"error": "mode must be \"paper\", \"live_sim\", or \"live\""})
 		return
 	}
 
@@ -98,20 +102,49 @@ func (h *AutomationHandler) Create(c *gin.Context) {
 		return
 	}
 
-	if req.Mode == "live_sim" {
+	if req.Mode == "live_sim" || req.Mode == "live" {
 		age, everPaper := paperTrackRecordAge(userID.(uuid.UUID), strategyUUID)
 		daysDone := int(age.Hours() / 24)
 		switch {
 		case !everPaper:
 			c.JSON(http.StatusUnprocessableEntity, gin.H{
-				"error": fmt.Sprintf("%s needs at least %d days in paper mode before it can go live-sim -- deploy it in paper first", strategy.Name, shadowModeMinDays),
+				"error": fmt.Sprintf("%s needs at least %d days in paper mode before it can go %s -- deploy it in paper first", strategy.Name, shadowModeMinDays, req.Mode),
 			})
 			return
 		case age < shadowModeMinDays*24*time.Hour:
 			c.JSON(http.StatusUnprocessableEntity, gin.H{
-				"error": fmt.Sprintf("%s has been in paper mode for %d of %d required days -- %d day(s) left before it can go live-sim",
-					strategy.Name, daysDone, shadowModeMinDays, shadowModeMinDays-daysDone),
+				"error": fmt.Sprintf("%s has been in paper mode for %d of %d required days -- %d day(s) left before it can go %s",
+					strategy.Name, daysDone, shadowModeMinDays, shadowModeMinDays-daysDone, req.Mode),
 			})
+			return
+		}
+	}
+
+	// Real money, real broker -- gated well beyond the live_sim bar above.
+	// Three independent checks, each catching a different failure mode:
+	// KYC (this is who's actually trading -- same bar as manual_trade.go's
+	// real-order path), SEBI registration (this codebase's own explicit
+	// choice, confirmed in chat: block real order flow through a strategy
+	// nobody has formally registered as an algo with the exchange yet --
+	// see models.Strategy.SEBIRegistrationStatus and admin.go's
+	// UpdateMinCapital sibling, UpdateSEBIStatus), and a connected broker
+	// (there's nowhere for a "live" order to go without one).
+	if req.Mode == "live" {
+		var profile models.Profile
+		if err := database.DB.Where("id = ?", userID).First(&profile).Error; err != nil || profile.KYCStatus != "verified" {
+			c.JSON(http.StatusForbidden, gin.H{
+				"error": "KYC verification required before deploying a strategy live -- submit your details on the Settings page",
+			})
+			return
+		}
+		if strategy.SEBIRegistrationStatus != "registered" {
+			c.JSON(http.StatusUnprocessableEntity, gin.H{
+				"error": fmt.Sprintf("%s isn't SEBI algo-registered yet (status: %s) -- an admin must mark it \"registered\" before it can trade live", strategy.Name, strategy.SEBIRegistrationStatus),
+			})
+			return
+		}
+		if req.BrokerConnectionID == nil || *req.BrokerConnectionID == "" {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "a connected broker is required to deploy live"})
 			return
 		}
 	}
@@ -126,6 +159,21 @@ func (h *AutomationHandler) Create(c *gin.Context) {
 		})
 		return
 	}
+
+	// Capital assigned at deploy time isn't a real, separately-funded pot --
+	// see loadOrCreatePortfolio in internal/engine/engine.go: it only seeds
+	// Portfolio.Cash with this figure when NO portfolio exists yet for this
+	// (user, mode) pair. Every later automation of the same mode shares
+	// that same portfolio row untouched, so "capital" here can promise more
+	// than is actually sitting in it. Nothing blocks that (the Risk
+	// Engine's exposure/cash-floor checks already prevent an actual
+	// overdraft at trade time -- see internal/risk/exposure.go), but the
+	// user deploying it deserves to know up front rather than discovering
+	// it later as a string of unexplained "no meaningful increment" no-ops.
+	var existingPortfolio models.Portfolio
+	hasExistingPortfolio := database.DB.Where("user_id = ? AND mode = ?", userID, req.Mode).
+		First(&existingPortfolio).Error == nil
+	capitalShortfall := hasExistingPortfolio && existingPortfolio.Cash < req.Capital
 
 	var brokerConnID *uuid.UUID
 	if req.BrokerConnectionID != nil && *req.BrokerConnectionID != "" {
@@ -168,11 +216,21 @@ func (h *AutomationHandler) Create(c *gin.Context) {
 
 	strategyName := strategy.Name
 	modeLabel := "Paper"
-	if auto.Mode != "paper" {
+	switch auto.Mode {
+	case "live_sim":
 		modeLabel = "Live-sim"
+	case "live":
+		modeLabel = "Live"
 	}
 	notify.Create(auto.UserID, "strategy_started", strategyName+" deployed",
 		modeLabel+" · engine now evaluating market data.", "")
+
+	if capitalShortfall {
+		notify.Create(auto.UserID, "capital_shortfall",
+			fmt.Sprintf("%s: assigned capital exceeds available balance", strategyName),
+			fmt.Sprintf("You assigned Rs.%.0f, but your %s account currently has Rs.%.0f available -- other automations or trades already using that mode's shared balance. This automation will be limited to what's actually available (RuleForge never lets a strategy overdraft) until you free up capital or lower its target.",
+				req.Capital, modeLabel, existingPortfolio.Cash), "")
+	}
 
 	c.JSON(http.StatusCreated, auto)
 }

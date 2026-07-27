@@ -163,3 +163,38 @@ func (h *AdminHandler) UpdateSEBIStatus(c *gin.Context) {
 
 	c.JSON(http.StatusOK, strategy)
 }
+
+type UpdateMinCapitalRequest struct {
+	MinCapital float64 `json:"min_capital" binding:"required,gt=0"`
+}
+
+// UpdateMinCapital is a product default, not a regulatory or exchange floor
+// (see the doc comment on models.Strategy.MinCapital's seed values) -- an
+// admin lowering it doesn't reduce the strategy's percentage risk, only the
+// absolute rupee minimum a user must commit to deploy it. Existing
+// automations already running below the new value are unaffected: this only
+// gates NEW deployments (see automation.go's Create, the only place
+// MinCapital is read).
+func (h *AdminHandler) UpdateMinCapital(c *gin.Context) {
+	id := c.Param("id")
+
+	var req UpdateMinCapitalRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+
+	var strategy models.Strategy
+	if err := database.DB.Where("id = ?", id).First(&strategy).Error; err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "strategy not found"})
+		return
+	}
+
+	strategy.MinCapital = req.MinCapital
+	if err := database.DB.Save(&strategy).Error; err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to update minimum capital"})
+		return
+	}
+
+	c.JSON(http.StatusOK, strategy)
+}

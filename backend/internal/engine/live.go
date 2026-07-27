@@ -1,0 +1,407 @@
+package engine
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"ruleforge/internal/broker"
+	"ruleforge/internal/brokersession"
+	"ruleforge/internal/database"
+	"ruleforge/internal/marketdata"
+	"ruleforge/internal/models"
+	"ruleforge/internal/notify"
+	"ruleforge/internal/risk"
+	"time"
+
+	"github.com/google/uuid"
+	"go.uber.org/zap"
+	"gorm.io/gorm/clause"
+)
+
+// liveTickInterval is deliberately much coarser than the 8s simulated tick
+// (SimulationRuntime): each live tick can cost a real broker API call --
+// one Positions fetch per automation, one PlaceOrder per approved signal --
+// and this runtime is meant to respect a real vendor's rate limits and a
+// genuinely deliberate trading cadence, not chase the simulated engine's
+// compressed-time granularity.
+const liveTickInterval = 60 * time.Second
+
+// LiveRuntime evaluates every "live" mode automation on its own ticker,
+// isolated from SimulationRuntime's shared 8s loop -- a slow or failing
+// broker call for one user's live automation must never delay every other
+// user's paper/live-sim evaluation in the same tick (engine.go's tick() has
+// no network calls at all and would otherwise share a goroutine with one
+// that might block for seconds on a broker HTTP round-trip).
+//
+// Positions/cash for a live automation are never simulated locally --
+// consistent with manual_trade.go's broker path (see its own doc comment:
+// "real orders never touch Portfolio/Position/Trade"), this reads the
+// broker's own Positions() every tick rather than maintaining a local
+// Position table that could drift from what's actually true at the broker.
+// The one thing kept locally is Trade rows (see place below) -- needed so
+// risk.CheckRiskBudget's existing per-automation capital tracking works
+// unmodified for live mode too, not a simulated fill.
+type LiveRuntime struct {
+	ticker *time.Ticker
+	quit   chan struct{}
+	logger *zap.Logger
+}
+
+func NewLiveRuntime(logger *zap.Logger) *LiveRuntime {
+	return &LiveRuntime{logger: logger}
+}
+
+func (s *LiveRuntime) Start() {
+	s.ticker = time.NewTicker(liveTickInterval)
+	s.quit = make(chan struct{})
+
+	go func() {
+		for {
+			select {
+			case <-s.ticker.C:
+				s.tick()
+			case <-s.quit:
+				s.ticker.Stop()
+				return
+			}
+		}
+	}()
+	s.logger.Info("Live trading runtime started", zap.Duration("tick_interval", liveTickInterval))
+}
+
+func (s *LiveRuntime) Stop() {
+	if s.quit != nil {
+		close(s.quit)
+		s.quit = nil
+	}
+}
+
+func (s *LiveRuntime) tick() {
+	var automations []models.Automation
+	if err := database.DB.Preload("Strategy").Where("mode = ? AND status = ?", "live", "running").
+		Find(&automations).Error; err != nil {
+		s.logger.Error("live: failed to fetch running live automations", zap.Error(err))
+		return
+	}
+	if len(automations) == 0 {
+		return
+	}
+
+	universeCandles := buildUniverseCandles()
+	now := time.Now()
+
+	// Same two gates the simulated tick checks before any strategy runs --
+	// see engine.go's tick() for why these apply before per-automation
+	// work starts, not per-signal.
+	if ok, reason := checkDataGate(universeCandles); !ok {
+		s.logger.Warn("live: data gate closed, skipping tick", zap.String("reason", reason))
+		return
+	}
+	if open, reason := risk.CheckMarketGate(now, universeCandles); !open {
+		s.logger.Debug("live: market gate closed, skipping tick", zap.String("reason", reason))
+		return
+	}
+
+	for _, auto := range automations {
+		s.evaluate(auto, universeCandles, now)
+	}
+}
+
+func (s *LiveRuntime) evaluate(auto models.Automation, universeCandles map[string][]marketdata.Candle, now time.Time) {
+	stratFn, ok := StrategyRegistry[auto.Strategy.EngineKey]
+	if !ok {
+		s.logger.Warn("live: no engine implementation registered for strategy",
+			zap.String("automation_id", auto.ID.String()), zap.String("engineKey", auto.Strategy.EngineKey))
+		database.DB.Model(&auto).Update("last_tick_at", now)
+		return
+	}
+	if auto.BrokerConnectionID == nil {
+		// Should be unreachable -- automation.go's Create requires a
+		// broker connection for mode "live" -- but a defensive check here
+		// costs nothing and turns a nil-pointer panic into a log line.
+		s.logger.Error("live: automation has no broker connection", zap.String("automation_id", auto.ID.String()))
+		return
+	}
+
+	var conn models.BrokerConnection
+	if err := database.DB.Where("id = ?", *auto.BrokerConnectionID).First(&conn).Error; err != nil {
+		s.logger.Error("live: broker connection missing", zap.String("automation_id", auto.ID.String()), zap.Error(err))
+		return
+	}
+	b, ok := broker.Get(conn.Broker)
+	if !ok {
+		s.logger.Error("live: no adapter registered for broker", zap.String("broker", conn.Broker))
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	session, err := brokersession.Resolve(ctx, conn)
+	if err != nil {
+		// A lapsed hosted-login session is routine (daily 6 AM IST expiry,
+		// see motilaloswal.next6AMIST) -- best-effort skip, not an error
+		// worth alarming on every tick until the user reconnects.
+		s.logger.Warn("live: session unavailable, skipping this automation this tick",
+			zap.String("automation_id", auto.ID.String()), zap.Error(err))
+		database.DB.Model(&auto).Update("last_tick_at", now)
+		return
+	}
+
+	riskSettings := loadRiskSettings(auto.UserID)
+	risk.ApplyRiskConfigOverrides(&riskSettings, auto.RiskConfig)
+	suspended, suspendReason := risk.CheckAndUpdateSuspension(auto, riskSettings)
+
+	posMap, portfolio, err := s.liveState(ctx, b, session, auto)
+	if err != nil {
+		s.logger.Warn("live: failed to read broker state, skipping this automation this tick",
+			zap.String("automation_id", auto.ID.String()), zap.Error(err))
+		database.DB.Model(&auto).Update("last_tick_at", now)
+		return
+	}
+
+	cfg := ParseStrategyConfig(auto.Strategy.Config)
+	sctx := StrategyContext{
+		Universe: marketdata.NSESymbols, Candles: universeCandles,
+		CurrentPositions: posMap, Config: cfg, Capital: auto.Capital, Now: now,
+	}
+	result := stratFn(sctx)
+
+	if result.RebalanceIntervalMinutes > 0 && auto.LastRebalanceAt != nil {
+		if now.Sub(*auto.LastRebalanceAt) < time.Duration(result.RebalanceIntervalMinutes)*time.Minute {
+			database.DB.Model(&auto).Update("last_tick_at", now)
+			return
+		}
+	}
+	if len(result.Targets) == 0 {
+		database.DB.Model(&auto).Update("last_tick_at", now)
+		return
+	}
+
+	actedThisTick := false
+	for _, target := range result.Targets {
+		signal := risk.Signal{
+			Symbol: target.Symbol, PreliminaryWeight: target.TargetWeight,
+			StopLossPrice: target.StopLossPrice, Reason: target.Reason, TriggeredRule: target.TriggeredRule,
+		}
+		req := risk.EvalRequest{
+			Automation: auto, RiskSettings: riskSettings, Portfolio: portfolio,
+			CurrentPositions: posMap, UniverseCandles: universeCandles, Now: now,
+			Signal: signal, Suspended: suspended, SuspendReason: suspendReason,
+		}
+
+		// Every signal passes through the Risk Engine before it can become
+		// a real order -- the exact same gate paper/live-sim automations go
+		// through (see engine.go's tick()), never bypassed on the live
+		// path. No code here calls broker.PlaceOrder except through the
+		// result of this call.
+		decision := risk.Validate(req, marketdata.NSESymbols)
+
+		symbolCandles := universeCandles[target.Symbol]
+		price, priceSource, barTS := referencePrice(symbolCandles, target.Symbol, now)
+		_ = priceSource
+
+		journal := models.StrategyDecision{
+			ID: uuid.New(), UserID: auto.UserID, AutomationID: auto.ID,
+			EngineKey: auto.Strategy.EngineKey, Mode: auto.Mode, Symbol: target.Symbol,
+			TargetWeight: target.TargetWeight, TriggeredRule: target.TriggeredRule,
+			Reason: target.Reason, ReferencePrice: price, BarTS: barTS,
+			BarCount: len(symbolCandles), Features: featuresJSON(target.Features),
+		}
+
+		if !decision.Approved {
+			journal.Outcome = "rejected"
+			journal.RiskReason = decision.Reason
+			recordDecision(journal)
+			continue
+		}
+		if decision.FinalSide == "" || decision.FinalQty <= 0 {
+			journal.Outcome = "noop"
+			recordDecision(journal)
+			continue
+		}
+		if price <= 0 {
+			journal.Outcome = "noop"
+			journal.RiskReason = "no usable reference price"
+			recordDecision(journal)
+			continue
+		}
+
+		actedThisTick = true
+		s.place(ctx, b, session, auto, conn, target, decision, price, posMap, &journal, now)
+	}
+
+	updates := map[string]interface{}{"last_tick_at": now}
+	if actedThisTick {
+		updates["last_rebalance_at"] = now
+	}
+	database.DB.Model(&auto).Updates(updates)
+}
+
+// liveState builds the (CurrentPositions, Portfolio) inputs the Strategy
+// and Risk Engines need, entirely from the broker and this automation's own
+// order history -- see LiveRuntime's own doc comment for why no local
+// Position/Portfolio table backs this. Positions are filtered to symbols
+// THIS automation has ever placed an order for (via the local Order table,
+// the same trackedSymbols pattern reconcile.go uses for the same reason) --
+// a broker connection can carry other activity (manual trades, another
+// automation), and this automation must not see or size against positions
+// it didn't create.
+func (s *LiveRuntime) liveState(ctx context.Context, b broker.Broker, session broker.Session, auto models.Automation) (map[string]models.Position, models.Portfolio, error) {
+	tracked := liveTrackedSymbols(auto.ID)
+
+	positions, err := b.Positions(ctx, session)
+	if err != nil {
+		return nil, models.Portfolio{}, fmt.Errorf("fetching broker positions: %w", err)
+	}
+
+	posMap := make(map[string]models.Position, len(positions))
+	var equityValue float64
+	for _, p := range positions {
+		if p.Qty == 0 || !tracked[p.Symbol] {
+			continue
+		}
+		posMap[p.Symbol] = models.Position{Symbol: p.Symbol, Qty: p.Qty, AvgCost: p.AvgPrice}
+		ltp := p.LTP
+		if ltp <= 0 {
+			ltp = p.AvgPrice
+		}
+		equityValue += p.Qty * ltp
+	}
+
+	// CheckRiskBudget only reads req.Automation (Capital and ID) -- calling
+	// it here just for the deployed-capital figure, ahead of the full
+	// Validate() pipeline each target goes through later, is safe and
+	// avoids reimplementing its Trade-scan logic a second time.
+	_, remaining, _ := risk.CheckRiskBudget(risk.EvalRequest{Automation: auto})
+	if remaining < 0 {
+		remaining = 0
+	}
+
+	return posMap, models.Portfolio{Cash: remaining, EquityValue: equityValue}, nil
+}
+
+// liveTrackedSymbols mirrors reconcile.go's trackedSymbols, scoped to one
+// automation instead of one broker connection.
+func liveTrackedSymbols(automationID uuid.UUID) map[string]bool {
+	var symbols []string
+	database.DB.Model(&models.Order{}).
+		Where("automation_id = ?", automationID).
+		Distinct().Pluck("symbol", &symbols)
+
+	out := make(map[string]bool, len(symbols))
+	for _, sym := range symbols {
+		out[sym] = true
+	}
+	return out
+}
+
+// place submits one approved signal to the real broker and records the
+// outcome. Mirrors engine.go's simulated fill recording as closely as the
+// two paths' realities allow -- see the Trade-booking comment below for
+// where they genuinely differ.
+func (s *LiveRuntime) place(ctx context.Context, b broker.Broker, session broker.Session, auto models.Automation,
+	conn models.BrokerConnection, target TargetPosition, decision risk.Decision, price float64,
+	posMap map[string]models.Position, journal *models.StrategyDecision, now time.Time) {
+
+	orderReq := broker.OrderRequest{
+		Symbol: target.Symbol, Side: decision.FinalSide, Qty: decision.FinalQty,
+		OrderType: "market", Product: "DELIVERY", AlgoID: decision.AlgoID,
+	}
+	idemKey := idempotencyKey("engine-live", auto.ID, target.Symbol, decision.FinalSide, now)
+	riskEvalJSON, _ := json.Marshal(decision)
+
+	result, err := b.PlaceOrder(ctx, session, orderReq)
+	if err != nil {
+		order := models.Order{
+			ID: uuid.New(), UserID: auto.UserID, AutomationID: &auto.ID, Mode: "live",
+			Symbol: target.Symbol, Side: decision.FinalSide, OrderType: "market", Qty: decision.FinalQty,
+			AlgoID: decision.AlgoID, Status: "rejected", Reason: err.Error(), RiskEval: string(riskEvalJSON),
+			BrokerConnectionID: &conn.ID, IdempotencyKey: idemKey,
+		}
+		database.DB.Clauses(clause.OnConflict{DoNothing: true}).Create(&order)
+
+		journal.Outcome = "rejected"
+		journal.RiskReason = "broker: " + err.Error()
+		journal.OrderID = &order.ID
+		recordDecision(*journal)
+
+		notify.Create(auto.UserID, "trade_rejected",
+			fmt.Sprintf("Live order rejected: %s %s", decision.FinalSide, target.Symbol), err.Error(), "")
+		return
+	}
+
+	order := models.Order{
+		ID: uuid.New(), UserID: auto.UserID, AutomationID: &auto.ID, Mode: "live",
+		Symbol: target.Symbol, Side: decision.FinalSide, OrderType: "market", Qty: decision.FinalQty,
+		AlgoID: decision.AlgoID, Status: result.Status, Reason: result.Reason, RiskEval: string(riskEvalJSON),
+		BrokerConnectionID: &conn.ID, BrokerOrderID: result.BrokerOrderID, IdempotencyKey: idemKey,
+	}
+	createResult := database.DB.Clauses(clause.OnConflict{DoNothing: true}).Create(&order)
+	if createResult.RowsAffected == 0 {
+		journal.Outcome = "noop"
+		journal.RiskReason = "duplicate signal this tick, already actioned"
+		recordDecision(*journal)
+		return
+	}
+
+	pos, isHeld := posMap[target.Symbol]
+	var pnl float64
+	if decision.FinalSide == "sell" && isHeld {
+		pnl = (price - pos.AvgCost) * decision.FinalQty
+	}
+
+	// Booked at submission, not confirmed fill: MO's placeorder confirms
+	// ACCEPTANCE synchronously (result.Status, e.g. "submitted"), not
+	// execution -- FilledQty/AvgPrice only become known later via the order
+	// book (see internal/reconcile). Price here is the same reference
+	// price the sizing decision used, explicitly labeled "broker_submitted"
+	// so it reads as a provisional estimate rather than a confirmed fill.
+	// This app's CheckRiskBudget (per-automation capital tracking) reads
+	// Trade rows, so a live automation needs one to participate in that
+	// same gate paper/live-sim automations already do -- see liveState.
+	// Known gap: reconciliation corrects Order.Status against the broker's
+	// real order book today (reconcile.go), but not yet this Trade row's
+	// price/PnL if the real fill differs or the order is later
+	// cancelled/rejected at the exchange.
+	database.DB.Create(&models.Trade{
+		ID: uuid.New(), UserID: auto.UserID, OrderID: &order.ID, AutomationID: &auto.ID, Mode: "live",
+		Symbol: target.Symbol, Side: decision.FinalSide, Qty: decision.FinalQty,
+		Price: price, IntendedPrice: price, PriceSource: "broker_submitted", PnL: pnl,
+		Explanation: fmt.Sprintf(`{"strategy":%q,"reason":%q,"broker_order_id":%q}`,
+			auto.Strategy.Name, target.Reason, result.BrokerOrderID),
+	})
+
+	// Keep this tick's in-memory position view consistent for any later
+	// target in the same tick (mirrors engine.go's simulated tick loop) --
+	// the NEXT tick re-fetches from the broker regardless (see liveState),
+	// this only avoids a same-tick sell-then-buy seeing stale numbers.
+	if decision.FinalSide == "buy" {
+		if isHeld {
+			newQty := pos.Qty + decision.FinalQty
+			newAvg := (pos.Qty*pos.AvgCost + decision.FinalQty*price) / newQty
+			posMap[target.Symbol] = models.Position{Symbol: target.Symbol, Qty: newQty, AvgCost: newAvg}
+		} else {
+			posMap[target.Symbol] = models.Position{Symbol: target.Symbol, Qty: decision.FinalQty, AvgCost: price}
+		}
+	} else {
+		newQty := pos.Qty - decision.FinalQty
+		if newQty <= 0.0001 {
+			delete(posMap, target.Symbol)
+		} else {
+			pos.Qty = newQty
+			posMap[target.Symbol] = pos
+		}
+	}
+
+	journal.Outcome = "filled"
+	journal.OrderID = &order.ID
+	recordDecision(*journal)
+
+	title := fmt.Sprintf("Live: bought %.0f %s @ Rs.%.2f (submitted)", decision.FinalQty, target.Symbol, price)
+	if decision.FinalSide == "sell" {
+		title = fmt.Sprintf("Live: sold %.0f %s @ Rs.%.2f (submitted)", decision.FinalQty, target.Symbol, price)
+	}
+	notify.Create(auto.UserID, "trade_executed", title,
+		fmt.Sprintf("%s -- %s -- broker order %s", auto.Strategy.Name, target.Reason, result.BrokerOrderID), "")
+}

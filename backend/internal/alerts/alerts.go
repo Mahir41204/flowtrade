@@ -7,10 +7,13 @@ package alerts
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"mime/multipart"
 	"net/http"
 	"net/smtp"
+	"net/textproto"
 	"net/url"
 	"ruleforge/internal/config"
 	"ruleforge/internal/database"
@@ -73,6 +76,67 @@ func SendEmail(to, subject, body string) error {
 
 	msg := fmt.Sprintf("From: %s\r\nTo: %s\r\nSubject: %s\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=UTF-8\r\n\r\n%s\r\n",
 		cfg.SMTPFrom, to, subject, body)
+
+	return smtp.SendMail(addr, auth, cfg.SMTPFrom, []string{to}, []byte(msg))
+}
+
+// SendEmailWithAttachment is SendEmail plus one binary/text attachment --
+// used by internal/report for delivering a generated report file. Separate
+// function rather than an optional param on SendEmail: every other call
+// site (Dispatch) never has an attachment, and a multipart body has real
+// per-message construction cost (base64 encoding, boundary handling) not
+// worth paying by default. Same "no SMTP configured" no-op as SendEmail.
+func SendEmailWithAttachment(to, subject, body, filename, contentType string, attachment []byte) error {
+	cfg := config.AppConfig
+	if cfg.SMTPHost == "" {
+		return nil
+	}
+
+	var buf bytes.Buffer
+	mw := multipart.NewWriter(&buf)
+
+	textHeader := textproto.MIMEHeader{}
+	textHeader.Set("Content-Type", "text/plain; charset=UTF-8")
+	textPart, err := mw.CreatePart(textHeader)
+	if err != nil {
+		return fmt.Errorf("alerts: building email text part: %w", err)
+	}
+	if _, err := textPart.Write([]byte(body)); err != nil {
+		return err
+	}
+
+	attHeader := textproto.MIMEHeader{}
+	attHeader.Set("Content-Type", contentType)
+	attHeader.Set("Content-Transfer-Encoding", "base64")
+	attHeader.Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, filename))
+	attPart, err := mw.CreatePart(attHeader)
+	if err != nil {
+		return fmt.Errorf("alerts: building email attachment part: %w", err)
+	}
+	encoded := base64.StdEncoding.EncodeToString(attachment)
+	const lineLen = 76 // standard MIME base64 line wrap
+	for i := 0; i < len(encoded); i += lineLen {
+		end := i + lineLen
+		if end > len(encoded) {
+			end = len(encoded)
+		}
+		if _, err := attPart.Write([]byte(encoded[i:end] + "\r\n")); err != nil {
+			return err
+		}
+	}
+
+	if err := mw.Close(); err != nil {
+		return fmt.Errorf("alerts: closing multipart writer: %w", err)
+	}
+
+	addr := fmt.Sprintf("%s:%d", cfg.SMTPHost, cfg.SMTPPort)
+	var auth smtp.Auth
+	if cfg.SMTPUsername != "" {
+		auth = smtp.PlainAuth("", cfg.SMTPUsername, cfg.SMTPPassword, cfg.SMTPHost)
+	}
+
+	msg := fmt.Sprintf("From: %s\r\nTo: %s\r\nSubject: %s\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=%q\r\n\r\n%s",
+		cfg.SMTPFrom, to, subject, mw.Boundary(), buf.String())
 
 	return smtp.SendMail(addr, auth, cfg.SMTPFrom, []string{to}, []byte(msg))
 }

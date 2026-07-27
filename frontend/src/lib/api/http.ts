@@ -1,7 +1,7 @@
 const ACCESS_TOKEN_KEY = "rf_access_token";
 const REFRESH_TOKEN_KEY = "rf_refresh_token";
 
-function getApiBaseUrl(): string {
+export function getApiBaseUrl(): string {
   return import.meta.env.VITE_API_BASE_URL || "http://localhost:3000";
 }
 

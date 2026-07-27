@@ -1,12 +1,17 @@
 package handlers
 
 import (
+	"fmt"
 	"net/http"
+	"ruleforge/internal/broker"
 	"ruleforge/internal/database"
 	"ruleforge/internal/models"
+	"ruleforge/internal/notify"
 	"strconv"
+	"strings"
 
 	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
 )
 
 type OrderHandler struct{}
@@ -17,6 +22,12 @@ func (h *OrderHandler) GetAll(c *gin.Context) {
 	query := database.DB.Where("user_id = ?", userID)
 	if mode := c.Query("mode"); mode != "" {
 		query = query.Where("mode = ?", mode)
+	}
+	if symbol := c.Query("symbol"); symbol != "" {
+		query = query.Where("symbol = ?", strings.ToUpper(symbol))
+	}
+	if c.Query("open") == "true" {
+		query = query.Where("mode = 'live' AND broker_order_id <> '' AND lower(status) NOT IN ?", terminalStatuses)
 	}
 
 	limit := 200
@@ -33,4 +44,186 @@ func (h *OrderHandler) GetAll(c *gin.Context) {
 	}
 
 	c.JSON(http.StatusOK, orders)
+}
+
+// terminalStatuses are MO order-book states past which modify/cancel no
+// longer applies. Status is "the broker's own vocabulary" (see
+// broker.OrderResult's doc comment) and isn't fully documented -- this list
+// is deliberately conservative (block the ones we're confident are
+// terminal) rather than exhaustive; anything not on it is treated as still
+// resting, and a genuinely-terminal order MO doesn't recognize this way
+// simply surfaces its own rejection when the modify/cancel call is tried,
+// same as every other under-specified MO response shape in this codebase.
+var terminalStatuses = []string{"rejected", "cancelled", "canceled", "filled", "complete", "completed", "executed", "expired"}
+
+func isTerminalStatus(status string) bool {
+	s := strings.ToLower(status)
+	for _, t := range terminalStatuses {
+		if s == t {
+			return true
+		}
+	}
+	return false
+}
+
+// loadModifiableOrder is the shared precondition for both ModifyOrder and
+// CancelOrder: only a real broker order (mode "live", has a
+// BrokerOrderID -- paper/live-sim orders fill instantly and have nothing
+// resting to change) that isn't already in a terminal state can be acted
+// on. Also resolves the broker session, since both callers need one next.
+func loadModifiableOrder(c *gin.Context, userID uuid.UUID, id string) (models.Order, models.BrokerConnection, broker.Broker, broker.Session, bool) {
+	var order models.Order
+	if err := database.DB.Where("id = ? AND user_id = ?", id, userID).First(&order).Error; err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "order not found"})
+		return models.Order{}, models.BrokerConnection{}, nil, broker.Session{}, false
+	}
+	if order.Mode != "live" || order.BrokerConnectionID == nil || order.BrokerOrderID == "" {
+		c.JSON(http.StatusUnprocessableEntity, gin.H{"error": "only a real broker order can be modified or cancelled -- paper/live-sim orders fill instantly and have nothing resting"})
+		return models.Order{}, models.BrokerConnection{}, nil, broker.Session{}, false
+	}
+	if isTerminalStatus(order.Status) {
+		c.JSON(http.StatusUnprocessableEntity, gin.H{"error": fmt.Sprintf("order is %q and can no longer be changed", order.Status)})
+		return models.Order{}, models.BrokerConnection{}, nil, broker.Session{}, false
+	}
+
+	var conn models.BrokerConnection
+	if err := database.DB.Where("id = ? AND user_id = ?", *order.BrokerConnectionID, userID).First(&conn).Error; err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "broker connection not found"})
+		return models.Order{}, models.BrokerConnection{}, nil, broker.Session{}, false
+	}
+	b, ok := broker.Get(conn.Broker)
+	if !ok {
+		c.JSON(http.StatusNotFound, gin.H{"error": "no adapter registered for this broker"})
+		return models.Order{}, models.BrokerConnection{}, nil, broker.Session{}, false
+	}
+	session, err := resolveSession(c, conn)
+	if err != nil {
+		c.JSON(http.StatusUnprocessableEntity, gin.H{"error": err.Error()})
+		return models.Order{}, models.BrokerConnection{}, nil, broker.Session{}, false
+	}
+
+	return order, conn, b, session, true
+}
+
+type ModifyOrderRequest struct {
+	// All optional -- an omitted field keeps the order's current value.
+	// The typical case this exists for: qty changed because a separate
+	// order changed the position this stop protects, price/trigger
+	// unchanged.
+	Qty        *float64 `json:"qty"`
+	StopPrice  *float64 `json:"stop_price"`
+	LimitPrice *float64 `json:"limit_price"`
+}
+
+// ModifyOrder changes a still-resting real broker order's quantity and/or
+// price -- e.g. a sell-stop placed for 1 share needs to cover 2 once a
+// separate buy-stop filled and grew the position it protects, without
+// placing a second, redundant stop order.
+func (h *OrderHandler) ModifyOrder(c *gin.Context) {
+	userIDVal, _ := c.Get("user_id")
+	userID := userIDVal.(uuid.UUID)
+	id := c.Param("id")
+
+	var req ModifyOrderRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	if req.Qty == nil && req.StopPrice == nil && req.LimitPrice == nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "nothing to modify -- set qty, stop_price, and/or limit_price"})
+		return
+	}
+
+	order, conn, b, session, ok := loadModifiableOrder(c, userID, id)
+	if !ok {
+		return
+	}
+
+	newQty := order.Qty
+	if req.Qty != nil {
+		if *req.Qty <= 0 {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "qty must be greater than zero"})
+			return
+		}
+		newQty = *req.Qty
+	}
+	newStopPrice := order.StopPrice
+	if req.StopPrice != nil {
+		newStopPrice = req.StopPrice
+	}
+	newLimitPrice := order.LimitPrice
+	if req.LimitPrice != nil {
+		newLimitPrice = req.LimitPrice
+	}
+	if order.OrderType == "stop" && (newStopPrice == nil || *newStopPrice <= 0) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "a stop order needs a stop price"})
+		return
+	}
+
+	orderReq := broker.OrderRequest{
+		Symbol: order.Symbol, Side: order.Side, Qty: newQty, OrderType: order.OrderType,
+		Product: "DELIVERY", AlgoID: order.AlgoID,
+	}
+	if newLimitPrice != nil {
+		orderReq.Price = *newLimitPrice
+	}
+	if newStopPrice != nil {
+		orderReq.TriggerPrice = *newStopPrice
+	}
+
+	result, err := b.ModifyOrder(c.Request.Context(), session, order.BrokerOrderID, orderReq)
+	if err != nil {
+		c.JSON(http.StatusBadGateway, gin.H{"error": brokerErrorMessage(conn, err)})
+		return
+	}
+
+	// Updated in place, not a new row: this is still the SAME resting
+	// order at the broker (same underlying intent, not a new financial
+	// fact) -- reconcile.go already updates Order.Status the same way when
+	// the broker's own order book disagrees with what's stored locally.
+	order.Qty = newQty
+	order.StopPrice = newStopPrice
+	order.LimitPrice = newLimitPrice
+	order.BrokerOrderID = result.BrokerOrderID
+	order.Status = result.Status
+	order.Reason = ""
+	if err := database.DB.Save(&order).Error; err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "modified at the broker but failed to save locally -- check Reconciliation"})
+		return
+	}
+
+	notify.Create(userID, "order_modified",
+		fmt.Sprintf("Order updated: %s %s", order.Side, order.Symbol),
+		fmt.Sprintf("Now %.2f qty -- broker order %s", newQty, order.BrokerOrderID), "")
+
+	c.JSON(http.StatusOK, order)
+}
+
+// CancelOrder cancels a still-resting real broker order.
+func (h *OrderHandler) CancelOrder(c *gin.Context) {
+	userIDVal, _ := c.Get("user_id")
+	userID := userIDVal.(uuid.UUID)
+	id := c.Param("id")
+
+	order, conn, b, session, ok := loadModifiableOrder(c, userID, id)
+	if !ok {
+		return
+	}
+
+	if err := b.CancelOrder(c.Request.Context(), session, order.BrokerOrderID); err != nil {
+		c.JSON(http.StatusBadGateway, gin.H{"error": brokerErrorMessage(conn, err)})
+		return
+	}
+
+	order.Status = "cancelled"
+	order.Reason = "Cancelled by user"
+	if err := database.DB.Save(&order).Error; err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "cancelled at the broker but failed to save locally -- check Reconciliation"})
+		return
+	}
+
+	notify.Create(userID, "order_cancelled",
+		fmt.Sprintf("Order cancelled: %s %s", order.Side, order.Symbol), "", "")
+
+	c.JSON(http.StatusOK, order)
 }

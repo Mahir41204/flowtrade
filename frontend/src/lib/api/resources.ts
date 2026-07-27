@@ -1,4 +1,4 @@
-import { apiRequest, tokenStore } from "./http";
+import { apiRequest, tokenStore, getApiBaseUrl, ApiError } from "./http";
 import type {
   User,
   Portfolio,
@@ -26,6 +26,8 @@ import type {
   AdminDashboard,
   AdminSystemStats,
   AlertPreferences,
+  ReportPreferences,
+  ReportFile,
   KYCSubmission,
   LiveQuote,
   LiveCandle,
@@ -138,6 +140,33 @@ export const userApi = {
     webhook_enabled: boolean;
     webhook_url: string;
   }) => apiRequest<AlertPreferences>("/api/user/alert-preferences", { method: "POST", body: input }),
+
+  reportPreferences: () => apiRequest<ReportPreferences>("/api/user/report-preferences"),
+  updateReportPreferences: (input: {
+    daily_enabled: boolean;
+    weekly_enabled: boolean;
+    monthly_enabled: boolean;
+  }) => apiRequest<ReportPreferences>("/api/user/report-preferences", { method: "POST", body: input }),
+};
+
+export const reportsApi = {
+  list: () => apiRequest<ReportFile[]>("/api/reports"),
+  // A plain <a href> can't carry the bearer token this API needs (no
+  // cookie-based auth -- see tokenStore), so downloading means fetching
+  // with the token attached and handing the browser a Blob URL ourselves.
+  async download(id: string, filename: string) {
+    const res = await fetch(`${getApiBaseUrl()}/api/reports/${id}`, {
+      headers: { Authorization: `Bearer ${tokenStore.getAccess() ?? ""}` },
+    });
+    if (!res.ok) throw new ApiError(res.status, "Failed to download report");
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    a.click();
+    URL.revokeObjectURL(url);
+  },
 };
 
 export const portfoliosApi = {
@@ -267,7 +296,7 @@ export const automationsApi = {
   create: (input: {
     strategy_id: string;
     broker_connection_id?: string | null;
-    mode: "paper" | "live_sim";
+    mode: "paper" | "live_sim" | "live";
     capital: number;
     risk_config?: Record<string, unknown>;
   }) =>
@@ -291,6 +320,7 @@ export const tradesApi = {
     qty: number;
     order_type: "market" | "limit" | "stop";
     limit_price?: number;
+    stop_price?: number;
     broker_connection_id?: string | null;
     /** Retry the same request (network timeout, double click) with this unchanged and the backend returns the original order instead of placing a second one. */
     idempotency_key?: string;
@@ -298,8 +328,13 @@ export const tradesApi = {
 };
 
 export const ordersApi = {
-  list: (opts: { mode?: string; limit?: number } = {}) =>
-    apiRequest<Order[]>("/api/orders", { query: opts }),
+  list: (opts: { mode?: string; limit?: number; symbol?: string; open?: boolean } = {}) =>
+    apiRequest<Order[]>("/api/orders", {
+      query: { ...opts, open: opts.open ? "true" : undefined },
+    }),
+  modify: (id: string, input: { qty?: number; stop_price?: number; limit_price?: number }) =>
+    apiRequest<Order>(`/api/orders/${id}`, { method: "PATCH", body: input }),
+  cancel: (id: string) => apiRequest<Order>(`/api/orders/${id}/cancel`, { method: "POST" }),
 };
 
 export const notificationsApi = {
@@ -329,6 +364,11 @@ export const adminApi = {
     apiRequest<Strategy>(`/api/admin/strategies/${strategyId}/sebi-status`, {
       method: "PATCH",
       body: { status },
+    }),
+  updateMinCapital: (strategyId: string, minCapital: number) =>
+    apiRequest<Strategy>(`/api/admin/strategies/${strategyId}/min-capital`, {
+      method: "PATCH",
+      body: { min_capital: minCapital },
     }),
   haltAutomations: () =>
     apiRequest<{ success: boolean }>("/api/admin/halt-automations", { method: "POST" }),

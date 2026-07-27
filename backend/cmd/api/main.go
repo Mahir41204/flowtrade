@@ -16,6 +16,7 @@ import (
 	"ruleforge/internal/marketfeed"
 	"ruleforge/internal/models"
 	"ruleforge/internal/reconcile"
+	"ruleforge/internal/report"
 
 	"github.com/gin-gonic/gin"
 	"go.uber.org/zap"
@@ -59,6 +60,16 @@ func main() {
 	simEngine := engine.NewSimulationRuntime(logger)
 	simEngine.Start()
 	defer simEngine.Stop()
+
+	// 5a2. Live automation runtime -- real broker orders, gated to "live"
+	// mode automations only (see automation.go's Create: KYC verified,
+	// SEBI-registered strategy, 14-day paper track record, connected
+	// broker). Separate ticker/goroutine from simEngine on purpose -- see
+	// internal/engine/live.go's own doc comment for why a real broker
+	// round-trip must never share a goroutine with the fast simulated loop.
+	liveEngine := engine.NewLiveRuntime(logger)
+	liveEngine.Start()
+	defer liveEngine.Stop()
 
 	// 5b. Wire up live market data (watchlist quotes/charts). Works with no
 	// API key at all -- see internal/livemarket/service.go -- so this is
@@ -123,6 +134,13 @@ func main() {
 	reconcileScheduler := reconcile.NewScheduler(logger)
 	reconcileScheduler.Start()
 	defer reconcileScheduler.Stop()
+
+	// 5e. Background trade-report scheduler (internal/report) -- sends each
+	// user's daily/weekly/monthly report (weekly + monthly on by default)
+	// without anyone needing to visit the Reports tab.
+	reportScheduler := report.NewScheduler(logger)
+	reportScheduler.Start()
+	defer reportScheduler.Stop()
 
 	// 6. Setup Router
 	if config.AppConfig.Environment == "production" {

@@ -93,6 +93,23 @@ export interface AlertPreferences {
   updated_at: string;
 }
 
+export interface ReportPreferences {
+  user_id: string;
+  daily_enabled: boolean;
+  weekly_enabled: boolean;
+  monthly_enabled: boolean;
+  last_daily_report_at: string | null;
+  last_weekly_report_at: string | null;
+  last_monthly_report_at: string | null;
+  updated_at: string;
+}
+
+export interface ReportFile {
+  id: string;
+  filename: string;
+  created_at: string;
+}
+
 /** GET /api/admin/kyc row -- same shape as the Profile table, admin-visible fields only. */
 export interface KYCSubmission {
   id: string;
@@ -269,7 +286,7 @@ export interface Automation {
   user_id: string;
   strategy_id: string;
   broker_connection_id: string | null;
-  mode: "paper" | "live_sim";
+  mode: "paper" | "live_sim" | "live";
   capital: number;
   status: "running" | "paused" | "stopped";
   risk_config: Record<string, unknown>;
@@ -294,6 +311,8 @@ export interface Order {
   status: string;
   reason: string;
   risk_eval: unknown;
+  broker_connection_id: string | null;
+  broker_order_id: string;
   created_at: string;
 }
 

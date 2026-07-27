@@ -1,7 +1,7 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { userApi } from "@/lib/api/resources";
+import { userApi, reportsApi } from "@/lib/api/resources";
 import { ApiError } from "@/lib/api/http";
 import { useAuthUser } from "@/lib/use-auth";
 import { PageBody, PageHeader, Section } from "@/components/rf/primitives";
@@ -47,6 +47,22 @@ function Settings() {
   const [webhookUrl, setWebhookUrl] = useState("");
   const [savingAlerts, setSavingAlerts] = useState(false);
 
+  const { data: reportPrefs } = useQuery({
+    queryKey: ["report-preferences"],
+    queryFn: () => userApi.reportPreferences(),
+    enabled: !!user,
+  });
+  const [dailyReports, setDailyReports] = useState(false);
+  const [weeklyReports, setWeeklyReports] = useState(true);
+  const [monthlyReports, setMonthlyReports] = useState(true);
+  const [savingReports, setSavingReports] = useState(false);
+
+  const { data: reportFiles } = useQuery({
+    queryKey: ["report-files"],
+    queryFn: () => reportsApi.list(),
+    enabled: !!user,
+  });
+
   useEffect(() => {
     if (user) {
       setFullName(user.full_name ?? "");
@@ -66,6 +82,14 @@ function Settings() {
     }
   }, [alertPrefs]);
 
+  useEffect(() => {
+    if (reportPrefs) {
+      setDailyReports(reportPrefs.daily_enabled);
+      setWeeklyReports(reportPrefs.weekly_enabled);
+      setMonthlyReports(reportPrefs.monthly_enabled);
+    }
+  }, [reportPrefs]);
+
   async function saveAlertPreferences() {
     setSavingAlerts(true);
     try {
@@ -81,6 +105,31 @@ function Settings() {
       toast.error(err instanceof ApiError ? err.message : "Failed to save alert preferences");
     } finally {
       setSavingAlerts(false);
+    }
+  }
+
+  async function saveReportPreferences() {
+    setSavingReports(true);
+    try {
+      await userApi.updateReportPreferences({
+        daily_enabled: dailyReports,
+        weekly_enabled: weeklyReports,
+        monthly_enabled: monthlyReports,
+      });
+      qc.invalidateQueries({ queryKey: ["report-preferences"] });
+      toast.success("Report preferences saved");
+    } catch (err) {
+      toast.error(err instanceof ApiError ? err.message : "Failed to save report preferences");
+    } finally {
+      setSavingReports(false);
+    }
+  }
+
+  async function downloadReport(id: string, filename: string) {
+    try {
+      await reportsApi.download(id, filename);
+    } catch (err) {
+      toast.error(err instanceof ApiError ? err.message : "Failed to download report");
     }
   }
 
@@ -268,6 +317,64 @@ function Settings() {
               >
                 Save alert preferences
               </Button>
+            </div>
+          </Section>
+          <Section title="Trade reports" className="lg:col-span-2">
+            <div className="space-y-6 p-5">
+              <div className="grid gap-6 sm:grid-cols-3">
+                <div className="flex items-center justify-between gap-3 rounded-lg border border-border p-3">
+                  <div>
+                    <p className="text-sm font-medium">Daily</p>
+                    <p className="text-xs text-muted-foreground">Every day</p>
+                  </div>
+                  <Switch checked={dailyReports} onCheckedChange={setDailyReports} />
+                </div>
+                <div className="flex items-center justify-between gap-3 rounded-lg border border-border p-3">
+                  <div>
+                    <p className="text-sm font-medium">Weekly</p>
+                    <p className="text-xs text-muted-foreground">Every Sunday</p>
+                  </div>
+                  <Switch checked={weeklyReports} onCheckedChange={setWeeklyReports} />
+                </div>
+                <div className="flex items-center justify-between gap-3 rounded-lg border border-border p-3">
+                  <div>
+                    <p className="text-sm font-medium">Monthly</p>
+                    <p className="text-xs text-muted-foreground">1st of each month</p>
+                  </div>
+                  <Switch checked={monthlyReports} onCheckedChange={setMonthlyReports} />
+                </div>
+              </div>
+              <p className="text-xs text-muted-foreground">
+                Each report covers every account (paper, live-sim, and any real broker) with a
+                full trade-by-trade breakdown, P&amp;L, win rate, open positions, and any risk
+                events -- delivered as an in-app notification with a downloadable file, and by
+                email too if email alerts are enabled above.
+              </p>
+              <Button
+                onClick={saveReportPreferences}
+                disabled={savingReports}
+                className="gradient-primary text-primary-foreground"
+              >
+                Save report preferences
+              </Button>
+
+              {reportFiles && reportFiles.length > 0 && (
+                <div className="border-t border-border pt-4">
+                  <p className="mb-2 text-sm font-medium">Past reports</p>
+                  <ul className="divide-y divide-border rounded-lg border border-border">
+                    {reportFiles.map((f) => (
+                      <li key={f.id} className="flex items-center justify-between px-3 py-2 text-sm">
+                        <span className="text-muted-foreground">
+                          {new Date(f.created_at).toLocaleString("en-IN")}
+                        </span>
+                        <Button variant="outline" size="sm" onClick={() => downloadReport(f.id, f.filename)}>
+                          Download
+                        </Button>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
             </div>
           </Section>
           <Section title="Support" className="lg:col-span-2">

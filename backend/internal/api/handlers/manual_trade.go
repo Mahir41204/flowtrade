@@ -70,11 +70,17 @@ type ManualTradeHandler struct{}
 func NewManualTradeHandler() *ManualTradeHandler { return &ManualTradeHandler{} }
 
 type PlaceManualTradeRequest struct {
-	Symbol             string   `json:"symbol" binding:"required"`
-	Side               string   `json:"side" binding:"required,oneof=buy sell"`
-	Qty                float64  `json:"qty" binding:"required,gt=0"`
-	OrderType          string   `json:"order_type" binding:"required,oneof=market limit stop"`
-	LimitPrice         *float64 `json:"limit_price"`
+	Symbol     string   `json:"symbol" binding:"required"`
+	Side       string   `json:"side" binding:"required,oneof=buy sell"`
+	Qty        float64  `json:"qty" binding:"required,gt=0"`
+	OrderType  string   `json:"order_type" binding:"required,oneof=market limit stop"`
+	LimitPrice *float64 `json:"limit_price"`
+	// StopPrice is the trigger level for OrderType "stop" -- e.g. "sell if
+	// it falls to 1030" or "buy if it breaks above 1040". Distinct from
+	// LimitPrice: the broker adapter derives its own execution price near
+	// this trigger once it fires (see motilaloswal.marketableLimitPrice),
+	// the user only sets the level that arms the order.
+	StopPrice          *float64 `json:"stop_price"`
 	BrokerConnectionID *string  `json:"broker_connection_id"`
 	// IdempotencyKey is optional. When a client resends the exact same
 	// request (network timeout, a double form submission) with the same
@@ -131,6 +137,7 @@ func (h *ManualTradeHandler) Place(c *gin.Context) {
 		OrderType:  req.OrderType,
 		Qty:        req.Qty,
 		LimitPrice: req.LimitPrice,
+		StopPrice:  req.StopPrice,
 		Status:     "pending",
 		// RiskEval is a jsonb column with no DB default -- Go's zero-value
 		// empty string isn't valid JSON, so Create() 500s with "invalid
@@ -262,11 +269,28 @@ func placeViaBroker(c *gin.Context, userID uuid.UUID, req PlaceManualTradeReques
 		reason := "KYC verification required before placing real orders -- submit your details on the Settings page"
 		order := models.Order{
 			ID: uuid.New(), UserID: userID, Mode: "live", Symbol: req.Symbol, Side: req.Side,
-			OrderType: req.OrderType, Qty: req.Qty, LimitPrice: req.LimitPrice,
+			OrderType: req.OrderType, Qty: req.Qty, LimitPrice: req.LimitPrice, StopPrice: req.StopPrice,
 			Status: "rejected", Reason: reason, RiskEval: "{}", IdempotencyKey: idemKey,
 		}
 		database.DB.Clauses(clause.OnConflict{DoNothing: true}).Create(&order)
 		c.JSON(http.StatusForbidden, gin.H{"error": reason, "order": order})
+		return
+	}
+
+	// Checked before touching the broker connection at all: a "stop" order
+	// with no trigger level is meaningless, and PlaceOrder itself would
+	// reject it broker-side anyway (see motilaloswal's own StopPrice <= 0
+	// check) -- failing fast here just means a clearer reason and no
+	// wasted session/broker round-trip.
+	if req.OrderType == "stop" && (req.StopPrice == nil || *req.StopPrice <= 0) {
+		reason := "a stop order needs a stop price"
+		order := models.Order{
+			ID: uuid.New(), UserID: userID, Mode: "live", Symbol: req.Symbol, Side: req.Side,
+			OrderType: req.OrderType, Qty: req.Qty, LimitPrice: req.LimitPrice, StopPrice: req.StopPrice,
+			Status: "rejected", Reason: reason, RiskEval: "{}", IdempotencyKey: idemKey,
+		}
+		database.DB.Clauses(clause.OnConflict{DoNothing: true}).Create(&order)
+		c.JSON(http.StatusUnprocessableEntity, gin.H{"error": reason, "order": order})
 		return
 	}
 
@@ -292,7 +316,7 @@ func placeViaBroker(c *gin.Context, userID uuid.UUID, req PlaceManualTradeReques
 	if err != nil {
 		order := models.Order{
 			ID: uuid.New(), UserID: userID, Mode: "live", Symbol: req.Symbol, Side: req.Side,
-			OrderType: req.OrderType, Qty: req.Qty, LimitPrice: req.LimitPrice,
+			OrderType: req.OrderType, Qty: req.Qty, LimitPrice: req.LimitPrice, StopPrice: req.StopPrice,
 			BrokerConnectionID: &conn.ID, Status: "rejected", Reason: err.Error(),
 			RiskEval:       "{}", // see the paper-fill order literal above for why this can't be omitted
 			IdempotencyKey: idemKey,
@@ -312,12 +336,15 @@ func placeViaBroker(c *gin.Context, userID uuid.UUID, req PlaceManualTradeReques
 	if req.LimitPrice != nil {
 		orderReq.Price = *req.LimitPrice
 	}
+	if req.OrderType == "stop" && req.StopPrice != nil {
+		orderReq.TriggerPrice = *req.StopPrice
+	}
 
 	result, err := b.PlaceOrder(c.Request.Context(), session, orderReq)
 	if err != nil {
 		order := models.Order{
 			ID: uuid.New(), UserID: userID, Mode: "live", Symbol: req.Symbol, Side: req.Side,
-			OrderType: req.OrderType, Qty: req.Qty, LimitPrice: req.LimitPrice,
+			OrderType: req.OrderType, Qty: req.Qty, LimitPrice: req.LimitPrice, StopPrice: req.StopPrice,
 			BrokerConnectionID: &conn.ID, Status: "rejected", Reason: brokerErrorMessage(conn, err),
 			RiskEval:       "{}",
 			IdempotencyKey: idemKey,
@@ -334,7 +361,7 @@ func placeViaBroker(c *gin.Context, userID uuid.UUID, req PlaceManualTradeReques
 
 	order := models.Order{
 		ID: uuid.New(), UserID: userID, Mode: "live", Symbol: req.Symbol, Side: req.Side,
-		OrderType: req.OrderType, Qty: req.Qty, LimitPrice: req.LimitPrice,
+		OrderType: req.OrderType, Qty: req.Qty, LimitPrice: req.LimitPrice, StopPrice: req.StopPrice,
 		BrokerConnectionID: &conn.ID, BrokerOrderID: result.BrokerOrderID,
 		Status: result.Status, Reason: result.Reason,
 		RiskEval:       "{}",

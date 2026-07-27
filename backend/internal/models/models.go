@@ -401,6 +401,41 @@ type UserAlertPreference struct {
 	UpdatedAt      time.Time `gorm:"default:now();not null" json:"updated_at"`
 }
 
+// ReportPreference is per-user scheduling for the trade report feature (see
+// internal/report). Cadences are independent toggles, not a single choice --
+// the product default is weekly + monthly both on, daily off, and a user can
+// freely enable/disable any combination of the three. Last*ReportAt guards
+// against sending the same period's report twice if the scheduler ticks more
+// than once within it (see report.Scheduler).
+type ReportPreference struct {
+	UserID              uuid.UUID  `gorm:"type:uuid;primaryKey" json:"user_id"`
+	DailyEnabled        bool       `gorm:"default:false;not null" json:"daily_enabled"`
+	WeeklyEnabled       bool       `gorm:"default:true;not null" json:"weekly_enabled"`
+	MonthlyEnabled      bool       `gorm:"default:true;not null" json:"monthly_enabled"`
+	LastDailyReportAt   *time.Time `json:"last_daily_report_at"`
+	LastWeeklyReportAt  *time.Time `json:"last_weekly_report_at"`
+	LastMonthlyReportAt *time.Time `json:"last_monthly_report_at"`
+	UpdatedAt           time.Time  `gorm:"default:now();not null" json:"updated_at"`
+}
+
+// ReportFile holds a generated report's bytes so the notification announcing
+// it can link to a download rather than inlining a large attachment into
+// every delivery channel. Postgres bytea rather than a filesystem path or
+// object-storage bucket -- consistent with how the rest of this app persists
+// everything, and reports (one user's trades over a day/week/month) are
+// small enough that this carries no real cost. Not linked to a
+// notification_id: DownloadReport (api/handlers/report.go) authorizes by
+// UserID match instead, so a report can be fetched even if its announcing
+// notification was deleted.
+type ReportFile struct {
+	ID          uuid.UUID `gorm:"type:uuid;primaryKey;default:gen_random_uuid()" json:"id"`
+	UserID      uuid.UUID `gorm:"type:uuid;not null;index" json:"user_id"`
+	Filename    string    `gorm:"type:text;not null" json:"filename"`
+	ContentType string    `gorm:"type:text;not null" json:"content_type"`
+	Data        []byte    `gorm:"type:bytea;not null" json:"-"`
+	CreatedAt   time.Time `gorm:"default:now();not null" json:"created_at"`
+}
+
 type RiskEvent struct {
 	ID            uuid.UUID  `gorm:"type:uuid;primaryKey;default:gen_random_uuid()" json:"id"`
 	UserID        uuid.UUID  `gorm:"type:uuid;not null;index:idx_riskevent_user_created" json:"user_id"`
@@ -504,6 +539,8 @@ func Migrate(db *gorm.DB) error {
 		&MarketBar{},
 		&StrategyDecision{},
 		&UserAlertPreference{},
+		&ReportPreference{},
+		&ReportFile{},
 		&ReconciliationRun{},
 		&BacktestRun{},
 		&BacktestWindowResult{},
