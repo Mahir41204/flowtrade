@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"ruleforge/internal/audit"
+	"ruleforge/internal/broker"
 	"ruleforge/internal/database"
 	"ruleforge/internal/engine"
 	"ruleforge/internal/ledger"
@@ -220,6 +221,23 @@ func (h *AutomationHandler) Create(c *gin.Context) {
 		if err := database.DB.Where("id = ? AND user_id = ?", id, userID).First(&conn).Error; err != nil {
 			c.JSON(http.StatusForbidden, gin.H{"error": "broker connection not found for this account"})
 			return
+		}
+		// "live" mode specifically needs a broker that can place a REAL
+		// order -- the frontend's disclosed "simulated" broker connections
+		// (Zerodha, Groww, etc., see routes/_authenticated/app/brokers.tsx)
+		// are fine to attach to paper/live_sim automations (which never
+		// read real broker state anyway, see CLAUDE.md's ledger ownership
+		// rule), but letting one through here would clear the entire live-
+		// deploy gate above and then silently ErrNotImplemented on every
+		// order the engine ever tried to place through it.
+		if req.Mode == "live" {
+			b, ok := broker.Get(conn.Broker)
+			if !ok || broker.IsStub(b) {
+				c.JSON(http.StatusUnprocessableEntity, gin.H{
+					"error": fmt.Sprintf("%s isn't a live trading integration yet -- Motilal Oswal is the only broker that can place real orders today", conn.Broker),
+				})
+				return
+			}
 		}
 		brokerConnID = &id
 	}

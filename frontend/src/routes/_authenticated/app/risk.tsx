@@ -17,6 +17,53 @@ export const Route = createFileRoute("/_authenticated/app/risk")({
   component: Risk,
 });
 
+const RISK_PROFILES = [
+  "conservative",
+  "balanced",
+  "aggressive",
+  "institutional",
+  "growth",
+  "income",
+  "capital_preservation",
+  "swing",
+  "momentum",
+  "long_term_investing",
+];
+
+function NumberField({
+  label,
+  value,
+  onChange,
+  step = 1,
+  min,
+  max,
+  hint,
+}: {
+  label: string;
+  value: number;
+  onChange: (v: number) => void;
+  step?: number;
+  min?: number;
+  max?: number;
+  hint?: string;
+}) {
+  return (
+    <div>
+      <Label>{label}</Label>
+      <Input
+        type="number"
+        step={step}
+        min={min}
+        max={max}
+        value={value}
+        onChange={(e) => onChange(Number(e.target.value))}
+        className="mt-1.5"
+      />
+      {hint && <p className="mt-1 text-xs text-muted-foreground">{hint}</p>}
+    </div>
+  );
+}
+
 function Risk() {
   const { user } = useAuthUser();
   const qc = useQueryClient();
@@ -26,10 +73,11 @@ function Risk() {
     enabled: !!user,
   });
 
-  // Holds the full settings object (all 13 fields the Go API requires),
-  // even though this screen only exposes 4 of them for editing -- saving a
-  // partial object would fail server-side validation and, if the server
-  // ever relaxed that, would silently zero out the other risk guards.
+  // Holds the full settings object -- all 13 limits the Go API requires are
+  // editable below (a screen that only exposed a handful of them, while the
+  // Risk Controls page's own copy claimed "hard limits enforced on every
+  // order," meant most of what the engine actually checks was unreachable
+  // from here).
   const [settings, setSettings] = useState<RiskSettings | null>(null);
   const [saving, setSaving] = useState(false);
 
@@ -65,54 +113,146 @@ function Risk() {
       <PageBody>
         <div className="grid gap-6 lg:grid-cols-3">
           <div className="space-y-6 lg:col-span-2">
-            <Section title="Portfolio limits">
+            <Section title="Profile">
+              <div className="p-5">
+                <Label>Risk profile</Label>
+                <select
+                  value={settings.risk_profile}
+                  onChange={(e) => setSettings({ ...settings, risk_profile: e.target.value })}
+                  className="mt-1.5 w-full rounded-md border border-input bg-surface px-3 py-2 text-sm capitalize"
+                >
+                  {RISK_PROFILES.map((p) => (
+                    <option key={p} value={p} className="capitalize">
+                      {p.replace(/_/g, " ")}
+                    </option>
+                  ))}
+                </select>
+                <p className="mt-1 text-xs text-muted-foreground">
+                  A starting point -- every limit below is still yours to tune independently.
+                </p>
+              </div>
+            </Section>
+
+            <Section title="Loss limits">
+              <div className="grid gap-4 p-5 md:grid-cols-3">
+                <NumberField
+                  label="Max daily loss (%)"
+                  step={0.5}
+                  min={0}
+                  max={20}
+                  value={settings.max_daily_loss_pct}
+                  onChange={(v) => setSettings({ ...settings, max_daily_loss_pct: v })}
+                />
+                <NumberField
+                  label="Max weekly loss (%)"
+                  step={0.5}
+                  min={0}
+                  max={40}
+                  value={settings.max_weekly_loss_pct}
+                  onChange={(v) => setSettings({ ...settings, max_weekly_loss_pct: v })}
+                />
+                <NumberField
+                  label="Max monthly loss (%)"
+                  step={0.5}
+                  min={0}
+                  max={60}
+                  value={settings.max_monthly_loss_pct}
+                  onChange={(v) => setSettings({ ...settings, max_monthly_loss_pct: v })}
+                />
+              </div>
+            </Section>
+
+            <Section title="Exposure limits">
               <div className="grid gap-4 p-5 md:grid-cols-2">
-                <div>
-                  <Label>Max daily loss (%)</Label>
-                  <Input
-                    type="number"
-                    step="0.5"
-                    value={settings.max_daily_loss_pct}
-                    onChange={(e) =>
-                      setSettings({ ...settings, max_daily_loss_pct: Number(e.target.value) })
-                    }
-                    className="mt-1.5"
-                  />
-                </div>
-                <div>
-                  <Label>Max single position (%)</Label>
-                  <Input
-                    type="number"
-                    step="1"
-                    value={settings.max_position_pct}
-                    onChange={(e) =>
-                      setSettings({ ...settings, max_position_pct: Number(e.target.value) })
-                    }
-                    className="mt-1.5"
-                  />
-                </div>
-                <div>
-                  <Label>Max open positions</Label>
-                  <Input
-                    type="number"
-                    step="1"
-                    value={settings.max_open_positions}
-                    onChange={(e) =>
-                      setSettings({ ...settings, max_open_positions: Number(e.target.value) })
-                    }
-                    className="mt-1.5"
-                  />
-                </div>
-                <div>
-                  <Label>Risk per trade (%)</Label>
-                  <Input
-                    type="number"
-                    step="0.1"
-                    value={settings.risk_per_trade_pct}
-                    onChange={(e) =>
-                      setSettings({ ...settings, risk_per_trade_pct: Number(e.target.value) })
-                    }
-                    className="mt-1.5"
+                <NumberField
+                  label="Max single position (%)"
+                  step={1}
+                  min={0}
+                  max={100}
+                  value={settings.max_position_pct}
+                  onChange={(v) => setSettings({ ...settings, max_position_pct: v })}
+                />
+                <NumberField
+                  label="Max sector allocation (%)"
+                  step={1}
+                  min={0}
+                  max={100}
+                  value={settings.max_sector_pct}
+                  onChange={(v) => setSettings({ ...settings, max_sector_pct: v })}
+                />
+                <NumberField
+                  label="Cash reserve floor (%)"
+                  step={1}
+                  min={0}
+                  max={100}
+                  value={settings.cash_reserve_pct}
+                  onChange={(v) => setSettings({ ...settings, cash_reserve_pct: v })}
+                  hint="Never deploy below this share of the portfolio."
+                />
+                <NumberField
+                  label="Max open positions"
+                  step={1}
+                  min={1}
+                  max={50}
+                  value={settings.max_open_positions}
+                  onChange={(v) => setSettings({ ...settings, max_open_positions: v })}
+                />
+                <NumberField
+                  label="Risk per trade (%)"
+                  step={0.1}
+                  min={0}
+                  max={10}
+                  value={settings.risk_per_trade_pct}
+                  onChange={(v) => setSettings({ ...settings, risk_per_trade_pct: v })}
+                  hint="Feeds the Fixed Risk Per Trade sizing model."
+                />
+              </div>
+            </Section>
+
+            <Section title="Correlation & concentration">
+              <div className="grid gap-4 p-5 md:grid-cols-2">
+                <NumberField
+                  label="Correlation threshold"
+                  step={0.05}
+                  min={0}
+                  max={1}
+                  value={settings.correlation_threshold}
+                  onChange={(v) => setSettings({ ...settings, correlation_threshold: v })}
+                  hint="Pairwise 90-day return correlation above this counts as correlated."
+                />
+                <NumberField
+                  label="Max correlated positions"
+                  step={1}
+                  min={1}
+                  max={20}
+                  value={settings.max_correlated_positions}
+                  onChange={(v) => setSettings({ ...settings, max_correlated_positions: v })}
+                />
+              </div>
+            </Section>
+
+            <Section title="Account protection">
+              <div className="space-y-4 p-5">
+                <NumberField
+                  label="Auto-suspend drawdown (%)"
+                  step={0.5}
+                  min={0}
+                  max={80}
+                  value={settings.account_auto_suspend_drawdown_pct}
+                  onChange={(v) => setSettings({ ...settings, account_auto_suspend_drawdown_pct: v })}
+                  hint="An automation pauses itself once its own drawdown crosses this -- resumable from the Automations page."
+                />
+                <div className="flex items-center justify-between rounded-lg border border-border p-3">
+                  <div>
+                    <p className="text-sm font-medium">Leverage allowed</p>
+                    <p className="text-xs text-muted-foreground">
+                      Off in every profile except Institutional. Leave this off unless you
+                      specifically intend to trade on margin.
+                    </p>
+                  </div>
+                  <Switch
+                    checked={settings.leverage_allowed}
+                    onCheckedChange={(v) => setSettings({ ...settings, leverage_allowed: v })}
                   />
                 </div>
               </div>
@@ -163,6 +303,11 @@ function Risk() {
               The engine runs risk checks on every order — before it reaches your broker. Trades
               that would breach these limits are rejected with a full audit trail in your{" "}
               <b>Risk events</b> log.
+            </p>
+            <p className="mt-3 text-sm text-muted-foreground">
+              Exit and reduce signals only ever get stopped by the kill switch — every other limit
+              here is increase-only, so tightening a cap never traps you in a position it would
+              otherwise have blocked you from opening.
             </p>
           </div>
         </div>

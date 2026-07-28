@@ -16,6 +16,22 @@ func NewStub(code, displayName string) Broker {
 	return &stubBroker{code: code, displayName: displayName}
 }
 
+// IsStub reports whether b is a placeholder adapter (see NewStub above) --
+// every operation on one returns ErrNotImplemented. Used by deployment
+// gates that need to tell "a broker connection exists" apart from "a broker
+// connection that can actually place a real order" -- see the "live" mode
+// gate in api/handlers/automation.go's Create. Without this, a user could
+// deploy a real-money automation against one of the frontend's disclosed
+// "simulated" broker connections (Zerodha, Groww, etc. -- see
+// routes/_authenticated/app/brokers.tsx) and clear the entire live-deploy
+// gate (paper probation, KYC, SEBI registration, the "I understand this is
+// real money" checkbox) only to have every single order silently error with
+// ErrNotImplemented once the engine actually tried to place one.
+func IsStub(b Broker) bool {
+	_, ok := b.(*stubBroker)
+	return ok
+}
+
 func (s *stubBroker) Code() string        { return s.code }
 func (s *stubBroker) DisplayName() string { return s.displayName }
 

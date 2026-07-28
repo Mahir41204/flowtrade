@@ -237,7 +237,10 @@ function Deploy() {
                       Every order still passes through the Risk Engine (exposure, correlation,
                       volatility, and your risk controls below), but real fills can differ from
                       what's shown here, and a rejected/failed order is possible just like on the
-                      Manual Trade page.
+                      Manual Trade page. Stop-losses (where this strategy uses one) are evaluated
+                      by the engine on that same roughly-once-a-minute check, not placed as a
+                      resting stop order at your broker -- a fast intraday move or an overnight gap
+                      can pass the stop level before the next check runs.
                     </p>
                   </div>
                   <label className="flex items-start gap-2 text-sm">

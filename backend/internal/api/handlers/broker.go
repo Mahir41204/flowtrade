@@ -80,13 +80,19 @@ func (h *BrokerHandler) Connect(c *gin.Context) {
 	var cred *models.BrokerCredential
 
 	// Every other broker code still gets the pre-existing instant
-	// "connected" UX (see stub.go -- their adapter is a placeholder, so
-	// there's nothing real to log into yet). Motilal Oswal is the one
-	// broker with a real adapter: this actually logs into MO here, so bad
-	// credentials surface immediately instead of a connection that silently
-	// can't fetch anything later. This is Model B (opt-in, password on
-	// file) -- the default hosted-login path (Model A) never reaches this
-	// handler at all, see HostedLoginURL/CompleteHostedLogin below.
+	// "connected" UX -- see stub.go: their adapter is a placeholder, and
+	// the frontend labels this section "Simulated brokers" up front (see
+	// routes/_authenticated/app/brokers.tsx's page subtitle), so this is a
+	// disclosed practice/testing affordance, not a fake success. What
+	// actually needs guarding is the "live" mode deploy gate accepting one
+	// of these as if it could place a real order -- see automation.go's
+	// Create, which now checks broker.IsStub before letting "live" mode
+	// through. Motilal Oswal is the one broker with a real adapter: this
+	// actually logs into MO here, so bad credentials surface immediately
+	// instead of a connection that silently can't fetch anything later.
+	// This is Model B (opt-in, password on file) -- the default
+	// hosted-login path (Model A) never reaches this handler at all, see
+	// HostedLoginURL/CompleteHostedLogin below.
 	if req.Broker == "motilal_oswal" {
 		conn.AuthMode = "direct"
 

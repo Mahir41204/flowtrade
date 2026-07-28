@@ -62,6 +62,67 @@ func TestGetAccountSurfacesBrokerErrors(t *testing.T) {
 	}
 }
 
+// TestLiveAutomationRefusesASimulatedBroker is the regression test for a
+// real gap: the "live" mode deploy gate only checked that SOME broker
+// connection was attached, not that it could place a real order. A
+// "simulated" broker connection (the frontend's disclosed placeholder
+// integrations -- Zerodha, Groww, etc., see routes/_authenticated/app/
+// brokers.tsx) could clear the entire live-deploy gate (KYC, SEBI
+// registration, this check) and then silently ErrNotImplemented on every
+// order the engine ever tried to place through it.
+func TestLiveAutomationRefusesASimulatedBroker(t *testing.T) {
+	db := testutil.RequireDB(t)
+	r := testutil.NewRouter()
+	token, userIDStr := testutil.RegisterAndLogin(t, r, "live-sim-broker@example.com", "correct-horse-battery-staple")
+	userID, err := uuid.Parse(userIDStr)
+	if err != nil {
+		t.Fatalf("failed to parse user id: %v", err)
+	}
+
+	// Clear the KYC and SEBI-registration gates directly -- those flows have
+	// their own tests; what's under test here is the broker-type check.
+	if err := db.Model(&models.Profile{}).Where("id = ?", userID).Update("kyc_status", "verified").Error; err != nil {
+		t.Fatalf("failed to mark KYC verified: %v", err)
+	}
+	var strategies []struct {
+		ID         string  `json:"id"`
+		MinCapital float64 `json:"min_capital"`
+	}
+	wStrat := testutil.DoJSON(t, r, http.MethodGet, "/api/strategies", nil, token, &strategies)
+	if wStrat.Code != http.StatusOK || len(strategies) == 0 {
+		t.Fatalf("expected at least one seeded strategy, status=%d body=%s", wStrat.Code, wStrat.Body.String())
+	}
+	cheapest := strategies[0]
+	for _, s := range strategies {
+		if s.MinCapital < cheapest.MinCapital {
+			cheapest = s
+		}
+	}
+	if err := db.Model(&models.Strategy{}).Where("id = ?", cheapest.ID).
+		Update("sebi_registration_status", "registered").Error; err != nil {
+		t.Fatalf("failed to mark the strategy SEBI-registered: %v", err)
+	}
+
+	// Connect a "simulated" broker -- exactly what the frontend's disclosed
+	// Simulated Brokers section does.
+	var connectResp struct {
+		ID string `json:"id"`
+	}
+	wConnect := testutil.DoJSON(t, r, http.MethodPost, "/api/brokers",
+		map[string]string{"broker": "zerodha", "accountLabel": "test"}, token, &connectResp)
+	if wConnect.Code != http.StatusCreated {
+		t.Fatalf("connect simulated broker: status = %d, want 201, body: %s", wConnect.Code, wConnect.Body.String())
+	}
+
+	wDeploy := testutil.DoJSON(t, r, http.MethodPost, "/api/automations", map[string]any{
+		"strategy_id": cheapest.ID, "mode": "live", "capital": cheapest.MinCapital,
+		"broker_connection_id": connectResp.ID,
+	}, token, nil)
+	if wDeploy.Code != http.StatusUnprocessableEntity {
+		t.Errorf("deploying \"live\" against a simulated broker: status = %d, want 422, body: %s", wDeploy.Code, wDeploy.Body.String())
+	}
+}
+
 func TestDeleteBrokerBlockedByRunningAutomation(t *testing.T) {
 	db := testutil.RequireDB(t)
 	r := testutil.NewRouter()
