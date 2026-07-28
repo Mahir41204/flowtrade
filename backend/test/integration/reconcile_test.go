@@ -15,13 +15,18 @@ import (
 )
 
 // fakeReconcileBroker is a minimal broker.Broker whose OrderBook/Positions/
-// Holdings responses are set per test case -- reconcile.Run is the thing
-// under test, not any real broker adapter.
+// Holdings/Balance responses (values AND errors) are set per test case --
+// reused by both reconcile.Run and BrokerHandler.GetAccount's tests, not
+// any real broker adapter.
 type fakeReconcileBroker struct {
-	code      string
-	orderBook []broker.OrderResult
-	positions []broker.Position
-	holdings  []broker.Holding
+	code         string
+	orderBook    []broker.OrderResult
+	positions    []broker.Position
+	positionsErr error
+	holdings     []broker.Holding
+	holdingsErr  error
+	balance      broker.Balance
+	balanceErr   error
 }
 
 func (f *fakeReconcileBroker) Code() string        { return f.code }
@@ -36,13 +41,13 @@ func (f *fakeReconcileBroker) Candles(ctx context.Context, session broker.Sessio
 	return nil, nil
 }
 func (f *fakeReconcileBroker) Positions(ctx context.Context, session broker.Session) ([]broker.Position, error) {
-	return f.positions, nil
+	return f.positions, f.positionsErr
 }
 func (f *fakeReconcileBroker) Holdings(ctx context.Context, session broker.Session) ([]broker.Holding, error) {
-	return f.holdings, nil
+	return f.holdings, f.holdingsErr
 }
 func (f *fakeReconcileBroker) Balance(ctx context.Context, session broker.Session) (broker.Balance, error) {
-	return broker.Balance{}, nil
+	return f.balance, f.balanceErr
 }
 func (f *fakeReconcileBroker) PlaceOrder(ctx context.Context, session broker.Session, req broker.OrderRequest) (broker.OrderResult, error) {
 	return broker.OrderResult{}, nil
