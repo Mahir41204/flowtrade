@@ -25,17 +25,14 @@ package motilaloswal
 import (
 	"bytes"
 	"context"
-	"crypto/hmac"
-	"crypto/sha1"
 	"crypto/sha256"
-	"encoding/base32"
-	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"ruleforge/internal/broker"
+	"ruleforge/internal/crypto"
 	"strconv"
 	"strings"
 	"sync"
@@ -247,33 +244,16 @@ func hashPassword(password, appKey string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// generateTOTP implements RFC 6238 (TOTP over RFC 4226 HOTP), 30-second
-// step, 6 digits, SHA-1 -- the standard authenticator-app algorithm. secret
-// is the base32 string MO's 2FA setup gives you (e.g. shown as a QR code's
-// manual-entry key).
+// generateTOTP computes a login code from the base32 secret MO's 2FA setup
+// gives you (e.g. shown as a QR code's manual-entry key). RFC 6238 itself
+// now lives in internal/crypto.TOTPCode, shared with platform-login MFA
+// (see handlers.AuthHandler.EnrollMFA) rather than implemented twice.
 func generateTOTP(secretBase32 string) (string, error) {
-	secretBase32 = strings.ToUpper(strings.TrimSpace(secretBase32))
-	secretBase32 = strings.TrimRight(secretBase32, "=")
-	secret, err := base32.StdEncoding.WithPadding(base32.NoPadding).DecodeString(secretBase32)
+	code, err := crypto.TOTPCode(secretBase32, time.Now())
 	if err != nil {
-		return "", fmt.Errorf("motilaloswal: invalid TOTP secret: %w", err)
+		return "", fmt.Errorf("motilaloswal: %w", err)
 	}
-
-	counter := uint64(time.Now().Unix() / 30)
-	buf := make([]byte, 8)
-	binary.BigEndian.PutUint64(buf, counter)
-
-	mac := hmac.New(sha1.New, secret)
-	mac.Write(buf)
-	sum := mac.Sum(nil)
-
-	offset := sum[len(sum)-1] & 0x0f
-	code := (uint32(sum[offset])&0x7f)<<24 |
-		uint32(sum[offset+1])<<16 |
-		uint32(sum[offset+2])<<8 |
-		uint32(sum[offset+3])
-	code %= 1_000_000
-	return fmt.Sprintf("%06d", code), nil
+	return code, nil
 }
 
 // extractField looks up the first present key in obj, tried

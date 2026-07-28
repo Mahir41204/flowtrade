@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"testing"
 
 	"ruleforge/internal/api"
@@ -86,28 +87,53 @@ func CookieFrom(t *testing.T, w *httptest.ResponseRecorder, name string) *http.C
 }
 
 // RegisterAndLogin creates a fresh user via the real /api/auth/register
-// endpoint and returns their access token and user ID as a string. Fails
-// the test immediately on any unexpected response.
+// endpoint, completes email verification (login is hard-gated on it -- see
+// handlers.AuthHandler.Login), and returns their access token and user ID.
+// Fails the test immediately on any unexpected response.
+//
+// Register itself no longer returns a session (see handlers.AuthHandler.
+// Register) -- it hands back a dev_verification_link instead, the same
+// escape hatch a real deployment without SMTP configured would fall back
+// to (see handlers.devLinkForResponse). Verifying that link is what
+// actually issues the session used here.
 func RegisterAndLogin(t *testing.T, r *gin.Engine, email, password string) (accessToken string, userID string) {
 	t.Helper()
 
-	var resp struct {
+	var registerResp struct {
+		DevVerificationLink string `json:"dev_verification_link"`
+	}
+	wRegister := DoJSON(t, r, http.MethodPost, "/api/auth/register", map[string]string{
+		"email":    email,
+		"password": password,
+	}, "", &registerResp)
+	if wRegister.Code != http.StatusCreated {
+		t.Fatalf("register: status = %d, want 201, body: %s", wRegister.Code, wRegister.Body.String())
+	}
+	if registerResp.DevVerificationLink == "" {
+		t.Fatalf("register: expected a dev_verification_link in the response, got: %s", wRegister.Body.String())
+	}
+	u, err := url.Parse(registerResp.DevVerificationLink)
+	if err != nil {
+		t.Fatalf("failed to parse dev_verification_link %q: %v", registerResp.DevVerificationLink, err)
+	}
+	token := u.Query().Get("token")
+	if token == "" {
+		t.Fatalf("dev_verification_link %q has no token query param", registerResp.DevVerificationLink)
+	}
+
+	var verifyResp struct {
 		AccessToken string `json:"access_token"`
 		User        struct {
 			ID string `json:"id"`
 		} `json:"user"`
 	}
-	w := DoJSON(t, r, http.MethodPost, "/api/auth/register", map[string]string{
-		"email":    email,
-		"password": password,
-	}, "", &resp)
-
-	if w.Code != http.StatusCreated {
-		t.Fatalf("register: status = %d, want 201, body: %s", w.Code, w.Body.String())
+	wVerify := DoJSON(t, r, http.MethodPost, "/api/auth/verify-email", map[string]string{"token": token}, "", &verifyResp)
+	if wVerify.Code != http.StatusOK {
+		t.Fatalf("verify-email: status = %d, want 200, body: %s", wVerify.Code, wVerify.Body.String())
 	}
-	if resp.AccessToken == "" || resp.User.ID == "" {
-		t.Fatalf("register: expected an access token and user id in the response, got: %s", w.Body.String())
+	if verifyResp.AccessToken == "" || verifyResp.User.ID == "" {
+		t.Fatalf("verify-email: expected an access token and user id in the response, got: %s", wVerify.Body.String())
 	}
 
-	return resp.AccessToken, resp.User.ID
+	return verifyResp.AccessToken, verifyResp.User.ID
 }

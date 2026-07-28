@@ -12,6 +12,8 @@ export interface User {
   kyc_submitted_at?: string | null;
   kyc_reviewed_at?: string | null;
   kyc_reviewer_notes?: string;
+  /** Whether TOTP MFA is enabled -- mandatory for admin, opt-in for everyone else. See mfaApi. */
+  mfa_enabled?: boolean;
 }
 
 /** GET /api/strategies/:id/shadow-status -- shadow-mode probation readiness for this user+strategy. */

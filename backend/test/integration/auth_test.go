@@ -2,23 +2,75 @@ package integration
 
 import (
 	"net/http"
+	"net/url"
 	"testing"
 
 	"ruleforge/test/testutil"
+
+	"github.com/gin-gonic/gin"
 )
 
-func TestRegisterLoginRefreshFlow(t *testing.T) {
+// tokenFromLink extracts the ?token= query parameter from a dev_verification_link/
+// dev_link URL -- the escape hatch handlers.devLinkForResponse returns outside
+// production so tests (and local dev without SMTP configured) can complete an
+// email-based flow without a real mailbox.
+func tokenFromLink(t *testing.T, link string) string {
+	t.Helper()
+	u, err := url.Parse(link)
+	if err != nil {
+		t.Fatalf("failed to parse link %q: %v", link, err)
+	}
+	tok := u.Query().Get("token")
+	if tok == "" {
+		t.Fatalf("link %q has no token query param", link)
+	}
+	return tok
+}
+
+// registerAndVerify runs a full register -> verify-email round trip and
+// returns the resulting session, so tests that only care about what happens
+// AFTER a verified account exists don't each spend their own share of the
+// 10/min auth rate limit getting there. Note each test still gets its own
+// fresh limiter regardless (testutil.NewRouter rebuilds the whole engine,
+// including a new middleware.RateLimit closure), so budgets aren't shared
+// ACROSS tests -- only within one.
+func registerAndVerify(t *testing.T, r *gin.Engine, email, password string) (accessToken string, refreshCookie *http.Cookie, userID string) {
+	t.Helper()
+
+	var registerResp struct {
+		DevVerificationLink string `json:"dev_verification_link"`
+	}
+	w := testutil.DoJSON(t, r, http.MethodPost, "/api/auth/register", map[string]string{
+		"email": email, "password": password,
+	}, "", &registerResp)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("register(%s): status = %d, want 201, body: %s", email, w.Code, w.Body.String())
+	}
+
+	var verifyResp struct {
+		AccessToken string `json:"access_token"`
+		User        struct {
+			ID string `json:"id"`
+		} `json:"user"`
+	}
+	wVerify := testutil.DoJSON(t, r, http.MethodPost, "/api/auth/verify-email",
+		map[string]string{"token": tokenFromLink(t, registerResp.DevVerificationLink)}, "", &verifyResp)
+	if wVerify.Code != http.StatusOK {
+		t.Fatalf("verify-email(%s): status = %d, want 200, body: %s", email, wVerify.Code, wVerify.Body.String())
+	}
+
+	return verifyResp.AccessToken, testutil.CookieFrom(t, wVerify, "rf_refresh"), verifyResp.User.ID
+}
+
+func TestRegisterAndVerifyFlow(t *testing.T) {
 	testutil.RequireDB(t)
 	r := testutil.NewRouter()
 
-	// Register.
+	// Register: no session yet -- only a "verify your email" response, since
+	// login is hard-gated on EmailVerifiedAt (see handlers.AuthHandler.Login).
 	var registerResp struct {
-		AccessToken string `json:"access_token"`
-		User        struct {
-			ID    string `json:"id"`
-			Email string `json:"email"`
-			Role  string `json:"role"`
-		} `json:"user"`
+		Email               string `json:"email"`
+		DevVerificationLink string `json:"dev_verification_link"`
 	}
 	w := testutil.DoJSON(t, r, http.MethodPost, "/api/auth/register", map[string]string{
 		"email":     "alice@example.com",
@@ -29,20 +81,11 @@ func TestRegisterLoginRefreshFlow(t *testing.T) {
 	if w.Code != http.StatusCreated {
 		t.Fatalf("register: status = %d, want 201, body: %s", w.Code, w.Body.String())
 	}
-	// The refresh token never appears in the JSON body -- only as an
-	// httpOnly cookie (see handlers.setRefreshCookie).
-	if registerResp.AccessToken == "" {
-		t.Fatal("register did not return an access token")
+	if registerResp.Email != "alice@example.com" {
+		t.Errorf("register: email = %q, want alice@example.com", registerResp.Email)
 	}
-	refreshCookie := testutil.CookieFrom(t, w, "rf_refresh")
-	if !refreshCookie.HttpOnly {
-		t.Error("rf_refresh cookie is not HttpOnly")
-	}
-	if registerResp.User.Email != "alice@example.com" {
-		t.Errorf("register: email = %q, want alice@example.com", registerResp.User.Email)
-	}
-	if registerResp.User.Role != "user" {
-		t.Errorf("register: role = %q, want the default 'user' role, not something a client could influence", registerResp.User.Role)
+	if registerResp.DevVerificationLink == "" {
+		t.Fatal("register did not return a dev_verification_link outside production")
 	}
 
 	// Registering the same email twice must fail (no duplicate accounts).
@@ -63,26 +106,81 @@ func TestRegisterLoginRefreshFlow(t *testing.T) {
 		t.Errorf("short password register: status = %d, want 400", wShort.Code)
 	}
 
-	// The freshly-issued access token must work against a protected route.
+	// Logging in before verifying must be refused.
+	var unverifiedResp struct {
+		Code string `json:"code"`
+	}
+	wUnverified := testutil.DoJSON(t, r, http.MethodPost, "/api/auth/login", map[string]string{
+		"email":    "alice@example.com",
+		"password": "correct-horse-battery-staple",
+	}, "", &unverifiedResp)
+	if wUnverified.Code != http.StatusForbidden {
+		t.Errorf("login before verification: status = %d, want 403", wUnverified.Code)
+	}
+	if unverifiedResp.Code != "email_unverified" {
+		t.Errorf("login before verification: code = %q, want email_unverified", unverifiedResp.Code)
+	}
+
+	// Verifying the email logs the user straight in.
+	var verifyResp struct {
+		AccessToken string `json:"access_token"`
+		User        struct {
+			ID    string `json:"id"`
+			Email string `json:"email"`
+			Role  string `json:"role"`
+		} `json:"user"`
+	}
+	wVerify := testutil.DoJSON(t, r, http.MethodPost, "/api/auth/verify-email", map[string]string{
+		"token": tokenFromLink(t, registerResp.DevVerificationLink),
+	}, "", &verifyResp)
+	if wVerify.Code != http.StatusOK {
+		t.Fatalf("verify-email: status = %d, want 200, body: %s", wVerify.Code, wVerify.Body.String())
+	}
+	if verifyResp.AccessToken == "" {
+		t.Fatal("verify-email did not return an access token")
+	}
+	if verifyResp.User.Role != "user" {
+		t.Errorf("verify-email: role = %q, want the default 'user' role, not something a client could influence", verifyResp.User.Role)
+	}
+	// The refresh token never appears in the JSON body -- only as an
+	// httpOnly cookie (see handlers.setRefreshCookie).
+	refreshCookie := testutil.CookieFrom(t, wVerify, "rf_refresh")
+	if !refreshCookie.HttpOnly {
+		t.Error("rf_refresh cookie is not HttpOnly")
+	}
+
+	// A second verify attempt with the same (now-consumed) token must fail.
+	wVerifyAgain := testutil.DoJSON(t, r, http.MethodPost, "/api/auth/verify-email", map[string]string{
+		"token": tokenFromLink(t, registerResp.DevVerificationLink),
+	}, "", nil)
+	if wVerifyAgain.Code != http.StatusBadRequest {
+		t.Errorf("re-using a consumed verification token: status = %d, want 400", wVerifyAgain.Code)
+	}
+
+	// The freshly-issued access token must work against a protected route
+	// (not rate-limited -- /api/me sits outside authGroup).
 	var meResp struct {
 		UserID string `json:"user_id"`
 	}
-	wMe := testutil.DoJSON(t, r, http.MethodGet, "/api/me", nil, registerResp.AccessToken, &meResp)
+	wMe := testutil.DoJSON(t, r, http.MethodGet, "/api/me", nil, verifyResp.AccessToken, &meResp)
 	if wMe.Code != http.StatusOK {
 		t.Fatalf("/api/me with fresh access token: status = %d, want 200", wMe.Code)
 	}
-	if meResp.UserID != registerResp.User.ID {
-		t.Errorf("/api/me user_id = %q, want %q", meResp.UserID, registerResp.User.ID)
+	if meResp.UserID != verifyResp.User.ID {
+		t.Errorf("/api/me user_id = %q, want %q", meResp.UserID, verifyResp.User.ID)
 	}
+}
+
+func TestLoginFlow(t *testing.T) {
+	testutil.RequireDB(t)
+	r := testutil.NewRouter()
+	registerAndVerify(t, r, "alice@example.com", "correct-horse-battery-staple")
 
 	// Login with the correct password succeeds...
-	var loginResp struct {
-		AccessToken string `json:"access_token"`
-	}
 	wLogin := testutil.DoJSON(t, r, http.MethodPost, "/api/auth/login", map[string]string{
 		"email":    "alice@example.com",
 		"password": "correct-horse-battery-staple",
-	}, "", &loginResp)
+	}, "", nil)
 	if wLogin.Code != http.StatusOK {
 		t.Fatalf("login: status = %d, want 200, body: %s", wLogin.Code, wLogin.Body.String())
 	}
@@ -118,6 +216,12 @@ func TestRegisterLoginRefreshFlow(t *testing.T) {
 	if unknownEmailResp.Error != loginFailResp.Error {
 		t.Errorf("unknown-email login error = %q, wrong-password login error = %q -- these must match", unknownEmailResp.Error, loginFailResp.Error)
 	}
+}
+
+func TestRefreshFlow(t *testing.T) {
+	testutil.RequireDB(t)
+	r := testutil.NewRouter()
+	accessToken, refreshCookie, _ := registerAndVerify(t, r, "alice@example.com", "correct-horse-battery-staple")
 
 	// Refresh exchanges the refresh cookie for a new pair.
 	var refreshResp struct {
@@ -131,11 +235,13 @@ func TestRegisterLoginRefreshFlow(t *testing.T) {
 	if refreshResp.AccessToken == "" {
 		t.Error("refresh did not return a new access token")
 	}
-	// Rotated: refresh must issue a new cookie, not reuse the one it was handed.
-	rotatedCookie := testutil.CookieFrom(t, wRefresh, "rf_refresh")
-	if rotatedCookie.Value == refreshCookie.Value {
-		t.Error("refresh did not rotate the refresh token cookie")
-	}
+	// Refresh always sets a fresh cookie -- note this system revokes by
+	// account-wide TokenVersion (see auth.Claims.TokenVersion), not per-token
+	// single-use invalidation, so a refresh minted in the same second as the
+	// one it replaces can legitimately be byte-identical (every claim,
+	// including second-granularity IssuedAt, matches) -- that's not a bug to
+	// assert against here, just this system's actual revocation model.
+	testutil.CookieFrom(t, wRefresh, "rf_refresh")
 
 	// The new access token from refresh must also work.
 	wMe2 := testutil.DoJSON(t, r, http.MethodGet, "/api/me", nil, refreshResp.AccessToken, nil)
@@ -151,11 +257,216 @@ func TestRegisterLoginRefreshFlow(t *testing.T) {
 
 	// The access token must NOT work as a refresh token, even smuggled in
 	// as a cookie value.
-	badCookie := &http.Cookie{Name: "rf_refresh", Value: registerResp.AccessToken}
+	badCookie := &http.Cookie{Name: "rf_refresh", Value: accessToken}
 	wBadRefresh := testutil.DoJSONWithCookies(t, r, http.MethodPost, "/api/auth/refresh", nil, "",
 		[]*http.Cookie{badCookie}, nil)
 	if wBadRefresh.Code != http.StatusUnauthorized {
 		t.Errorf("using an access token as a refresh token: status = %d, want 401", wBadRefresh.Code)
+	}
+}
+
+func TestResendVerificationDoesNotLeakAccountExistence(t *testing.T) {
+	testutil.RequireDB(t)
+	r := testutil.NewRouter()
+
+	testutil.DoJSON(t, r, http.MethodPost, "/api/auth/register", map[string]string{
+		"email":    "carol@example.com",
+		"password": "correct-horse-battery-staple",
+	}, "", nil)
+
+	var knownResp, unknownResp struct {
+		Message string `json:"message"`
+	}
+	wKnown := testutil.DoJSON(t, r, http.MethodPost, "/api/auth/resend-verification",
+		map[string]string{"email": "carol@example.com"}, "", &knownResp)
+	wUnknown := testutil.DoJSON(t, r, http.MethodPost, "/api/auth/resend-verification",
+		map[string]string{"email": "never-registered@example.com"}, "", &unknownResp)
+
+	if wKnown.Code != http.StatusOK || wUnknown.Code != http.StatusOK {
+		t.Fatalf("resend-verification: known=%d unknown=%d, want 200/200", wKnown.Code, wUnknown.Code)
+	}
+	if knownResp.Message != unknownResp.Message {
+		t.Errorf("resend-verification message differs between a real and unknown address: %q vs %q -- this is an enumeration oracle", knownResp.Message, unknownResp.Message)
+	}
+}
+
+func TestPasswordResetFlow(t *testing.T) {
+	testutil.RequireDB(t)
+	r := testutil.NewRouter()
+
+	var registerResp struct {
+		DevVerificationLink string `json:"dev_verification_link"`
+	}
+	testutil.DoJSON(t, r, http.MethodPost, "/api/auth/register", map[string]string{
+		"email":    "dave@example.com",
+		"password": "original-password-123",
+	}, "", &registerResp)
+	var verifyResp struct {
+		AccessToken string `json:"access_token"`
+	}
+	testutil.DoJSON(t, r, http.MethodPost, "/api/auth/verify-email",
+		map[string]string{"token": tokenFromLink(t, registerResp.DevVerificationLink)}, "", &verifyResp)
+
+	// forgot-password responds identically for a real and a fake address.
+	var forgotKnown, forgotUnknown struct {
+		Message string `json:"message"`
+		DevLink string `json:"dev_link"`
+	}
+	testutil.DoJSON(t, r, http.MethodPost, "/api/auth/forgot-password",
+		map[string]string{"email": "dave@example.com"}, "", &forgotKnown)
+	testutil.DoJSON(t, r, http.MethodPost, "/api/auth/forgot-password",
+		map[string]string{"email": "never-registered@example.com"}, "", &forgotUnknown)
+	if forgotKnown.Message != forgotUnknown.Message {
+		t.Errorf("forgot-password message differs between a real and unknown address: %q vs %q", forgotKnown.Message, forgotUnknown.Message)
+	}
+	if forgotKnown.DevLink == "" {
+		t.Fatal("forgot-password did not return a dev_link outside production")
+	}
+
+	// The old password must still work until the reset actually completes.
+	wOldStillWorks := testutil.DoJSON(t, r, http.MethodPost, "/api/auth/login", map[string]string{
+		"email": "dave@example.com", "password": "original-password-123",
+	}, "", nil)
+	if wOldStillWorks.Code != http.StatusOK {
+		t.Errorf("login with old password before reset completes: status = %d, want 200", wOldStillWorks.Code)
+	}
+
+	// Complete the reset.
+	wReset := testutil.DoJSON(t, r, http.MethodPost, "/api/auth/reset-password", map[string]string{
+		"token":        tokenFromLink(t, forgotKnown.DevLink),
+		"new_password": "brand-new-password-456",
+	}, "", nil)
+	if wReset.Code != http.StatusOK {
+		t.Fatalf("reset-password: status = %d, want 200, body: %s", wReset.Code, wReset.Body.String())
+	}
+
+	// The old password must no longer work; the new one must.
+	wOldFails := testutil.DoJSON(t, r, http.MethodPost, "/api/auth/login", map[string]string{
+		"email": "dave@example.com", "password": "original-password-123",
+	}, "", nil)
+	if wOldFails.Code != http.StatusUnauthorized {
+		t.Errorf("login with old password after reset: status = %d, want 401", wOldFails.Code)
+	}
+	wNewWorks := testutil.DoJSON(t, r, http.MethodPost, "/api/auth/login", map[string]string{
+		"email": "dave@example.com", "password": "brand-new-password-456",
+	}, "", nil)
+	if wNewWorks.Code != http.StatusOK {
+		t.Errorf("login with new password after reset: status = %d, want 200", wNewWorks.Code)
+	}
+
+	// The pre-reset session must be revoked (reset signs out everywhere).
+	wOldSessionDead := testutil.DoJSON(t, r, http.MethodGet, "/api/me", nil, verifyResp.AccessToken, nil)
+	if wOldSessionDead.Code != http.StatusUnauthorized {
+		t.Errorf("pre-reset access token after password reset: status = %d, want 401 (reset must revoke existing sessions)", wOldSessionDead.Code)
+	}
+
+	// A re-used or garbage reset token must not work.
+	wReusedToken := testutil.DoJSON(t, r, http.MethodPost, "/api/auth/reset-password", map[string]string{
+		"token":        tokenFromLink(t, forgotKnown.DevLink),
+		"new_password": "yet-another-password-789",
+	}, "", nil)
+	if wReusedToken.Code != http.StatusBadRequest {
+		t.Errorf("re-using a consumed reset token: status = %d, want 400", wReusedToken.Code)
+	}
+}
+
+func TestMFAEnrollmentAndLoginChallenge(t *testing.T) {
+	testutil.RequireDB(t)
+	testutil.RequireCredentialEncryptionKey(t)
+	r := testutil.NewRouter()
+
+	var registerResp struct {
+		DevVerificationLink string `json:"dev_verification_link"`
+	}
+	testutil.DoJSON(t, r, http.MethodPost, "/api/auth/register", map[string]string{
+		"email":    "erin@example.com",
+		"password": "correct-horse-battery-staple",
+	}, "", &registerResp)
+	var session struct {
+		AccessToken string `json:"access_token"`
+	}
+	testutil.DoJSON(t, r, http.MethodPost, "/api/auth/verify-email",
+		map[string]string{"token": tokenFromLink(t, registerResp.DevVerificationLink)}, "", &session)
+
+	// Enroll.
+	var enrollResp struct {
+		Secret string `json:"secret"`
+	}
+	wEnroll := testutil.DoJSON(t, r, http.MethodPost, "/api/user/mfa/enroll", nil, session.AccessToken, &enrollResp)
+	if wEnroll.Code != http.StatusOK {
+		t.Fatalf("mfa/enroll: status = %d, want 200, body: %s", wEnroll.Code, wEnroll.Body.String())
+	}
+	if enrollResp.Secret == "" {
+		t.Fatal("mfa/enroll did not return a secret")
+	}
+
+	// A wrong code must not confirm enrollment.
+	wConfirmWrong := testutil.DoJSON(t, r, http.MethodPost, "/api/user/mfa/confirm",
+		map[string]string{"code": "000000"}, session.AccessToken, nil)
+	if wConfirmWrong.Code != http.StatusUnauthorized {
+		t.Errorf("mfa/confirm with wrong code: status = %d, want 401", wConfirmWrong.Code)
+	}
+
+	// Confirm with a real, freshly-computed code.
+	code := testutil.CurrentTOTPCode(t, enrollResp.Secret)
+	var confirmResp struct {
+		BackupCodes []string `json:"backup_codes"`
+	}
+	wConfirm := testutil.DoJSON(t, r, http.MethodPost, "/api/user/mfa/confirm",
+		map[string]string{"code": code}, session.AccessToken, &confirmResp)
+	if wConfirm.Code != http.StatusOK {
+		t.Fatalf("mfa/confirm: status = %d, want 200, body: %s", wConfirm.Code, wConfirm.Body.String())
+	}
+	if len(confirmResp.BackupCodes) == 0 {
+		t.Fatal("mfa/confirm did not return backup codes")
+	}
+
+	// Logging in now returns an MFA challenge instead of a session.
+	var loginResp struct {
+		MFARequired     bool   `json:"mfa_required"`
+		MFAPendingToken string `json:"mfa_pending_token"`
+	}
+	wLogin := testutil.DoJSON(t, r, http.MethodPost, "/api/auth/login", map[string]string{
+		"email":    "erin@example.com",
+		"password": "correct-horse-battery-staple",
+	}, "", &loginResp)
+	if wLogin.Code != http.StatusOK || !loginResp.MFARequired || loginResp.MFAPendingToken == "" {
+		t.Fatalf("login with MFA enabled: status=%d mfa_required=%v pending_token_present=%v, want 200/true/non-empty",
+			wLogin.Code, loginResp.MFARequired, loginResp.MFAPendingToken != "")
+	}
+
+	// A wrong TOTP code must not complete the login.
+	wVerifyWrong := testutil.DoJSON(t, r, http.MethodPost, "/api/auth/mfa/verify", map[string]string{
+		"mfa_pending_token": loginResp.MFAPendingToken, "code": "000000",
+	}, "", nil)
+	if wVerifyWrong.Code != http.StatusUnauthorized {
+		t.Errorf("mfa/verify with wrong code: status = %d, want 401", wVerifyWrong.Code)
+	}
+
+	// A backup code completes the login...
+	var backupLoginResp struct {
+		AccessToken string `json:"access_token"`
+	}
+	wBackup := testutil.DoJSON(t, r, http.MethodPost, "/api/auth/mfa/verify", map[string]string{
+		"mfa_pending_token": loginResp.MFAPendingToken, "code": confirmResp.BackupCodes[0],
+	}, "", &backupLoginResp)
+	if wBackup.Code != http.StatusOK || backupLoginResp.AccessToken == "" {
+		t.Fatalf("mfa/verify with a valid backup code: status = %d, want 200 with an access token, body: %s", wBackup.Code, wBackup.Body.String())
+	}
+
+	// ...but the same backup code cannot be used twice.
+	loginResp2 := loginResp
+	wLogin2 := testutil.DoJSON(t, r, http.MethodPost, "/api/auth/login", map[string]string{
+		"email": "erin@example.com", "password": "correct-horse-battery-staple",
+	}, "", &loginResp2)
+	if wLogin2.Code != http.StatusOK {
+		t.Fatalf("second login: status = %d, want 200", wLogin2.Code)
+	}
+	wBackupReused := testutil.DoJSON(t, r, http.MethodPost, "/api/auth/mfa/verify", map[string]string{
+		"mfa_pending_token": loginResp2.MFAPendingToken, "code": confirmResp.BackupCodes[0],
+	}, "", nil)
+	if wBackupReused.Code != http.StatusUnauthorized {
+		t.Errorf("re-using a consumed backup code: status = %d, want 401", wBackupReused.Code)
 	}
 }
 

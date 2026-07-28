@@ -2,7 +2,7 @@ import { createFileRoute, Link, useNavigate, useSearch } from "@tanstack/react-r
 import { useState } from "react";
 import { z } from "zod";
 import { motion } from "framer-motion";
-import { Layers, Loader2 } from "lucide-react";
+import { Layers, Loader2, MailCheck, ShieldCheck } from "lucide-react";
 import { authApi } from "@/lib/api/resources";
 import { ApiError } from "@/lib/api/http";
 import { Button } from "@/components/ui/button";
@@ -17,13 +17,20 @@ export const Route = createFileRoute("/auth")({
   component: AuthPage,
 });
 
+type Step =
+  | { kind: "form" }
+  | { kind: "check-email"; email: string; devLink?: string }
+  | { kind: "mfa"; pendingToken: string };
+
 function AuthPage() {
   const { mode: initialMode } = useSearch({ from: "/auth" });
   const [mode, setMode] = useState<"signin" | "signup">(initialMode);
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [name, setName] = useState("");
+  const [mfaCode, setMfaCode] = useState("");
   const [loading, setLoading] = useState(false);
+  const [step, setStep] = useState<Step>({ kind: "form" });
   const navigate = useNavigate();
 
   async function submit(e: React.FormEvent) {
@@ -31,14 +38,32 @@ function AuthPage() {
     setLoading(true);
     try {
       if (mode === "signup") {
-        await authApi.register(email, password, name || email.split("@")[0]);
-        toast.success("Welcome to RuleForge");
-      } else {
-        await authApi.login(email, password);
+        const res = await authApi.register(email, password, name || email.split("@")[0]);
+        setStep({ kind: "check-email", email: res.email, devLink: res.dev_verification_link });
+        return;
+      }
+      const res = await authApi.login(email, password);
+      if (res.mfaRequired) {
+        setStep({ kind: "mfa", pendingToken: res.mfaPendingToken });
+        return;
       }
       navigate({ to: "/app" });
     } catch (err) {
       toast.error(err instanceof ApiError ? err.message : "Something went wrong");
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function submitMfa(e: React.FormEvent) {
+    e.preventDefault();
+    if (step.kind !== "mfa") return;
+    setLoading(true);
+    try {
+      await authApi.verifyMFA(step.pendingToken, mfaCode.trim());
+      navigate({ to: "/app" });
+    } catch (err) {
+      toast.error(err instanceof ApiError ? err.message : "Incorrect code");
     } finally {
       setLoading(false);
     }
@@ -91,72 +116,160 @@ function AuthPage() {
             </div>
             <span className="text-lg font-semibold">RuleForge</span>
           </Link>
-          <h1 className="text-2xl font-semibold tracking-tight">
-            {mode === "signin" ? "Welcome back" : "Create your account"}
-          </h1>
-          <p className="mt-1 text-sm text-muted-foreground">
-            {mode === "signin"
-              ? "Sign in to your automated portfolio."
-              : "Start paper trading in seconds."}
-          </p>
 
-          <form onSubmit={submit} className="mt-6 space-y-4">
-            {mode === "signup" && (
+          {step.kind === "check-email" && (
+            <div className="space-y-4">
+              <div className="flex h-12 w-12 items-center justify-center rounded-full bg-primary/10 text-primary">
+                <MailCheck className="h-6 w-6" />
+              </div>
+              <h1 className="text-2xl font-semibold tracking-tight">Check your email</h1>
+              <p className="text-sm text-muted-foreground">
+                We sent a verification link to <span className="text-foreground">{step.email}</span>.
+                Click it to activate your account and sign in.
+              </p>
+              {step.devLink && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="w-full"
+                  onClick={() =>
+                    navigate({
+                      to: "/auth/verify-email",
+                      search: { token: new URL(step.devLink!).searchParams.get("token") ?? undefined },
+                    })
+                  }
+                >
+                  Dev only: verify now
+                </Button>
+              )}
+              <button
+                onClick={() => setStep({ kind: "form" })}
+                className="text-sm text-primary hover:underline"
+              >
+                Back to sign in
+              </button>
+            </div>
+          )}
+
+          {step.kind === "mfa" && (
+            <form onSubmit={submitMfa} className="space-y-4">
+              <div className="flex h-12 w-12 items-center justify-center rounded-full bg-primary/10 text-primary">
+                <ShieldCheck className="h-6 w-6" />
+              </div>
+              <h1 className="text-2xl font-semibold tracking-tight">Two-factor verification</h1>
+              <p className="text-sm text-muted-foreground">
+                Enter the 6-digit code from your authenticator app, or one of your backup codes.
+              </p>
               <div>
-                <Label htmlFor="name">Full name</Label>
+                <Label htmlFor="mfa-code">Code</Label>
                 <Input
-                  id="name"
-                  value={name}
-                  onChange={(e) => setName(e.target.value)}
-                  className="mt-1.5"
-                  placeholder="Priya Sharma"
+                  id="mfa-code"
+                  autoFocus
+                  required
+                  value={mfaCode}
+                  onChange={(e) => setMfaCode(e.target.value)}
+                  className="mt-1.5 tracking-widest"
+                  placeholder="123456"
                 />
               </div>
-            )}
-            <div>
-              <Label htmlFor="email">Email</Label>
-              <Input
-                id="email"
-                type="email"
-                required
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                className="mt-1.5"
-                placeholder="you@example.com"
-              />
-            </div>
-            <div>
-              <Label htmlFor="password">Password</Label>
-              <Input
-                id="password"
-                type="password"
-                required
-                minLength={8}
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                className="mt-1.5"
-                placeholder="At least 8 characters"
-              />
-            </div>
-            <Button
-              type="submit"
-              disabled={loading}
-              className="w-full gradient-primary text-primary-foreground"
-            >
-              {loading && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
-              {mode === "signin" ? "Sign in" : "Create account"}
-            </Button>
-          </form>
+              <Button
+                type="submit"
+                disabled={loading}
+                className="w-full gradient-primary text-primary-foreground"
+              >
+                {loading && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+                Verify
+              </Button>
+              <button
+                type="button"
+                onClick={() => setStep({ kind: "form" })}
+                className="text-sm text-muted-foreground hover:underline"
+              >
+                Back to sign in
+              </button>
+            </form>
+          )}
 
-          <p className="mt-6 text-center text-sm text-muted-foreground">
-            {mode === "signin" ? "No account yet?" : "Already have one?"}{" "}
-            <button
-              onClick={() => setMode(mode === "signin" ? "signup" : "signin")}
-              className="text-primary hover:underline"
-            >
-              {mode === "signin" ? "Create one" : "Sign in"}
-            </button>
-          </p>
+          {step.kind === "form" && (
+            <>
+              <h1 className="text-2xl font-semibold tracking-tight">
+                {mode === "signin" ? "Welcome back" : "Create your account"}
+              </h1>
+              <p className="mt-1 text-sm text-muted-foreground">
+                {mode === "signin"
+                  ? "Sign in to your automated portfolio."
+                  : "Start paper trading in seconds."}
+              </p>
+
+              <form onSubmit={submit} className="mt-6 space-y-4">
+                {mode === "signup" && (
+                  <div>
+                    <Label htmlFor="name">Full name</Label>
+                    <Input
+                      id="name"
+                      value={name}
+                      onChange={(e) => setName(e.target.value)}
+                      className="mt-1.5"
+                      placeholder="Priya Sharma"
+                    />
+                  </div>
+                )}
+                <div>
+                  <Label htmlFor="email">Email</Label>
+                  <Input
+                    id="email"
+                    type="email"
+                    required
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    className="mt-1.5"
+                    placeholder="you@example.com"
+                  />
+                </div>
+                <div>
+                  <div className="flex items-center justify-between">
+                    <Label htmlFor="password">Password</Label>
+                    {mode === "signin" && (
+                      <Link
+                        to="/auth/forgot-password"
+                        className="text-xs text-primary hover:underline"
+                      >
+                        Forgot password?
+                      </Link>
+                    )}
+                  </div>
+                  <Input
+                    id="password"
+                    type="password"
+                    required
+                    minLength={8}
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    className="mt-1.5"
+                    placeholder="At least 8 characters"
+                  />
+                </div>
+                <Button
+                  type="submit"
+                  disabled={loading}
+                  className="w-full gradient-primary text-primary-foreground"
+                >
+                  {loading && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+                  {mode === "signin" ? "Sign in" : "Create account"}
+                </Button>
+              </form>
+
+              <p className="mt-6 text-center text-sm text-muted-foreground">
+                {mode === "signin" ? "No account yet?" : "Already have one?"}{" "}
+                <button
+                  onClick={() => setMode(mode === "signin" ? "signup" : "signin")}
+                  className="text-primary hover:underline"
+                >
+                  {mode === "signin" ? "Create one" : "Sign in"}
+                </button>
+              </p>
+            </>
+          )}
         </motion.div>
       </div>
     </div>

@@ -77,31 +77,96 @@ function mapBrokerConnection(b: BrokerConnection): BrokerConnection {
   return { ...b, permissions: parseJsonField(b.permissions, ["read"]) };
 }
 
+/** What a successful login/verify/MFA-challenge ultimately produces. */
+export interface AuthUser {
+  id: string;
+  email: string;
+  role: string;
+}
+
 export const authApi = {
+  /**
+   * Register no longer logs the user in synchronously -- it's gated on
+   * email verification (see backend AuthHandler.Register), so there is no
+   * session yet. dev_verification_link is only present outside production
+   * (no real mailbox to check in dev/CI -- see handlers.devLinkForResponse);
+   * it's undefined in a real deployment with SMTP configured.
+   */
   async register(email: string, password: string, fullName?: string) {
-    const data = await apiRequest<{
-      access_token: string;
-      user: { id: string; email: string; role: string };
-    }>("/api/auth/register", {
+    return apiRequest<{ message: string; email: string; dev_verification_link?: string }>(
+      "/api/auth/register",
+      { method: "POST", body: { email, password, full_name: fullName }, anonymous: true },
+    );
+  },
+
+  async verifyEmail(token: string) {
+    const data = await apiRequest<{ access_token: string; user: AuthUser }>(
+      "/api/auth/verify-email",
+      { method: "POST", body: { token }, anonymous: true },
+    );
+    tokenStore.setAccess(data.access_token);
+    return data.user;
+  },
+
+  resendVerification(email: string) {
+    return apiRequest<{ message: string; dev_link?: string }>("/api/auth/resend-verification", {
       method: "POST",
-      body: { email, password, full_name: fullName },
+      body: { email },
+      anonymous: true,
+    });
+  },
+
+  /**
+   * Login returns one of two shapes: a completed session, or -- when the
+   * account has MFA enabled -- a short-lived pending token that must be
+   * exchanged via verifyMFA (see AuthHandler.Login's mfa_required branch).
+   * Callers should check `mfaRequired` before touching `user`.
+   */
+  async login(
+    email: string,
+    password: string,
+  ): Promise<
+    | { mfaRequired: false; user: AuthUser }
+    | { mfaRequired: true; mfaPendingToken: string }
+  > {
+    const data = await apiRequest<{
+      access_token?: string;
+      user?: AuthUser;
+      mfa_required?: boolean;
+      mfa_pending_token?: string;
+    }>("/api/auth/login", { method: "POST", body: { email, password }, anonymous: true });
+
+    if (data.mfa_required) {
+      return { mfaRequired: true, mfaPendingToken: data.mfa_pending_token! };
+    }
+    tokenStore.setAccess(data.access_token!);
+    return { mfaRequired: false, user: data.user! };
+  },
+
+  async verifyMFA(mfaPendingToken: string, code: string) {
+    const data = await apiRequest<{ access_token: string; user: AuthUser }>("/api/auth/mfa/verify", {
+      method: "POST",
+      body: { mfa_pending_token: mfaPendingToken, code },
       anonymous: true,
     });
     tokenStore.setAccess(data.access_token);
     return data.user;
   },
 
-  async login(email: string, password: string) {
-    const data = await apiRequest<{
-      access_token: string;
-      user: { id: string; email: string; role: string };
-    }>("/api/auth/login", {
+  forgotPassword(email: string) {
+    return apiRequest<{ message: string; dev_link?: string }>("/api/auth/forgot-password", {
       method: "POST",
-      body: { email, password },
+      body: { email },
       anonymous: true,
     });
-    tokenStore.setAccess(data.access_token);
-    return data.user;
+  },
+
+  resetPassword(token: string, newPassword: string) {
+    return apiRequest<{ message: string }>("/api/auth/reset-password", {
+      method: "POST",
+      body: { token, new_password: newPassword },
+      anonymous: true,
+    });
   },
 
   /**
@@ -124,6 +189,18 @@ export const authApi = {
   isAuthenticated() {
     return !!tokenStore.getAccess();
   },
+};
+
+export const mfaApi = {
+  enroll: () =>
+    apiRequest<{ secret: string; otpauth_url: string }>("/api/user/mfa/enroll", { method: "POST" }),
+  confirm: (code: string) =>
+    apiRequest<{ enabled: boolean; backup_codes: string[]; warning: string }>(
+      "/api/user/mfa/confirm",
+      { method: "POST", body: { code } },
+    ),
+  disable: (password: string) =>
+    apiRequest<{ enabled: boolean }>("/api/user/mfa/disable", { method: "POST", body: { password } }),
 };
 
 export const userApi = {

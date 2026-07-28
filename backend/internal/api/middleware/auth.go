@@ -3,9 +3,12 @@ package middleware
 import (
 	"net/http"
 	"ruleforge/internal/auth"
+	"ruleforge/internal/database"
+	"ruleforge/internal/models"
 	"strings"
 
 	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
 )
 
 func JWTAuth() gin.HandlerFunc {
@@ -55,6 +58,42 @@ func RequireRole(role string) gin.HandlerFunc {
 		userRole, exists := c.Get("role")
 		if !exists || userRole != role {
 			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "insufficient permissions"})
+			return
+		}
+		c.Next()
+	}
+}
+
+// RequireMFAEnrolled blocks a request unless the caller has MFA enabled.
+// Mounted only on the /api/admin group (see routes.go): an admin account
+// can halt every automation on the platform, approve KYC, and change what's
+// allowed to trade real money, so it's the one role this app requires MFA
+// for outright rather than leaving opt-in (see models.User.MFAEnabled's doc
+// comment). A regular user never hits this check.
+func RequireMFAEnrolled() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		userIDVal, ok := c.Get("user_id")
+		if !ok {
+			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "not authenticated"})
+			return
+		}
+		userID, ok := userIDVal.(uuid.UUID)
+		if !ok {
+			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "not authenticated"})
+			return
+		}
+
+		var enabled bool
+		if err := database.DB.Model(&models.User{}).Select("mfa_enabled").
+			Where("id = ?", userID).Scan(&enabled).Error; err != nil {
+			c.AbortWithStatusJSON(http.StatusInternalServerError, gin.H{"error": "failed to check MFA status"})
+			return
+		}
+		if !enabled {
+			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{
+				"error": "MFA is required for admin accounts -- enroll from Settings before using admin features",
+				"code":  "mfa_required",
+			})
 			return
 		}
 		c.Next()

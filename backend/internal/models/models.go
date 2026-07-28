@@ -21,9 +21,43 @@ type User struct {
 	// "log out everywhere" and "sign out on password change" possible at all:
 	// the tokens themselves are stateless and can't otherwise be recalled
 	// before their own expiry (7 days for a refresh token).
-	TokenVersion int       `gorm:"not null;default:0" json:"-"`
-	CreatedAt    time.Time `gorm:"default:now();not null" json:"created_at"`
-	UpdatedAt    time.Time `gorm:"default:now();not null" json:"updated_at"`
+	TokenVersion int `gorm:"not null;default:0" json:"-"`
+
+	// EmailVerifiedAt is nil until the user follows the link from their
+	// verification email (see handlers.AuthHandler.VerifyEmail). New
+	// registrations must verify before logging in; rows that predate this
+	// column are backfilled to "verified at signup" (see
+	// database.backfillEmailVerification) so the requirement never locks out
+	// someone who registered before it existed.
+	EmailVerifiedAt *time.Time `json:"email_verified_at"`
+	// EmailVerificationTokenHash/EmailVerificationExpiresAt hold a SHA-256
+	// hash of the single outstanding verification token (see
+	// internal/auth/tokens.go) -- never the raw token, so reading the row
+	// alone (a DB dump, a backup) can't mint a working link. Cleared once
+	// verification succeeds; overwritten (not appended to) on every resend.
+	EmailVerificationTokenHash string     `gorm:"type:text" json:"-"`
+	EmailVerificationExpiresAt *time.Time `json:"-"`
+
+	// PasswordResetTokenHash/PasswordResetExpiresAt are the same pattern for
+	// "forgot password" -- one outstanding token at a time, hashed at rest,
+	// overwritten by each new request rather than accumulating.
+	PasswordResetTokenHash string     `gorm:"type:text" json:"-"`
+	PasswordResetExpiresAt *time.Time `json:"-"`
+
+	// MFA is TOTP (RFC 6238) -- the same primitive
+	// internal/broker/motilaloswal already implements for its own 2FA, now
+	// shared via internal/crypto.TOTP rather than reimplemented here.
+	// MFASecretEncrypted is AES-256-GCM (internal/crypto.Encrypt) using
+	// CREDENTIAL_ENCRYPTION_KEY, exactly like a broker credential -- never
+	// stored or serialized in the clear. MFABackupCodesHash is a JSON array
+	// of bcrypt-hashed one-time recovery codes; a code is removed from the
+	// array the moment it's used, so it can never be replayed.
+	MFAEnabled         bool   `gorm:"not null;default:false" json:"mfa_enabled"`
+	MFASecretEncrypted string `gorm:"type:text" json:"-"`
+	MFABackupCodesHash string `gorm:"type:text" json:"-"`
+
+	CreatedAt time.Time `gorm:"default:now();not null" json:"created_at"`
+	UpdatedAt time.Time `gorm:"default:now();not null" json:"updated_at"`
 }
 
 // Profile.KYCStatus moves through pending -> submitted -> verified|rejected.

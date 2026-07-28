@@ -14,6 +14,13 @@ type TokenType string
 const (
 	AccessToken  TokenType = "access"
 	RefreshToken TokenType = "refresh"
+	// MFAPendingToken marks the intermediate token issued after a correct
+	// password when the account has MFA enabled (see
+	// handlers.AuthHandler.Login/VerifyMFALogin). It proves "this caller
+	// just authenticated with the right password" and nothing more -- it is
+	// never accepted anywhere a real access or refresh token is, only by the
+	// one endpoint that exchanges it plus a TOTP code for real tokens.
+	MFAPendingToken TokenType = "mfa_pending"
 )
 
 type Claims struct {
@@ -50,6 +57,10 @@ type Claims struct {
 const (
 	AccessTokenTTL  = 15 * time.Minute
 	RefreshTokenTTL = 7 * 24 * time.Hour
+	// MFAPendingTokenTTL is short: this token exists only to bridge "entered
+	// the right password" to "also entered a valid TOTP code," a few seconds
+	// of user interaction, not a session.
+	MFAPendingTokenTTL = 5 * time.Minute
 )
 
 func GenerateTokens(userID uuid.UUID, role string, tokenVersion int) (string, string, error) {
@@ -81,6 +92,39 @@ func GenerateTokens(userID uuid.UUID, role string, tokenVersion int) (string, st
 		return "", "", err
 	}
 	return accessString, refreshString, nil
+}
+
+// GenerateMFAPendingToken issues the short-lived intermediate token used
+// between a correct password and a valid TOTP code (see MFAPendingToken).
+// Deliberately takes no role/TokenVersion -- it authorizes nothing on its
+// own, so there is nothing in it worth putting a revocable session's worth
+// of claims into.
+func GenerateMFAPendingToken(userID uuid.UUID) (string, error) {
+	secret := []byte(config.AppConfig.JWTSecret)
+	now := time.Now()
+	claims := &Claims{
+		UserID: userID,
+		Type:   MFAPendingToken,
+		RegisteredClaims: jwt.RegisteredClaims{
+			ExpiresAt: jwt.NewNumericDate(now.Add(MFAPendingTokenTTL)),
+			IssuedAt:  jwt.NewNumericDate(now),
+			NotBefore: jwt.NewNumericDate(now),
+			Subject:   userID.String(),
+		},
+	}
+	return jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString(secret)
+}
+
+// ValidateMFAPendingToken accepts only mfa_pending tokens.
+func ValidateMFAPendingToken(tokenString string) (*Claims, error) {
+	claims, err := parseToken(tokenString)
+	if err != nil {
+		return nil, err
+	}
+	if claims.Type != MFAPendingToken {
+		return nil, fmt.Errorf("not an MFA-pending token")
+	}
+	return claims, nil
 }
 
 func parseToken(tokenString string) (*Claims, error) {

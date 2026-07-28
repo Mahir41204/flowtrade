@@ -2,7 +2,9 @@ package handlers
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
+	"ruleforge/internal/alerts"
 	"ruleforge/internal/api/middleware"
 	"ruleforge/internal/audit"
 	"ruleforge/internal/auth"
@@ -10,6 +12,7 @@ import (
 	"ruleforge/internal/database"
 	"ruleforge/internal/models"
 	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
@@ -65,6 +68,87 @@ func clearRefreshCookie(c *gin.Context) {
 	c.SetCookie(refreshCookieName, "", -1, refreshCookiePath, "", isProd, true)
 }
 
+// emailVerificationTTL/passwordResetTTL bound how long an emailed link stays
+// usable. Verification is long because it's a one-time, low-urgency step;
+// reset is short because a stale reset link sitting in an inbox is a bigger
+// liability than the inconvenience of asking a slow user to request a new one.
+const (
+	emailVerificationTTL = 24 * time.Hour
+	passwordResetTTL     = time.Hour
+)
+
+// sendAuthLink emails a verification/reset link and, when SMTP isn't
+// configured, logs it instead of silently doing nothing (which is
+// alerts.SendEmail's normal no-op behavior -- fine for optional trade
+// alerts, not fine here, since login is hard-gated on email verification --
+// see AuthHandler.Login). Without this fallback, any deployment that hasn't
+// set up SMTP yet -- including local development -- could register an
+// account and then never be able to verify it.
+func sendAuthLink(to, purpose, body, link string) {
+	if config.AppConfig.SMTPHost == "" {
+		zap.L().Info("auth: SMTP is not configured -- logging the link that would have been emailed",
+			zap.String("to", to), zap.String("purpose", purpose), zap.String("link", link))
+		return
+	}
+	if err := alerts.SendEmail(to, "RuleForge: "+purpose, body); err != nil {
+		zap.L().Warn("auth: failed to send email", zap.String("to", to), zap.String("purpose", purpose), zap.Error(err))
+	}
+}
+
+func verificationEmailBody(link string) string {
+	return fmt.Sprintf("Welcome to RuleForge.\n\nVerify your email to activate your account:\n%s\n\n"+
+		"This link expires in 24 hours. If you didn't create this account, you can ignore this email.", link)
+}
+
+func passwordResetEmailBody(link string) string {
+	return fmt.Sprintf("A password reset was requested for your RuleForge account.\n\nSet a new password:\n%s\n\n"+
+		"This link expires in 1 hour. If you didn't request this, you can ignore this email -- your password will not change.", link)
+}
+
+// issueSession mints an access/refresh pair, sets the refresh cookie, and
+// writes the standard {access_token, user} success envelope -- the shared
+// tail end of every flow that ends in a real, logged-in session (password
+// login, a freshly-verified email, a completed MFA challenge).
+func issueSession(c *gin.Context, user models.User, role string) {
+	access, refresh, err := auth.GenerateTokens(user.ID, role, user.TokenVersion)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to generate token"})
+		return
+	}
+	setRefreshCookie(c, refresh)
+	c.JSON(http.StatusOK, gin.H{
+		"access_token": access,
+		"user": gin.H{
+			"id":    user.ID,
+			"email": user.Email,
+			"role":  role,
+		},
+	})
+}
+
+// roleFor looks up a user's role, defaulting to "user" -- the same fallback
+// every other handler in this file already applies when the row is missing.
+func roleFor(userID uuid.UUID) string {
+	var role models.UserRole
+	if err := database.DB.Where("user_id = ?", userID).First(&role).Error; err != nil {
+		return "user"
+	}
+	return role.Role
+}
+
+// devLinkForResponse surfaces an emailed link directly in the API response,
+// but ONLY outside production (same isProd gate as the dev JWT-secret
+// fallback below). Local development and the integration test suite have no
+// real mailbox to check; this is the same well-established escape hatch
+// that pattern uses elsewhere, explicitly named so it can never be mistaken
+// for a production response shape.
+func devLinkForResponse(link string) string {
+	if strings.EqualFold(config.AppConfig.Environment, "production") {
+		return ""
+	}
+	return link
+}
+
 type RegisterRequest struct {
 	Email    string `json:"email" binding:"required,email"`
 	Password string `json:"password" binding:"required,min=8"`
@@ -89,10 +173,20 @@ func (h *AuthHandler) Register(c *gin.Context) {
 	// can't produce duplicate accounts on one address -- see auth.NormalizeEmail.
 	email := auth.NormalizeEmail(req.Email)
 
+	rawVerifyToken, verifyHash, err := auth.GenerateOpaqueToken()
+	if err != nil {
+		zap.L().Error("Failed to generate email verification token", zap.Error(err))
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "internal server error"})
+		return
+	}
+	verifyExpires := time.Now().Add(emailVerificationTTL)
+
 	user := models.User{
-		ID:           uuid.New(),
-		Email:        email,
-		PasswordHash: hash,
+		ID:                         uuid.New(),
+		Email:                      email,
+		PasswordHash:               hash,
+		EmailVerificationTokenHash: verifyHash,
+		EmailVerificationExpiresAt: &verifyExpires,
 	}
 
 	tx := database.DB.Begin()
@@ -151,20 +245,16 @@ func (h *AuthHandler) Register(c *gin.Context) {
 
 	tx.Commit()
 
-	access, refresh, err := auth.GenerateTokens(user.ID, role.Role, user.TokenVersion)
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to generate token"})
-		return
-	}
+	link := fmt.Sprintf("%s/auth/verify-email?token=%s", config.AppConfig.PublicAppURL, rawVerifyToken)
+	sendAuthLink(user.Email, "verify your email", verificationEmailBody(link), link)
 
-	setRefreshCookie(c, refresh)
+	// No tokens: login is gated on EmailVerifiedAt (see AuthHandler.Login),
+	// so there is no session yet to hand back -- only once VerifyEmail
+	// succeeds does a real access/refresh pair get issued.
 	c.JSON(http.StatusCreated, gin.H{
-		"access_token": access,
-		"user": gin.H{
-			"id":    user.ID,
-			"email": user.Email,
-			"role":  role.Role,
-		},
+		"message":               "Account created. Check your email to verify your account before signing in.",
+		"email":                 user.Email,
+		"dev_verification_link": devLinkForResponse(link),
 	})
 }
 
@@ -191,26 +281,29 @@ func (h *AuthHandler) Login(c *gin.Context) {
 		return
 	}
 
-	var role models.UserRole
-	if err := database.DB.Where("user_id = ?", user.ID).First(&role).Error; err != nil {
-		role.Role = "user"
-	}
-
-	access, refresh, err := auth.GenerateTokens(user.ID, role.Role, user.TokenVersion)
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to generate token"})
+	// Checked only after the password succeeds, so this can safely be a
+	// specific, helpful message -- an attacker who doesn't already know the
+	// password never reaches this branch, so it leaks nothing an
+	// unauthenticated caller could use to enumerate accounts.
+	if user.EmailVerifiedAt == nil {
+		c.JSON(http.StatusForbidden, gin.H{
+			"error": "please verify your email before signing in -- check your inbox, or request a new link",
+			"code":  "email_unverified",
+		})
 		return
 	}
 
-	setRefreshCookie(c, refresh)
-	c.JSON(http.StatusOK, gin.H{
-		"access_token": access,
-		"user": gin.H{
-			"id":    user.ID,
-			"email": user.Email,
-			"role":  role.Role,
-		},
-	})
+	if user.MFAEnabled {
+		pending, err := auth.GenerateMFAPendingToken(user.ID)
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to start MFA challenge"})
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"mfa_required": true, "mfa_pending_token": pending})
+		return
+	}
+
+	issueSession(c, user, roleFor(user.ID))
 }
 
 // Refresh exchanges a valid, unexpired refresh token -- read from the
@@ -264,6 +357,186 @@ func (h *AuthHandler) Refresh(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{
 		"access_token": access,
 	})
+}
+
+type VerifyEmailRequest struct {
+	Token string `json:"token" binding:"required"`
+}
+
+// VerifyEmail is what the link in the registration email points at. Success
+// logs the user straight in -- issuing a session here (rather than making
+// them separately log in right after) is the whole point of a link-based
+// flow instead of "go type your password in again".
+func (h *AuthHandler) VerifyEmail(c *gin.Context) {
+	var req VerifyEmailRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+
+	hash := auth.HashOpaqueToken(req.Token)
+	var user models.User
+	err := database.DB.Where("email_verification_token_hash = ? AND email_verification_token_hash <> '' AND email_verification_expires_at > ?",
+		hash, time.Now()).First(&user).Error
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "this verification link is invalid or has expired -- request a new one"})
+		return
+	}
+
+	now := time.Now()
+	if err := database.DB.Model(&user).Updates(map[string]any{
+		"email_verified_at":             now,
+		"email_verification_token_hash": "",
+		"email_verification_expires_at": nil,
+	}).Error; err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to verify email"})
+		return
+	}
+	user.EmailVerifiedAt = &now
+
+	audit.Record(c, audit.Entry{
+		Action: audit.ActionAuthEmailVerified, TargetType: "user", TargetID: user.ID.String(),
+		Summary: "email verified",
+	})
+
+	issueSession(c, user, roleFor(user.ID))
+}
+
+type ResendVerificationRequest struct {
+	Email string `json:"email" binding:"required,email"`
+}
+
+// genericSentResponse is deliberately identical whether or not the address
+// belongs to a real, unverified account -- an attacker probing emails
+// through this endpoint learns nothing either way. Contrast with Register's
+// own 409, which still does leak existence (see the Login/Register split
+// discussion in the codebase audit this hardened); closing that fully would
+// mean removing instant account creation, a product tradeoff left alone here.
+func genericSentResponse(link string) gin.H {
+	return gin.H{
+		"message":  "If that address has an account awaiting verification, a new link was just sent.",
+		"dev_link": devLinkForResponse(link),
+	}
+}
+
+func (h *AuthHandler) ResendVerification(c *gin.Context) {
+	var req ResendVerificationRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+
+	var user models.User
+	err := database.DB.Where("email = ? AND email_verified_at IS NULL", auth.NormalizeEmail(req.Email)).First(&user).Error
+	if err != nil {
+		// Same response as the success path -- see genericSentResponse.
+		c.JSON(http.StatusOK, genericSentResponse(""))
+		return
+	}
+
+	rawToken, hash, err := auth.GenerateOpaqueToken()
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "internal server error"})
+		return
+	}
+	expires := time.Now().Add(emailVerificationTTL)
+	database.DB.Model(&user).Updates(map[string]any{
+		"email_verification_token_hash": hash,
+		"email_verification_expires_at": expires,
+	})
+
+	link := fmt.Sprintf("%s/auth/verify-email?token=%s", config.AppConfig.PublicAppURL, rawToken)
+	sendAuthLink(user.Email, "verify your email", verificationEmailBody(link), link)
+
+	c.JSON(http.StatusOK, genericSentResponse(link))
+}
+
+type ForgotPasswordRequest struct {
+	Email string `json:"email" binding:"required,email"`
+}
+
+// ForgotPassword always responds identically regardless of whether the
+// address is registered -- the whole reason this exists rather than a plain
+// "reset my password" field is to not become another enumeration oracle.
+func (h *AuthHandler) ForgotPassword(c *gin.Context) {
+	var req ForgotPasswordRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+
+	var user models.User
+	if err := database.DB.Where("email = ?", auth.NormalizeEmail(req.Email)).First(&user).Error; err != nil {
+		c.JSON(http.StatusOK, genericSentResponse(""))
+		return
+	}
+
+	rawToken, hash, err := auth.GenerateOpaqueToken()
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "internal server error"})
+		return
+	}
+	expires := time.Now().Add(passwordResetTTL)
+	database.DB.Model(&user).Updates(map[string]any{
+		"password_reset_token_hash": hash,
+		"password_reset_expires_at": expires,
+	})
+
+	link := fmt.Sprintf("%s/auth/reset-password?token=%s", config.AppConfig.PublicAppURL, rawToken)
+	sendAuthLink(user.Email, "reset your password", passwordResetEmailBody(link), link)
+
+	c.JSON(http.StatusOK, genericSentResponse(link))
+}
+
+type ResetPasswordRequest struct {
+	Token       string `json:"token" binding:"required"`
+	NewPassword string `json:"new_password" binding:"required,min=8"`
+}
+
+// ResetPassword also bumps TokenVersion, signing the account out everywhere
+// -- the standard response to "someone just proved control of this
+// account's recovery email", whether that was the legitimate owner or
+// (worse) someone who'd stolen an active session and the owner is now
+// locking them out.
+func (h *AuthHandler) ResetPassword(c *gin.Context) {
+	var req ResetPasswordRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+
+	hash := auth.HashOpaqueToken(req.Token)
+	var user models.User
+	err := database.DB.Where("password_reset_token_hash = ? AND password_reset_token_hash <> '' AND password_reset_expires_at > ?",
+		hash, time.Now()).First(&user).Error
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "this reset link is invalid or has expired -- request a new one"})
+		return
+	}
+
+	newHash, err := auth.HashPassword(req.NewPassword)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "internal server error"})
+		return
+	}
+
+	if err := database.DB.Model(&user).Updates(map[string]any{
+		"password_hash":             newHash,
+		"password_reset_token_hash": "",
+		"password_reset_expires_at": nil,
+		"token_version":             gorm.Expr("token_version + 1"),
+	}).Error; err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to reset password"})
+		return
+	}
+	middleware.InvalidateTokenVersionCache(user.ID)
+
+	audit.Record(c, audit.Entry{
+		Action: audit.ActionAuthPasswordReset, TargetType: "user", TargetID: user.ID.String(),
+		Summary: "password reset via emailed link -- all sessions signed out",
+	})
+
+	c.JSON(http.StatusOK, gin.H{"message": "Password reset. Please sign in with your new password."})
 }
 
 // isUniqueViolation reports whether err is Postgres' unique-constraint error

@@ -10,6 +10,15 @@ import (
 
 type UserHandler struct{}
 
+// profileResponse adds fields that live on models.User (a different table,
+// same ID) to the models.Profile response -- Go's JSON encoding flattens an
+// embedded struct's fields to the top level, so this doesn't change the
+// shape of anything decorateProfile already returns, it just adds to it.
+type profileResponse struct {
+	models.Profile
+	MFAEnabled bool `json:"mfa_enabled"`
+}
+
 func (h *UserHandler) GetProfile(c *gin.Context) {
 	userID, _ := c.Get("user_id")
 
@@ -19,7 +28,10 @@ func (h *UserHandler) GetProfile(c *gin.Context) {
 		return
 	}
 
-	c.JSON(http.StatusOK, decorateProfile(profile))
+	var mfaEnabled bool
+	database.DB.Model(&models.User{}).Select("mfa_enabled").Where("id = ?", userID).Scan(&mfaEnabled)
+
+	c.JSON(http.StatusOK, profileResponse{Profile: decorateProfile(profile), MFAEnabled: mfaEnabled})
 }
 
 func (h *UserHandler) UpdateProfile(c *gin.Context) {

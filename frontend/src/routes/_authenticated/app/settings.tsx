@@ -1,9 +1,9 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { userApi, reportsApi } from "@/lib/api/resources";
+import { userApi, reportsApi, mfaApi } from "@/lib/api/resources";
 import { ApiError } from "@/lib/api/http";
-import { useAuthUser } from "@/lib/use-auth";
+import { useAuthUser, useIsAdmin } from "@/lib/use-auth";
 import { PageBody, PageHeader, Section } from "@/components/rf/primitives";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -23,8 +23,174 @@ const KYC_STATUS_LABEL: Record<string, string> = {
   rejected: "Rejected",
 };
 
+type MfaStep =
+  | { kind: "idle" }
+  | { kind: "enrolling"; secret: string; otpauthUrl: string; code: string }
+  | { kind: "backup-codes"; codes: string[] }
+  | { kind: "disabling"; password: string };
+
+function MFASection({ enabled, isAdmin }: { enabled: boolean; isAdmin: boolean }) {
+  const qc = useQueryClient();
+  const [step, setStep] = useState<MfaStep>({ kind: "idle" });
+  const [busy, setBusy] = useState(false);
+
+  async function startEnroll() {
+    setBusy(true);
+    try {
+      const res = await mfaApi.enroll();
+      setStep({ kind: "enrolling", secret: res.secret, otpauthUrl: res.otpauth_url, code: "" });
+    } catch (err) {
+      toast.error(err instanceof ApiError ? err.message : "Failed to start MFA enrollment");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function confirmEnroll(e: React.FormEvent) {
+    e.preventDefault();
+    if (step.kind !== "enrolling") return;
+    setBusy(true);
+    try {
+      const res = await mfaApi.confirm(step.code.trim());
+      setStep({ kind: "backup-codes", codes: res.backup_codes });
+      qc.invalidateQueries({ queryKey: ["auth", "me"] });
+    } catch (err) {
+      toast.error(err instanceof ApiError ? err.message : "Incorrect code");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function disable(e: React.FormEvent) {
+    e.preventDefault();
+    if (step.kind !== "disabling") return;
+    setBusy(true);
+    try {
+      await mfaApi.disable(step.password);
+      toast.success("MFA disabled");
+      setStep({ kind: "idle" });
+      qc.invalidateQueries({ queryKey: ["auth", "me"] });
+    } catch (err) {
+      toast.error(err instanceof ApiError ? err.message : "Incorrect password");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Section title="Two-factor authentication (MFA)" className="lg:col-span-2">
+      <div className="space-y-4 p-5 text-sm">
+        {step.kind === "idle" && (
+          <>
+            <div className="flex items-center justify-between">
+              <div>
+                <p className="font-medium">
+                  {enabled ? "Enabled" : "Not enabled"}
+                  {isAdmin && (
+                    <span className="ml-2 rounded-full bg-warning/15 px-2 py-0.5 text-xs text-warning">
+                      Required for admin
+                    </span>
+                  )}
+                </p>
+                <p className="text-xs text-muted-foreground">
+                  {isAdmin
+                    ? "Admin accounts can halt every automation on the platform and approve KYC -- MFA is mandatory before any admin action."
+                    : "Adds a 6-digit code from an authenticator app on top of your password at sign-in. Optional."}
+                </p>
+              </div>
+              {enabled ? (
+                <Button variant="outline" onClick={() => setStep({ kind: "disabling", password: "" })}>
+                  Disable
+                </Button>
+              ) : (
+                <Button onClick={startEnroll} disabled={busy}>
+                  Enable
+                </Button>
+              )}
+            </div>
+          </>
+        )}
+
+        {step.kind === "enrolling" && (
+          <form onSubmit={confirmEnroll} className="space-y-3">
+            <p className="text-muted-foreground">
+              Add this key to your authenticator app (Google Authenticator, 1Password, Authy…),
+              then enter the 6-digit code it shows.
+            </p>
+            <div className="rounded-md border border-border bg-surface p-3 font-mono text-xs break-all">
+              {step.secret}
+            </div>
+            <div>
+              <Label>6-digit code</Label>
+              <Input
+                autoFocus
+                required
+                value={step.code}
+                onChange={(e) => setStep({ ...step, code: e.target.value })}
+                className="mt-1.5 tracking-widest"
+                placeholder="123456"
+              />
+            </div>
+            <div className="flex gap-2">
+              <Button type="submit" disabled={busy}>
+                Confirm
+              </Button>
+              <Button type="button" variant="ghost" onClick={() => setStep({ kind: "idle" })}>
+                Cancel
+              </Button>
+            </div>
+          </form>
+        )}
+
+        {step.kind === "backup-codes" && (
+          <div className="space-y-3">
+            <p className="font-medium text-warning">
+              Save these backup codes now -- they won't be shown again.
+            </p>
+            <p className="text-xs text-muted-foreground">
+              Each one works exactly once if you lose access to your authenticator app.
+            </p>
+            <div className="grid grid-cols-2 gap-2 rounded-md border border-border bg-surface p-3 font-mono text-xs">
+              {step.codes.map((c) => (
+                <span key={c}>{c}</span>
+              ))}
+            </div>
+            <Button onClick={() => setStep({ kind: "idle" })}>Done</Button>
+          </div>
+        )}
+
+        {step.kind === "disabling" && (
+          <form onSubmit={disable} className="space-y-3">
+            <p className="text-muted-foreground">Confirm your password to disable MFA.</p>
+            <div>
+              <Label>Password</Label>
+              <Input
+                type="password"
+                autoFocus
+                required
+                value={step.password}
+                onChange={(e) => setStep({ ...step, password: e.target.value })}
+                className="mt-1.5"
+              />
+            </div>
+            <div className="flex gap-2">
+              <Button type="submit" variant="destructive" disabled={busy}>
+                Disable MFA
+              </Button>
+              <Button type="button" variant="ghost" onClick={() => setStep({ kind: "idle" })}>
+                Cancel
+              </Button>
+            </div>
+          </form>
+        )}
+      </div>
+    </Section>
+  );
+}
+
 function Settings() {
   const { user } = useAuthUser();
+  const isAdmin = useIsAdmin();
   const qc = useQueryClient();
   const [fullName, setFullName] = useState("");
   const [riskProfile, setRiskProfile] = useState("moderate");
@@ -275,6 +441,7 @@ function Settings() {
               )}
             </div>
           </Section>
+          <MFASection enabled={!!user?.mfa_enabled} isAdmin={isAdmin} />
           <Section title="Alerts" className="lg:col-span-2">
             <div className="grid gap-6 p-5 sm:grid-cols-2">
               <div className="space-y-3">

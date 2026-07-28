@@ -12,12 +12,15 @@ import (
 	"time"
 
 	"ruleforge/internal/config"
+	"ruleforge/internal/crypto"
 	"ruleforge/internal/database"
 	"ruleforge/internal/livemarket"
 	"ruleforge/internal/models"
 
+	"github.com/google/uuid"
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 	"gorm.io/gorm/logger"
 )
 
@@ -67,10 +70,88 @@ func RequireDB(t *testing.T) *gorm.DB {
 		)
 	}
 
+	// The marketplace's 20 strategies are shared fixture data, seeded once
+	// and never truncated (see tablesInDependencyOrder's own doc comment) --
+	// exactly like production's boot-time seeding (cmd/api/main.go), and
+	// SeedStrategies is documented safe to call on every startup (an
+	// upsert). Without this, any test asserting against the marketplace
+	// (e.g. an admin listing) only passes if some other process happened to
+	// seed this exact database first.
+	database.SeedStrategies()
+
 	TruncateAll(t, db)
 	t.Cleanup(func() { TruncateAll(t, db) })
 
 	return db
+}
+
+// marketBarHistoryDays comfortably clears risk.minVolatilityHistory (30) --
+// a manual buy runs the same volatility-ceiling check an automated signal
+// does (see risk.CheckVolatility), which refuses to size a position without
+// enough daily bars to measure risk from.
+const marketBarHistoryDays = 40
+
+// SeedMarketBar ensures a real-looking run of daily bars exists for symbol,
+// so the "real prices only" guards (CLAUDE.md's non-negotiable -- see
+// handlers.executionPrice / engine.tradeablePrice) don't refuse a test's
+// fill for lack of a stored price, AND so the volatility-ceiling risk check
+// has enough history to run at all rather than refusing for lack of data.
+// close is the most recent close; earlier bars oscillate slightly around it
+// so the computed volatility is realistic (small, not zero, not extreme).
+// Idempotent and safe to call from many tests for the same symbol:
+// market_bars is deliberately not in tablesInDependencyOrder (shared
+// fixture data, not truncated between tests, same reasoning as the
+// strategy seed above).
+func SeedMarketBar(t *testing.T, db *gorm.DB, symbol string, close float64) {
+	t.Helper()
+	now := time.Now()
+	bars := make([]models.MarketBar, marketBarHistoryDays)
+	for i := range bars {
+		// Oldest first, most recent last, walking back one day per bar.
+		daysAgo := marketBarHistoryDays - i
+		// Small deterministic oscillation (+-1.5%) so trailing volatility is
+		// realistic rather than exactly zero -- a sign flip every other bar.
+		wobble := 1.0
+		if daysAgo%2 == 0 {
+			wobble = 0.985
+		} else {
+			wobble = 1.015
+		}
+		price := close * wobble
+		bars[i] = models.MarketBar{
+			ID: uuid.New(), Symbol: symbol, Interval: "1day",
+			TS:   now.AddDate(0, 0, -daysAgo),
+			Open: price, High: price, Low: price, Close: price,
+			Volume: 100000, Source: "test-fixture",
+		}
+	}
+	if err := db.Clauses(clause.OnConflict{DoNothing: true}).Create(&bars).Error; err != nil {
+		t.Fatalf("failed to seed market bars for %s: %v", symbol, err)
+	}
+}
+
+// RequireCredentialEncryptionKey sets a valid (test-only) 32-byte base64
+// CREDENTIAL_ENCRYPTION_KEY so tests can exercise MFA enrollment / broker
+// credential storage, which both refuse to run with the key unset -- see
+// internal/crypto.ErrKeyNotConfigured. Restored to its prior value on
+// cleanup so this test can't leak state into another.
+func RequireCredentialEncryptionKey(t *testing.T) {
+	t.Helper()
+	prev := config.AppConfig.CredentialEncryptionKey
+	config.AppConfig.CredentialEncryptionKey = "MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTIzNDU2Nzg5MDE=" // 32 raw bytes, base64
+	t.Cleanup(func() { config.AppConfig.CredentialEncryptionKey = prev })
+}
+
+// CurrentTOTPCode computes the current 6-digit TOTP code for a base32
+// secret, for tests that need to complete an MFA challenge without a real
+// authenticator app.
+func CurrentTOTPCode(t *testing.T, secretBase32 string) string {
+	t.Helper()
+	code, err := crypto.TOTPCode(secretBase32, time.Now())
+	if err != nil {
+		t.Fatalf("failed to compute TOTP code: %v", err)
+	}
+	return code
 }
 
 // tablesInDependency order lists every table that gets rows created by the

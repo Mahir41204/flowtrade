@@ -21,6 +21,25 @@ func Backfill() {
 	backfillPositionMode()
 	backfillPortfolioCostBasis()
 	migratePlaintextKYC()
+	backfillEmailVerification()
+}
+
+// backfillEmailVerification marks every account that predates the
+// EmailVerifiedAt column as already verified, at its own creation time.
+// Login now hard-gates on this column (see handlers.AuthHandler.Login) --
+// without this backfill, every existing account, including whichever one
+// carries the admin role, would be locked out the moment this shipped, since
+// they registered before there was anything to verify.
+func backfillEmailVerification() {
+	res := DB.Exec(`UPDATE users SET email_verified_at = created_at WHERE email_verified_at IS NULL`)
+	if res.Error != nil {
+		zap.L().Error("backfill: failed to mark pre-existing accounts as email-verified", zap.Error(res.Error))
+		return
+	}
+	if res.RowsAffected > 0 {
+		zap.L().Info("backfill: marked pre-existing accounts as email-verified at their creation time",
+			zap.Int64("rows", res.RowsAffected))
+	}
 }
 
 // backfillPositionMode populates Position.Mode from the owning Portfolio.

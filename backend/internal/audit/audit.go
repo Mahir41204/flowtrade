@@ -41,6 +41,10 @@ const (
 	ActionAutomationStatus     = "automation.status.update"
 	ActionBrokerDisconnect     = "broker.disconnect"
 	ActionAuthLogoutAll        = "auth.logout_all_sessions"
+	ActionAuthEmailVerified    = "auth.email.verified"
+	ActionAuthPasswordReset    = "auth.password.reset"
+	ActionAuthMFAEnabled       = "auth.mfa.enabled"
+	ActionAuthMFADisabled      = "auth.mfa.disabled"
 )
 
 // Entry is the caller-facing shape. Before/After take arbitrary values and

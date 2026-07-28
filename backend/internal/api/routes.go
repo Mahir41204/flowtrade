@@ -25,6 +25,11 @@ func SetupRoutes(r *gin.Engine) {
 			authGroup.POST("/register", authHandler.Register)
 			authGroup.POST("/login", authHandler.Login)
 			authGroup.POST("/refresh", authHandler.Refresh)
+			authGroup.POST("/verify-email", authHandler.VerifyEmail)
+			authGroup.POST("/resend-verification", authHandler.ResendVerification)
+			authGroup.POST("/forgot-password", authHandler.ForgotPassword)
+			authGroup.POST("/reset-password", authHandler.ResetPassword)
+			authGroup.POST("/mfa/verify", authHandler.VerifyMFALogin)
 		}
 
 		// Protected routes
@@ -39,6 +44,13 @@ func SetupRoutes(r *gin.Engine) {
 
 			kycHandler := &handlers.KYCHandler{}
 			protected.POST("/user/kyc", kycHandler.SubmitKYC)
+
+			// MFA (TOTP) enrollment -- opt-in for a regular user, mandatory
+			// for admin (see middleware.RequireMFAEnrolled on the admin
+			// group below).
+			protected.POST("/user/mfa/enroll", authHandler.EnrollMFA)
+			protected.POST("/user/mfa/confirm", authHandler.ConfirmMFA)
+			protected.POST("/user/mfa/disable", authHandler.DisableMFA)
 
 			alertPrefHandler := &handlers.AlertPreferencesHandler{}
 			protected.GET("/user/alert-preferences", alertPrefHandler.GetAlertPreferences)
@@ -194,7 +206,7 @@ func SetupRoutes(r *gin.Engine) {
 
 			// Admin Group
 			adminGroup := protected.Group("/admin")
-			adminGroup.Use(middleware.RequireRole("admin"))
+			adminGroup.Use(middleware.RequireRole("admin"), middleware.RequireMFAEnrolled())
 			{
 				adminHandler := &handlers.AdminHandler{}
 				adminGroup.GET("/dashboard", adminHandler.GetDashboard)

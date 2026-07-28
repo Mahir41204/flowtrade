@@ -38,8 +38,9 @@ func TestRegisterSeedsStarterPortfolios(t *testing.T) {
 }
 
 func TestManualTradeBuyThenSell(t *testing.T) {
-	testutil.RequireDB(t)
+	db := testutil.RequireDB(t)
 	r := testutil.NewRouter()
+	testutil.SeedMarketBar(t, db, "RELIANCE", 2500)
 	token, _ := testutil.RegisterAndLogin(t, r, "manual-trade@example.com", "correct-horse-battery-staple")
 
 	var buyResp struct {
@@ -106,8 +107,9 @@ func TestManualTradeBuyThenSell(t *testing.T) {
 }
 
 func TestManualTradeRejectsSellingUnheldPosition(t *testing.T) {
-	testutil.RequireDB(t)
+	db := testutil.RequireDB(t)
 	r := testutil.NewRouter()
+	testutil.SeedMarketBar(t, db, "TCS", 3800)
 	token, _ := testutil.RegisterAndLogin(t, r, "manual-trade-oversell@example.com", "correct-horse-battery-staple")
 
 	w := testutil.DoJSON(t, r, http.MethodPost, "/api/trades/manual", map[string]any{
@@ -119,8 +121,9 @@ func TestManualTradeRejectsSellingUnheldPosition(t *testing.T) {
 }
 
 func TestManualTradeRejectsInsufficientCash(t *testing.T) {
-	testutil.RequireDB(t)
+	db := testutil.RequireDB(t)
 	r := testutil.NewRouter()
+	testutil.SeedMarketBar(t, db, "MARUTI", 11000)
 	token, _ := testutil.RegisterAndLogin(t, r, "manual-trade-poor@example.com", "correct-horse-battery-staple")
 
 	// Starting cash is 1,000,000 -- this notional vastly exceeds it.
@@ -159,8 +162,9 @@ func TestManualTradeRejectsInvalidSide(t *testing.T) {
 }
 
 func TestManualTradeIsIsolatedPerUser(t *testing.T) {
-	testutil.RequireDB(t)
+	db := testutil.RequireDB(t)
 	r := testutil.NewRouter()
+	testutil.SeedMarketBar(t, db, "INFY", 1500)
 	tokenA, _ := testutil.RegisterAndLogin(t, r, "manual-trade-iso-a@example.com", "correct-horse-battery-staple")
 	tokenB, _ := testutil.RegisterAndLogin(t, r, "manual-trade-iso-b@example.com", "correct-horse-battery-staple")
 

@@ -15,6 +15,13 @@ type Config struct {
 	// Comma-separated list of origins allowed to make cross-origin requests
 	// (e.g. "https://app.ruleforge.example,http://localhost:8080").
 	CORSAllowedOrigins string `mapstructure:"CORS_ALLOWED_ORIGINS"`
+	// PublicAppURL is the frontend's own origin, used only to build links
+	// this API emails out (email verification, password reset) -- it never
+	// affects routing or CORS. Defaults to the first CORS_ALLOWED_ORIGINS
+	// entry, which is the frontend origin in every setup this app actually
+	// has today (customer portal and admin share one app -- see CLAUDE.md's
+	// "Three-application boundary").
+	PublicAppURL string `mapstructure:"PUBLIC_APP_URL"`
 	// TrustedProxies is a comma-separated list of CIDRs whose
 	// X-Forwarded-For headers may be believed (e.g. "10.0.0.0/8" for an ALB
 	// inside a VPC). EMPTY BY DEFAULT, which means no proxy header is trusted
@@ -180,6 +187,12 @@ func LoadConfig() {
 		zap.L().Warn("MOTILAL_APP_KEY is set but CREDENTIAL_ENCRYPTION_KEY is not -- " +
 			"users won't be able to connect a Motilal Oswal account until it's set (see internal/crypto).")
 	}
+
+	if AppConfig.PublicAppURL == "" {
+		first, _, _ := strings.Cut(AppConfig.CORSAllowedOrigins, ",")
+		AppConfig.PublicAppURL = strings.TrimSpace(first)
+	}
+	AppConfig.PublicAppURL = strings.TrimRight(AppConfig.PublicAppURL, "/")
 
 	if AppConfig.SMTPFrom == "" {
 		AppConfig.SMTPFrom = AppConfig.SMTPUsername

@@ -86,9 +86,13 @@ func TestPositionsAreIsolatedPerUser(t *testing.T) {
 		t.Fatalf("failed to parse user A's id: %v", err)
 	}
 
-	portfolio := models.Portfolio{ID: uuid.New(), UserID: userA, Mode: "paper", Cash: 100000}
-	if err := db.Create(&portfolio).Error; err != nil {
-		t.Fatalf("failed to seed a portfolio for user A: %v", err)
+	// Registration already seeded a "paper" portfolio for user A (see
+	// AuthHandler.Register) -- a second one would collide with the
+	// (user_id, mode) unique index, so reuse the existing one rather than
+	// creating a competing row.
+	var portfolio models.Portfolio
+	if err := db.Where("user_id = ? AND mode = ?", userA, "paper").First(&portfolio).Error; err != nil {
+		t.Fatalf("failed to find user A's auto-created paper portfolio: %v", err)
 	}
 	position := models.Position{
 		ID:          uuid.New(),
