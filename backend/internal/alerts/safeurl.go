@@ -60,7 +60,15 @@ var blockedCIDRs = func() []*net.IPNet {
 		"::1/128",        // IPv6 loopback
 		"fc00::/7",       // IPv6 unique local
 		"fe80::/10",      // IPv6 link-local
-		"::ffff:0:0/96",  // IPv4-mapped IPv6 -- else ::ffff:127.0.0.1 slips through
+		// IPv4-mapped IPv6 (::ffff:a.b.c.d) is handled by normalizing the
+		// input IP via To4() in isBlockedIP below, NOT by a CIDR entry here.
+		// A "::ffff:0:0/96" entry was tried first and looked right, but
+		// net.IPNet.Contains normalizes BOTH sides to 4 bytes when the
+		// network address itself is To4()-convertible (::ffff:0:0 is), which
+		// collapses a /96 IPv6 mask into an unconstrained 4-byte match --
+		// i.e. it silently matched every IPv4 address, not just mapped ones,
+		// and every public webhook target was rejected. Caught by
+		// safeurl_test.go's public-address cases failing.
 	}
 	out := make([]*net.IPNet, 0, len(blocks))
 	for _, b := range blocks {
@@ -72,7 +80,17 @@ var blockedCIDRs = func() []*net.IPNet {
 }()
 
 func isBlockedIP(ip net.IP) bool {
-	if ip == nil || ip.IsUnspecified() || ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() {
+	if ip == nil {
+		return true
+	}
+	// Normalize an IPv4-mapped IPv6 address (::ffff:a.b.c.d) to its plain
+	// 4-byte form BEFORE any check below, so ::ffff:127.0.0.1 is judged
+	// exactly like 127.0.0.1 -- see blockedCIDRs' doc comment on why this
+	// replaced a dedicated (and subtly broken) CIDR entry.
+	if ip4 := ip.To4(); ip4 != nil {
+		ip = ip4
+	}
+	if ip.IsUnspecified() || ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() {
 		return true
 	}
 	for _, block := range blockedCIDRs {

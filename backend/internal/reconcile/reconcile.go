@@ -45,6 +45,21 @@ type discrepancy struct {
 	Detail  string `json:"detail"`
 }
 
+// reversalExplanation is Trade.Explanation for a reconciliation reversal --
+// built as a struct and marshalled, not hand-assembled with fmt.Sprintf,
+// because Reason itself can contain a %q-quoted broker status ("rejected")
+// and embedding that directly into a JSON string template broke the JSON
+// (SQLSTATE 22P02, invalid input syntax for type json): %q's own quote
+// characters closed the JSON string early. json.Marshal escapes them
+// correctly instead. The Create call that used to silently swallow this
+// error is exactly why it went unnoticed -- every reversal write failed
+// from day one; see reconcileTrade's error handling below.
+type reversalExplanation struct {
+	Source       string `json:"source"`
+	Reason       string `json:"reason"`
+	BrokerStatus string `json:"broker_status"`
+}
+
 // Run reconciles one broker connection: refreshes local order status from
 // the broker's order book, then flags any broker-reported position with no
 // matching local order trail. Always returns a ReconciliationRun (even on
@@ -204,15 +219,23 @@ func reconcileTrade(local models.Order, brokerOrder broker.OrderResult) *discrep
 		if trade.Side == "sell" {
 			reversalSide = "buy"
 		}
-		database.DB.Create(&models.Trade{
+		explanation, _ := json.Marshal(reversalExplanation{
+			Source:       "reconciliation_reversal",
+			Reason:       fmt.Sprintf("The broker reports this order as %q, so the provisional fill booked at submission is reversed.", brokerOrder.Status),
+			BrokerStatus: brokerOrder.Status,
+		})
+		if err := database.DB.Create(&models.Trade{
 			ID: uuid.New(), UserID: trade.UserID, OrderID: trade.OrderID, AutomationID: trade.AutomationID,
 			Mode: trade.Mode, Symbol: trade.Symbol, Side: reversalSide, Qty: trade.Qty,
 			Price: trade.Price, IntendedPrice: trade.IntendedPrice,
 			PriceSource: "reconciliation_reversal", PnL: -trade.PnL,
-			Explanation: fmt.Sprintf(
-				`{"source":"reconciliation_reversal","reason":"The broker reports this order as %q, so the provisional fill booked at submission is reversed.","broker_status":%q}`,
-				brokerOrder.Status, brokerOrder.Status),
-		})
+			Explanation: string(explanation),
+		}).Error; err != nil {
+			zap.L().Error("reconcile: failed to write the reversal trade for an order that never filled -- "+
+				"the local Trade row still asserts a fill that did not happen",
+				zap.String("order_id", local.ID.String()), zap.Error(err))
+			return nil
+		}
 		zap.L().Warn("reconcile: reversed a provisional trade for an order that never filled",
 			zap.String("order_id", local.ID.String()), zap.String("broker_status", brokerOrder.Status))
 
@@ -231,7 +254,7 @@ func reconcileTrade(local models.Order, brokerOrder broker.OrderResult) *discrep
 	if brokerOrder.AvgPrice > 0 && trade.Qty > 0 {
 		drift := brokerOrder.AvgPrice - trade.Price
 		if math.Abs(drift) > 0.01 {
-			database.DB.Create(&models.Trade{
+			if err := database.DB.Create(&models.Trade{
 				ID: uuid.New(), UserID: trade.UserID, OrderID: trade.OrderID, AutomationID: trade.AutomationID,
 				Mode: trade.Mode, Symbol: trade.Symbol, Side: trade.Side, Qty: 0,
 				Price: brokerOrder.AvgPrice, IntendedPrice: trade.Price,
@@ -242,7 +265,11 @@ func reconcileTrade(local models.Order, brokerOrder broker.OrderResult) *discrep
 				Explanation: fmt.Sprintf(
 					`{"source":"reconciliation_adjustment","reason":"Real fill averaged Rs.%.2f against the Rs.%.2f assumed at submission.","slippage":%.4f}`,
 					brokerOrder.AvgPrice, trade.Price, drift),
-			})
+			}).Error; err != nil {
+				zap.L().Error("reconcile: failed to write the fill-price adjustment trade",
+					zap.String("order_id", local.ID.String()), zap.Error(err))
+				return nil
+			}
 			return &discrepancy{
 				Type: "fill_price_adjusted", OrderID: local.ID.String(), Symbol: trade.Symbol,
 				Detail: fmt.Sprintf("real fill Rs.%.2f vs Rs.%.2f assumed at submission", brokerOrder.AvgPrice, trade.Price),
