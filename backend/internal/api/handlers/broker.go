@@ -358,9 +358,18 @@ func (h *BrokerHandler) Delete(c *gin.Context) {
 		return
 	}
 
-	if err := database.DB.Where("id = ? AND user_id = ?", connID, userID).
-		Delete(&models.BrokerConnection{}).Error; err != nil {
+	res := database.DB.Where("id = ? AND user_id = ?", connID, userID).
+		Delete(&models.BrokerConnection{})
+	if res.Error != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to delete broker connection"})
+		return
+	}
+	if res.RowsAffected == 0 {
+		// Already gone -- a concurrent duplicate delete request, most likely.
+		// The row we fetched above no longer matches by the time this DELETE
+		// ran, so report the same 404 a fresh lookup would give rather than a
+		// false "success".
+		c.JSON(http.StatusNotFound, gin.H{"error": "broker connection not found"})
 		return
 	}
 	database.DB.Where("broker_connection_id = ?", connID).Delete(&models.BrokerCredential{})

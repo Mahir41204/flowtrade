@@ -8,7 +8,7 @@ import (
 // -----------------------------------------------------------------------------
 // ASSET-CLASS SERIES
 // -----------------------------------------------------------------------------
-// Two of the ten marketplace strategies (Dual Momentum / GEM, and the Permanent
+// Two of the twenty marketplace strategies (Dual Momentum / GEM, and the Permanent
 // Portfolio) operate on broad asset classes -- domestic equity, international
 // equity, gold, cash/debt -- not individual NSE stocks, and TrendFollowing200SMA
 // switches between domestic equity and cash. Those aren't in NSESymbols, so each

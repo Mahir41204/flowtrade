@@ -7,14 +7,15 @@ import (
 	"go.uber.org/zap"
 )
 
-// seedStrategy describes one of the ten marketplace strategies for the
+// seedStrategy describes one of the twenty marketplace strategies for the
 // initial DB seed. Config carries every user-tunable parameter the engine
 // (internal/engine/strategies.go) actually reads -- nothing here is
 // decorative. Stats is deliberately left as {"backtest_status":"pending"}
-// rather than a fabricated CAGR/Sharpe/MaxDD, because this codebase does not
-// yet have a real backtesting engine (see RuleForge_Post_Validation_Roadmap.md,
-// Phase 0, item 2). Ship real backtested numbers once that exists -- don't
-// hand-type placeholder performance figures onto a marketplace card.
+// rather than a fabricated CAGR/Sharpe/MaxDD: a real backtest engine
+// (internal/backtest) exists and populates this field for real once someone
+// runs it against the default universe (see backtest.go's handler), but the
+// seed itself never hand-types a placeholder performance figure onto a
+// marketplace card.
 type seedStrategy struct {
 	Name            string
 	EngineKey       string
@@ -262,7 +263,7 @@ var seedStrategies = []seedStrategy{
 	},
 }
 
-// SeedStrategies upserts the ten marketplace strategies by EngineKey, so it's
+// SeedStrategies upserts the twenty marketplace strategies by EngineKey, so it's
 // safe to call on every startup: existing rows are updated (in case Config
 // defaults changed), nothing is duplicated, and no user-created strategies
 // (AuthorID != nil, once that feature exists) are touched.
