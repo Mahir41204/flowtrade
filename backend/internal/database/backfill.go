@@ -1,0 +1,139 @@
+package database
+
+import (
+	"ruleforge/internal/config"
+	"ruleforge/internal/crypto"
+	"ruleforge/internal/models"
+
+	"go.uber.org/zap"
+)
+
+// Backfill brings rows written before a schema change into line with what
+// the current code expects. Every step here is idempotent and safe to run on
+// every boot -- they all filter to exactly the rows that still need work, so
+// a second run does nothing.
+//
+// This exists because the project uses GORM's AutoMigrate rather than
+// versioned migration files: AutoMigrate adds a column but has no notion of
+// populating it, so a new NOT NULL-with-default column silently leaves every
+// pre-existing row at that default even when the correct value is derivable.
+func Backfill() {
+	backfillPositionMode()
+	backfillPortfolioCostBasis()
+	migratePlaintextKYC()
+}
+
+// backfillPositionMode populates Position.Mode from the owning Portfolio.
+// Positions predate the column, so they all arrive at its 'paper' default --
+// which would mis-attribute every live_sim position to the paper book, the
+// exact confusion the column was added to end.
+func backfillPositionMode() {
+	res := DB.Exec(`
+		UPDATE positions p
+		SET mode = f.mode
+		FROM portfolios f
+		WHERE p.portfolio_id = f.id
+		  AND (p.mode IS NULL OR p.mode = '' OR p.mode <> f.mode)`)
+	if res.Error != nil {
+		zap.L().Error("backfill: failed to set position mode from portfolio", zap.Error(res.Error))
+		return
+	}
+	if res.RowsAffected > 0 {
+		zap.L().Info("backfill: set position mode from owning portfolio", zap.Int64("rows", res.RowsAffected))
+	}
+}
+
+// backfillPortfolioCostBasis seeds Portfolio.CostBasis from the positions
+// actually held. Before mark-to-market existed, EquityValue WAS the cost
+// basis, so the old column's value is the right starting point for the new
+// one -- but deriving from positions instead is strictly better, since
+// EquityValue had accumulated rounding drift from being adjusted per fill
+// rather than recomputed.
+//
+// EquityValue itself needs no backfill: the first engine tick recomputes it
+// from live prices (see engine.markToMarket).
+func backfillPortfolioCostBasis() {
+	res := DB.Exec(`
+		UPDATE portfolios f
+		SET cost_basis = COALESCE(agg.basis, 0)
+		FROM (
+			SELECT f2.id AS portfolio_id,
+			       (SELECT COALESCE(SUM(p.qty * p.avg_cost), 0)
+			          FROM positions p WHERE p.portfolio_id = f2.id) AS basis
+			  FROM portfolios f2
+		) agg
+		WHERE f.id = agg.portfolio_id
+		  AND f.cost_basis = 0
+		  AND agg.basis <> 0`)
+	if res.Error != nil {
+		zap.L().Error("backfill: failed to seed portfolio cost basis", zap.Error(res.Error))
+		return
+	}
+	if res.RowsAffected > 0 {
+		zap.L().Info("backfill: seeded portfolio cost basis from held positions", zap.Int64("rows", res.RowsAffected))
+	}
+}
+
+// migratePlaintextKYC moves any PAN/DOB still sitting in the legacy plaintext
+// columns into their encrypted counterparts and blanks the originals.
+//
+// Skipped entirely when CREDENTIAL_ENCRYPTION_KEY isn't configured: blanking
+// the plaintext without being able to write the ciphertext would destroy the
+// user's submission, and leaving it readable is the lesser harm until the
+// operator sets the key. That case is logged at warn level on every boot so
+// it can't be missed indefinitely.
+func migratePlaintextKYC() {
+	key := config.AppConfig.CredentialEncryptionKey
+
+	var stale []models.Profile
+	if err := DB.Where("(pan <> '' AND pan IS NOT NULL) OR (dob <> '' AND dob IS NOT NULL)").
+		Find(&stale).Error; err != nil {
+		zap.L().Error("backfill: failed to scan for plaintext KYC details", zap.Error(err))
+		return
+	}
+	if len(stale) == 0 {
+		return
+	}
+
+	if key == "" {
+		zap.L().Warn("backfill: profiles still hold plaintext PAN/DOB but CREDENTIAL_ENCRYPTION_KEY is not set -- "+
+			"set it and restart to encrypt them at rest (they are never serialized into API responses either way)",
+			zap.Int("profiles", len(stale)))
+		return
+	}
+
+	migrated := 0
+	for _, p := range stale {
+		updates := map[string]any{}
+		if p.PAN != "" {
+			enc, err := crypto.Encrypt(key, p.PAN)
+			if err != nil {
+				zap.L().Error("backfill: failed to encrypt PAN", zap.String("profile_id", p.ID.String()), zap.Error(err))
+				continue
+			}
+			updates["pan_encrypted"] = enc
+			updates["pan"] = ""
+		}
+		if p.DOB != "" {
+			enc, err := crypto.Encrypt(key, p.DOB)
+			if err != nil {
+				zap.L().Error("backfill: failed to encrypt DOB", zap.String("profile_id", p.ID.String()), zap.Error(err))
+				continue
+			}
+			updates["dob_encrypted"] = enc
+			updates["dob"] = ""
+		}
+		if len(updates) == 0 {
+			continue
+		}
+		if err := DB.Model(&models.Profile{}).Where("id = ?", p.ID).Updates(updates).Error; err != nil {
+			zap.L().Error("backfill: failed to store encrypted KYC details",
+				zap.String("profile_id", p.ID.String()), zap.Error(err))
+			continue
+		}
+		migrated++
+	}
+
+	zap.L().Info("backfill: encrypted previously-plaintext KYC details at rest",
+		zap.Int("profiles_migrated", migrated), zap.Int("profiles_found", len(stale)))
+}

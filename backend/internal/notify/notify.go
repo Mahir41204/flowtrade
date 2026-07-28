@@ -46,7 +46,51 @@ func Create(userID uuid.UUID, kind, title, body, meta string) {
 		return
 	}
 
-	// Async: an unreachable SMTP relay or webhook endpoint must never make
-	// the tick loop or an HTTP handler wait on it.
-	go alerts.Dispatch(n)
+	enqueueDispatch(n)
+}
+
+// ---------------------------------------------------------------------------
+// BOUNDED FAN-OUT
+// ---------------------------------------------------------------------------
+// Dispatch used to be `go alerts.Dispatch(n)` -- one unbounded goroutine per
+// notification, each doing a database read plus a webhook POST (up to 5s) and
+// an SMTP round trip. That is fine at a trickle and pathological in a burst,
+// and bursts are exactly this system's failure mode: a stuck risk condition
+// can reject every candidate for every automation on a tick. Thousands of
+// concurrent goroutines then compete for a 100-connection database pool, so
+// the notification fan-out starves the engine that produced it.
+//
+// A fixed worker pool behind a buffered queue bounds both concurrency and
+// memory. When the queue is full the notification is dropped from the FAN-OUT
+// only -- the models.Notification row is already committed, so the in-app bell
+// is unaffected and nothing is lost from the record; only the email/webhook
+// copy of a message during a flood is skipped, which is the right thing to
+// shed under load.
+// ---------------------------------------------------------------------------
+
+const (
+	dispatchWorkers   = 8
+	dispatchQueueSize = 512
+)
+
+var dispatchQueue = func() chan models.Notification {
+	q := make(chan models.Notification, dispatchQueueSize)
+	for i := 0; i < dispatchWorkers; i++ {
+		go func() {
+			for n := range q {
+				alerts.Dispatch(n)
+			}
+		}()
+	}
+	return q
+}()
+
+func enqueueDispatch(n models.Notification) {
+	select {
+	case dispatchQueue <- n:
+	default:
+		zap.L().Warn("notify: alert dispatch queue is full, skipping external delivery for this notification "+
+			"(the in-app notification itself was saved)",
+			zap.String("kind", n.Kind), zap.String("user_id", n.UserID.String()))
+	}
 }

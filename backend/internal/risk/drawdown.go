@@ -10,41 +10,115 @@ import (
 	"github.com/google/uuid"
 )
 
+// ---------------------------------------------------------------------------
+// PERIOD P&L
+// ---------------------------------------------------------------------------
+// Two changes from the original implementation, both about the circuit
+// breakers actually firing when they should:
+//
+//  1. Period boundaries are IST calendar boundaries, not UTC ones. UTC
+//     midnight is 05:30 IST, so a "monthly" window used to roll over at
+//     05:30 IST on the 1st.
+//
+//  2. P&L includes UNREALIZED movement. It was previously SUM(Trade.PnL),
+//     and Trade.PnL is only populated on a closing sell -- so a portfolio
+//     down 40% on open positions computed a daily loss of exactly 0.00% and
+//     every drawdown circuit breaker stayed green. A risk control that can
+//     only see losses you have already taken is blind to precisely the
+//     situation it exists for. The preferred measure is now the change in
+//     total portfolio value (cash + marked-to-market book) against a
+//     snapshot from the start of the period, which captures realized and
+//     unrealized together; realized-only remains the fallback for a
+//     portfolio with no snapshot yet.
+// ---------------------------------------------------------------------------
+
+// ist is India Standard Time as a fixed +5:30 offset, mirroring market.go's
+// -- a fixed offset avoids depending on the host having tzdata installed.
+var istZone = time.FixedZone("IST", 5*3600+30*60)
+
+// startOfISTDay is midnight IST for the day containing t.
+func startOfISTDay(t time.Time) time.Time {
+	l := t.In(istZone)
+	return time.Date(l.Year(), l.Month(), l.Day(), 0, 0, 0, 0, istZone)
+}
+
+// StartOfTradingDay is exported for the notification-dedupe and journal
+// queries that need the same "today" the risk engine uses.
+func StartOfTradingDay(t time.Time) time.Time { return startOfISTDay(t) }
+
+func startOfISTWeek(t time.Time) time.Time {
+	day := startOfISTDay(t)
+	weekday := int(day.Weekday())
+	if weekday == 0 {
+		weekday = 7 // ISO-style: Sunday is day 7, so Monday always starts the week
+	}
+	return day.AddDate(0, 0, -(weekday - 1))
+}
+
+func startOfISTMonth(t time.Time) time.Time {
+	l := t.In(istZone)
+	return time.Date(l.Year(), l.Month(), 1, 0, 0, 0, 0, istZone)
+}
+
 // ComputeDailyPnlPct, ComputeWeeklyPnlPct and ComputeMonthlyPnlPct implement
-// Section 4.3 (Daily/Weekly/Monthly Drawdown): realized Trade PnL for this
-// user+mode since the start of the relevant calendar period, as a
-// percentage of current portfolio value. Moved here from engine.go's tick
-// loop -- drawdown tracking is a Risk Engine responsibility (Section 9),
-// not something the orchestrator should compute inline.
+// Section 4.3 (Daily/Weekly/Monthly Drawdown), as a percentage of current
+// portfolio value. Drawdown tracking is a Risk Engine responsibility
+// (Section 9), not something the orchestrator computes inline.
 func ComputeDailyPnlPct(userID uuid.UUID, mode string, portfolioValue float64) float64 {
-	return pnlSincePct(userID, mode, portfolioValue, time.Now().UTC().Truncate(24*time.Hour))
+	return pnlSincePct(userID, mode, portfolioValue, startOfISTDay(time.Now()))
 }
 
 func ComputeWeeklyPnlPct(userID uuid.UUID, mode string, portfolioValue float64) float64 {
-	now := time.Now().UTC()
-	weekday := int(now.Weekday())
-	if weekday == 0 {
-		weekday = 7 // ISO-style: treat Sunday as day 7 so Monday is always the start of the week
-	}
-	start := now.Truncate(24*time.Hour).AddDate(0, 0, -(weekday - 1))
-	return pnlSincePct(userID, mode, portfolioValue, start)
+	return pnlSincePct(userID, mode, portfolioValue, startOfISTWeek(time.Now()))
 }
 
 func ComputeMonthlyPnlPct(userID uuid.UUID, mode string, portfolioValue float64) float64 {
-	now := time.Now().UTC()
-	start := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC)
-	return pnlSincePct(userID, mode, portfolioValue, start)
+	return pnlSincePct(userID, mode, portfolioValue, startOfISTMonth(time.Now()))
 }
 
+// pnlSincePct measures total (realized + unrealized) P&L over the period as a
+// percentage of current portfolio value.
+//
+// Preferred path: compare the CURRENT portfolio value against the last
+// equity snapshot taken before the period began (see
+// models.PortfolioHistory, written every tick by the engine). That difference
+// is by definition everything that happened to the book -- fills, mark-to-
+// market moves, and deposits alike.
+//
+// Fallback path: a portfolio with no snapshot before `since` is either brand
+// new or predates snapshotting, and there is nothing honest to compare
+// against. Realized P&L is then used, which is what this function used to do
+// unconditionally -- strictly worse, but better than reporting 0% and
+// disarming the breaker entirely.
 func pnlSincePct(userID uuid.UUID, mode string, portfolioValue float64, since time.Time) float64 {
 	if portfolioValue <= 0 {
 		return 0
 	}
+
+	if start := equityAtPeriodStart(userID, mode, since); start > 0 {
+		return ((portfolioValue - start) / start) * 100
+	}
+
 	var totalPnl float64
 	database.DB.Model(&models.Trade{}).
 		Where("user_id = ? AND mode = ? AND executed_at >= ?", userID, mode, since).
 		Select("COALESCE(SUM(pnl), 0)").Scan(&totalPnl)
 	return (totalPnl / portfolioValue) * 100
+}
+
+// equityAtPeriodStart returns the most recent equity snapshot at or before
+// `since`, or 0 when none exists.
+func equityAtPeriodStart(userID uuid.UUID, mode string, since time.Time) float64 {
+	if database.DB == nil {
+		return 0
+	}
+	var h models.PortfolioHistory
+	if err := database.DB.
+		Where("user_id = ? AND mode = ? AND ts <= ?", userID, mode, since).
+		Order("ts desc").First(&h).Error; err != nil {
+		return 0
+	}
+	return h.Equity
 }
 
 // CheckAccountCircuitBreaker implements Section 4.6: an account-level

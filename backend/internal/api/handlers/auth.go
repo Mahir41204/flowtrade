@@ -1,14 +1,19 @@
 package handlers
 
 import (
+	"errors"
 	"net/http"
+	"ruleforge/internal/api/middleware"
+	"ruleforge/internal/audit"
 	"ruleforge/internal/auth"
 	"ruleforge/internal/database"
 	"ruleforge/internal/models"
+	"strings"
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"go.uber.org/zap"
+	"gorm.io/gorm"
 )
 
 type AuthHandler struct{}
@@ -33,16 +38,28 @@ func (h *AuthHandler) Register(c *gin.Context) {
 		return
 	}
 
+	// Normalized before both the insert and every later lookup, so casing
+	// can't produce duplicate accounts on one address -- see auth.NormalizeEmail.
+	email := auth.NormalizeEmail(req.Email)
+
 	user := models.User{
 		ID:           uuid.New(),
-		Email:        req.Email,
+		Email:        email,
 		PasswordHash: hash,
 	}
 
 	tx := database.DB.Begin()
 	if err := tx.Create(&user).Error; err != nil {
 		tx.Rollback()
-		c.JSON(http.StatusConflict, gin.H{"error": "user already exists"})
+		// Only a unique-constraint violation means "already registered". Any
+		// other failure is ours, and reporting it as a conflict told the user
+		// (wrongly) that the address was taken.
+		if isUniqueViolation(err) {
+			c.JSON(http.StatusConflict, gin.H{"error": "an account with this email already exists"})
+			return
+		}
+		zap.L().Error("Failed to create user", zap.Error(err))
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "could not create the account"})
 		return
 	}
 
@@ -87,7 +104,7 @@ func (h *AuthHandler) Register(c *gin.Context) {
 
 	tx.Commit()
 
-	access, refresh, err := auth.GenerateTokens(user.ID, role.Role)
+	access, refresh, err := auth.GenerateTokens(user.ID, role.Role, user.TokenVersion)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to generate token"})
 		return
@@ -117,7 +134,7 @@ func (h *AuthHandler) Login(c *gin.Context) {
 	}
 
 	var user models.User
-	if err := database.DB.Where("email = ?", req.Email).First(&user).Error; err != nil {
+	if err := database.DB.Where("email = ?", auth.NormalizeEmail(req.Email)).First(&user).Error; err != nil {
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "invalid credentials"})
 		return
 	}
@@ -132,7 +149,7 @@ func (h *AuthHandler) Login(c *gin.Context) {
 		role.Role = "user"
 	}
 
-	access, refresh, err := auth.GenerateTokens(user.ID, role.Role)
+	access, refresh, err := auth.GenerateTokens(user.ID, role.Role, user.TokenVersion)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to generate token"})
 		return
@@ -182,7 +199,15 @@ func (h *AuthHandler) Refresh(c *gin.Context) {
 		role.Role = "user"
 	}
 
-	access, refresh, err := auth.GenerateTokens(user.ID, role.Role)
+	// The refresh token's own version must still match the stored counter --
+	// a token issued before a "sign out everywhere" is dead, and refreshing
+	// with it must not mint a live pair.
+	if claims.TokenVersion != user.TokenVersion {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "this session has been signed out -- please log in again"})
+		return
+	}
+
+	access, refresh, err := auth.GenerateTokens(user.ID, role.Role, user.TokenVersion)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to generate token"})
 		return
@@ -192,4 +217,52 @@ func (h *AuthHandler) Refresh(c *gin.Context) {
 		"access_token":  access,
 		"refresh_token": refresh,
 	})
+}
+
+// isUniqueViolation reports whether err is Postgres' unique-constraint error
+// (SQLSTATE 23505), as opposed to any other write failure.
+func isUniqueViolation(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, gorm.ErrDuplicatedKey) {
+		return true
+	}
+	msg := err.Error()
+	return strings.Contains(msg, "23505") ||
+		strings.Contains(msg, "duplicate key value") ||
+		strings.Contains(msg, "UNIQUE constraint")
+}
+
+// Logout revokes every token already issued to the caller by bumping their
+// token version (see auth.Claims.TokenVersion). Both the access token in the
+// request and any refresh token held anywhere stop working immediately.
+//
+// There was previously no server-side logout at all -- the frontend simply
+// deleted its copy from localStorage, which does nothing to a token an
+// attacker has already copied.
+func (h *AuthHandler) Logout(c *gin.Context) {
+	userIDVal, _ := c.Get("user_id")
+	userID, ok := userIDVal.(uuid.UUID)
+	if !ok {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "not authenticated"})
+		return
+	}
+
+	if err := database.DB.Model(&models.User{}).Where("id = ?", userID).
+		Update("token_version", gorm.Expr("token_version + 1")).Error; err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to sign out"})
+		return
+	}
+
+	// Drop the cached version so the revocation bites now on this instance
+	// rather than after the cache TTL.
+	middleware.InvalidateTokenVersionCache(userID)
+
+	audit.Record(c, audit.Entry{
+		Action: audit.ActionAuthLogoutAll, TargetType: "user", TargetID: userID.String(),
+		Summary: "all sessions revoked",
+	})
+
+	c.JSON(http.StatusOK, gin.H{"success": true})
 }

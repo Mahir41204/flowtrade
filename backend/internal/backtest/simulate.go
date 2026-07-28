@@ -14,6 +14,15 @@ import (
 // there's no risk pipeline here to host the real constant.
 const minNotional = 1.0
 
+// tradingDaysPerYear annualizes daily statistics.
+const tradingDaysPerYear = 252.0
+
+// riskFreeAnnualRate is the hurdle Sharpe measures excess return against,
+// as a fraction. Sourced from engine.DefaultRiskFreeAnnualPct so the
+// backtest's assumption and the live strategies' assumption cannot diverge,
+// and reported to the user in Result.Assumptions.
+const riskFreeAnnualRate = engine.DefaultRiskFreeAnnualPct / 100.0
+
 func lastClose(candles []marketdata.Candle) float64 {
 	if n := len(candles); n > 0 {
 		return candles[n-1].Close
@@ -181,8 +190,16 @@ func summarize(start, end time.Time, startingEquity float64, equity []float64, t
 		}
 		prev = e
 	}
+	// Sharpe is EXCESS return per unit of volatility -- return above the
+	// risk-free rate, not raw return. This omitted the risk-free term
+	// entirely, which in a market whose short rate is ~6.5% inflates every
+	// reported Sharpe by roughly (6.5 / annualized volatility): for a
+	// strategy running at 15% vol that is +0.43 of pure arithmetic, on a
+	// number the marketplace displays as evidence of strategy quality.
 	if mean, stddev := meanStddev(returns); stddev > 0 {
-		r.Sharpe = (mean / stddev) * math.Sqrt(252)
+		annualizedReturn := mean * tradingDaysPerYear
+		annualizedStdDev := stddev * math.Sqrt(tradingDaysPerYear)
+		r.Sharpe = (annualizedReturn - riskFreeAnnualRate) / annualizedStdDev
 	}
 
 	peak := startingEquity

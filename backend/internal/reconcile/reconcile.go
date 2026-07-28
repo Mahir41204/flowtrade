@@ -5,22 +5,32 @@
 // path (manual_trade.go's placeViaBroker): a placed order gets its status
 // frozen at whatever the broker's synchronous PlaceOrder response said
 // (for Motilal Oswal, always "submitted" -- see
-// internal/broker/motilaloswal/trading.go), and nothing else ever polls
-// the broker again to learn it later filled, partially filled, or was
-// rejected. Automations never place real orders at all yet (every
-// "live_sim" fill is simulated), so this package only ever has anything to
-// check for connections a user has placed manual live orders through.
+// internal/broker/motilaloswal/trading.go), and nothing else polls the broker
+// again to learn it later filled, partially filled, or was rejected.
+//
+// This applies to BOTH real-order paths: manual orders (manual_trade.go's
+// placeViaBroker) and automated ones (internal/engine.LiveRuntime, which
+// places real broker orders for "live" mode automations). An earlier version
+// of this comment said automations never place real orders; that stopped
+// being true when the live runtime landed, and it is precisely the automated
+// path where nobody is watching that reconciliation matters most.
+//
+// Beyond refreshing order status, this also CORRECTS the provisional Trade
+// row the live runtime books at submission when the real outcome differs --
+// see reconcileTrade.
 package reconcile
 
 import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"ruleforge/internal/broker"
 	"ruleforge/internal/brokersession"
 	"ruleforge/internal/database"
 	"ruleforge/internal/models"
 	"ruleforge/internal/notify"
+	"strings"
 
 	"github.com/google/uuid"
 	"go.uber.org/zap"
@@ -99,6 +109,10 @@ func Run(ctx context.Context, conn models.BrokerConnection) models.Reconciliatio
 				"reason": bo.Reason,
 			})
 			updated++
+
+			if d := reconcileTrade(lo, bo); d != nil {
+				found = append(found, *d)
+			}
 		}
 	}
 
@@ -149,6 +163,93 @@ func Run(ctx context.Context, conn models.BrokerConnection) models.Reconciliatio
 	}
 
 	return run
+}
+
+// reconcileTrade corrects the Trade row behind a live order whose real
+// outcome differs from what was assumed at submission.
+//
+// engine.LiveRuntime books a Trade the moment the broker ACCEPTS an order,
+// at the reference price the sizing used, because risk.CheckRiskBudget's
+// per-automation capital tracking reads Trade rows and a live automation has
+// to participate in that gate. The assumption is provisional by construction:
+// acceptance is not execution. Until now nothing ever revisited it, so an
+// order the exchange later rejected or cancelled left a Trade row asserting a
+// fill that never happened -- inflating deployed capital, P&L, and the
+// win-rate statistics, permanently.
+//
+// Corrections are new rows, never edits: Trade is an append-only financial
+// record (CLAUDE.md). A cancelled or rejected order gets an offsetting
+// reversal trade; a fill at a different price than assumed gets an adjusting
+// row for the difference.
+func reconcileTrade(local models.Order, brokerOrder broker.OrderResult) *discrepancy {
+	var trade models.Trade
+	if err := database.DB.Where("order_id = ?", local.ID).
+		Order("executed_at asc").First(&trade).Error; err != nil {
+		return nil // no trade booked for this order; nothing to correct
+	}
+	// Already reversed by an earlier run.
+	var reversals int64
+	database.DB.Model(&models.Trade{}).
+		Where("order_id = ? AND explanation::text LIKE ?", local.ID, `%"reconciliation_reversal"%`).
+		Count(&reversals)
+	if reversals > 0 {
+		return nil
+	}
+
+	status := strings.ToLower(brokerOrder.Status)
+	didNotFill := status == "rejected" || status == "cancelled" || status == "canceled" || status == "expired"
+
+	if didNotFill {
+		reversalSide := "sell"
+		if trade.Side == "sell" {
+			reversalSide = "buy"
+		}
+		database.DB.Create(&models.Trade{
+			ID: uuid.New(), UserID: trade.UserID, OrderID: trade.OrderID, AutomationID: trade.AutomationID,
+			Mode: trade.Mode, Symbol: trade.Symbol, Side: reversalSide, Qty: trade.Qty,
+			Price: trade.Price, IntendedPrice: trade.IntendedPrice,
+			PriceSource: "reconciliation_reversal", PnL: -trade.PnL,
+			Explanation: fmt.Sprintf(
+				`{"source":"reconciliation_reversal","reason":"The broker reports this order as %q, so the provisional fill booked at submission is reversed.","broker_status":%q}`,
+				brokerOrder.Status, brokerOrder.Status),
+		})
+		zap.L().Warn("reconcile: reversed a provisional trade for an order that never filled",
+			zap.String("order_id", local.ID.String()), zap.String("broker_status", brokerOrder.Status))
+
+		notify.Create(trade.UserID, "reconciliation_drift",
+			fmt.Sprintf("Correction: %s %s did not fill", trade.Side, trade.Symbol),
+			fmt.Sprintf("Your broker reports this order as %q. The provisional fill RuleForge recorded when the order was accepted has been reversed, so your P&L and deployed capital are correct again.", brokerOrder.Status), "")
+
+		return &discrepancy{
+			Type: "provisional_fill_reversed", OrderID: local.ID.String(), Symbol: trade.Symbol,
+			Detail: fmt.Sprintf("broker reports %q; reversed the provisional trade booked at submission", brokerOrder.Status),
+		}
+	}
+
+	// Filled, but at a materially different price than the reference price
+	// assumed. Book the difference rather than rewriting history.
+	if brokerOrder.AvgPrice > 0 && trade.Qty > 0 {
+		drift := brokerOrder.AvgPrice - trade.Price
+		if math.Abs(drift) > 0.01 {
+			database.DB.Create(&models.Trade{
+				ID: uuid.New(), UserID: trade.UserID, OrderID: trade.OrderID, AutomationID: trade.AutomationID,
+				Mode: trade.Mode, Symbol: trade.Symbol, Side: trade.Side, Qty: 0,
+				Price: brokerOrder.AvgPrice, IntendedPrice: trade.Price,
+				PriceSource: "reconciliation_adjustment",
+				// Qty 0 so this doesn't move deployed capital -- only the
+				// price difference is being recorded.
+				PnL: -drift * trade.Qty,
+				Explanation: fmt.Sprintf(
+					`{"source":"reconciliation_adjustment","reason":"Real fill averaged Rs.%.2f against the Rs.%.2f assumed at submission.","slippage":%.4f}`,
+					brokerOrder.AvgPrice, trade.Price, drift),
+			})
+			return &discrepancy{
+				Type: "fill_price_adjusted", OrderID: local.ID.String(), Symbol: trade.Symbol,
+				Detail: fmt.Sprintf("real fill Rs.%.2f vs Rs.%.2f assumed at submission", brokerOrder.AvgPrice, trade.Price),
+			}
+		}
+	}
+	return nil
 }
 
 // trackedSymbols returns every symbol this app has ever placed a filled/

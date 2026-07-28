@@ -3,13 +3,20 @@ package handlers
 import (
 	"fmt"
 	"net/http"
+	"ruleforge/internal/audit"
 	"ruleforge/internal/database"
+	"ruleforge/internal/engine"
+	"ruleforge/internal/ledger"
 	"ruleforge/internal/models"
 	"ruleforge/internal/notify"
+	"ruleforge/internal/risk"
+	"sort"
+	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
+	"gorm.io/gorm/clause"
 )
 
 type AutomationHandler struct{}
@@ -103,6 +110,25 @@ func (h *AutomationHandler) Create(c *gin.Context) {
 	}
 	if !strategyVisibleTo(strategy, userID.(uuid.UUID)) {
 		c.JSON(http.StatusNotFound, gin.H{"error": "strategy not found"})
+		return
+	}
+
+	// Strategies whose INPUTS are generated cannot leave paper mode.
+	//
+	// Magic Formula and Piotroski F-Score rank real NSE securities on
+	// fabricated financial statements -- EBIT, book value, and all nine
+	// Piotroski signals come from a seeded PRNG (see
+	// marketdata/fundamentals.go, whose own header says so in capitals). The
+	// ranking arithmetic is real; the numbers it ranks are not. Watching that
+	// run in paper is interesting and allocating money to it is indefensible,
+	// and nothing previously stopped the latter: with an admin's SEBI flag
+	// flipped, these were deployable to real money like any other strategy.
+	if strategy.UsesSimulatedData() && req.Mode != "paper" {
+		c.JSON(http.StatusUnprocessableEntity, gin.H{
+			"error": fmt.Sprintf(
+				"%s can only be deployed in paper mode. It ranks real stocks using simulated fundamental data (generated EBIT, book value and accounting signals), so its picks must not be used to allocate real or simulated capital. It becomes deployable once a real fundamentals feed is connected.",
+				strategy.Name),
+		})
 		return
 	}
 
@@ -241,10 +267,22 @@ func (h *AutomationHandler) Create(c *gin.Context) {
 
 type UpdateStatusRequest struct {
 	Status string `json:"status" binding:"required,oneof=running paused stopped"`
+	// ClosePositions liquidates whatever this automation still holds as part
+	// of stopping it.
+	//
+	// Stopping used to change a status string and nothing else, leaving every
+	// open position behind with no strategy managing it: no stop-loss, no
+	// rebalance-out, no exit of any kind, forever. In live mode that meant
+	// real positions abandoned at a real broker. Making the choice explicit
+	// (rather than always liquidating) matters because both answers are
+	// legitimate -- "stop trading but let me keep the shares" is a real
+	// intent -- but it must be a choice, not a silent default.
+	ClosePositions bool `json:"close_positions"`
 }
 
 func (h *AutomationHandler) UpdateStatus(c *gin.Context) {
-	userID, _ := c.Get("user_id")
+	userIDVal, _ := c.Get("user_id")
+	userID := userIDVal.(uuid.UUID)
 	id := c.Param("id")
 
 	var req UpdateStatusRequest
@@ -254,16 +292,239 @@ func (h *AutomationHandler) UpdateStatus(c *gin.Context) {
 	}
 
 	var auto models.Automation
-	if err := database.DB.Where("id = ? AND user_id = ?", id, userID).First(&auto).Error; err != nil {
+	if err := database.DB.Preload("Strategy").Where("id = ? AND user_id = ?", id, userID).First(&auto).Error; err != nil {
 		c.JSON(http.StatusNotFound, gin.H{"error": "automation not found"})
 		return
 	}
 
-	auto.Status = req.Status
-	if err := database.DB.Save(&auto).Error; err != nil {
+	previous := auto.Status
+
+	// Resuming clears an automatic suspension. The Risk Engine set that
+	// status on a drawdown breach (see risk.CheckAndUpdateSuspension); the
+	// user acknowledging it is what lifts it.
+	updates := map[string]any{"status": req.Status}
+	if req.Status == models.AutomationRunning {
+		updates["suspended_reason"] = ""
+	}
+	if err := database.DB.Model(&models.Automation{}).Where("id = ?", auto.ID).Updates(updates).Error; err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to update status"})
 		return
 	}
+	auto.Status = req.Status
+
+	closed, closeErr := 0, error(nil)
+	if req.ClosePositions && req.Status != models.AutomationRunning {
+		closed, closeErr = closeAutomationPositions(c, auto)
+	}
+
+	audit.Record(c, audit.Entry{
+		Action: audit.ActionAutomationStatus, TargetType: "automation", TargetID: auto.ID.String(),
+		Summary: fmt.Sprintf("%s -> %s", previous, req.Status),
+		Before:  map[string]any{"status": previous},
+		After:   map[string]any{"status": req.Status, "positions_closed": closed},
+	})
+
+	resp := gin.H{"automation": auto, "positions_closed": closed}
+	if closeErr != nil {
+		// The status change succeeded and the liquidation didn't; say so
+		// plainly rather than reporting a clean stop that left positions open.
+		resp["close_error"] = closeErr.Error()
+		c.JSON(http.StatusMultiStatus, resp)
+		return
+	}
+	c.JSON(http.StatusOK, resp)
+}
+
+// closeAutomationPositions liquidates everything this automation still holds.
+//
+// Scoped to the automation's OWN book (risk.HeldLots, reconstructed from its
+// own trades) rather than the portfolio's: positions are shared per
+// (portfolio, symbol), so liquidating everything in the portfolio would close
+// other automations' positions too.
+func closeAutomationPositions(c *gin.Context, auto models.Automation) (int, error) {
+	lots := risk.HeldLots(auto.ID)
+	if len(lots) == 0 {
+		return 0, nil
+	}
+
+	if auto.Mode == "live" {
+		// Real positions at a real broker. Deliberately NOT liquidated from
+		// here: an unattended market-sell of a whole book is the single most
+		// consequential action this app could take, and doing it as a side
+		// effect of a status change -- with no price limit, no confirmation
+		// of what it will realize, and no ability to stop it halfway -- is not
+		// a defensible default. The user is told exactly what remains open.
+		symbols := make([]string, 0, len(lots))
+		for symbol := range lots {
+			symbols = append(symbols, symbol)
+		}
+		sort.Strings(symbols)
+		notify.Create(auto.UserID, "automation_stopped",
+			fmt.Sprintf("%s stopped -- %d live position(s) still open", auto.Strategy.Name, len(symbols)),
+			fmt.Sprintf("This automation held %s at your broker. RuleForge does not auto-liquidate real positions when an automation stops; close them from the Manual Trade page or your broker account if that's what you want.",
+				strings.Join(symbols, ", ")), "")
+		return 0, fmt.Errorf("this automation held %d live position(s) at your broker (%s) -- RuleForge won't market-sell real holdings automatically; close them from Manual Trade or your broker account",
+			len(symbols), strings.Join(symbols, ", "))
+	}
+
+	closed := 0
+	var firstErr error
+	for symbol, lot := range lots {
+		price, ok := executionPrice(symbol)
+		if !ok {
+			if firstErr == nil {
+				firstErr = fmt.Errorf("no market price available for %s", symbol)
+			}
+			continue
+		}
+
+		order := models.Order{
+			ID: uuid.New(), UserID: auto.UserID, AutomationID: &auto.ID, Mode: auto.Mode,
+			Symbol: symbol, Side: "sell", OrderType: "market", Qty: lot.Qty,
+			Status: "filled", Reason: "Position closed when the automation was stopped",
+			RiskEval:       "{}",
+			IdempotencyKey: fmt.Sprintf("close-on-stop:%s:%s:%d", auto.ID, symbol, time.Now().UnixNano()),
+		}
+		if err := database.DB.Clauses(clause.OnConflict{DoNothing: true}).Create(&order).Error; err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+
+		fill, err := ledger.ApplyFill(ledger.Fill{
+			UserID: auto.UserID, Mode: auto.Mode, Symbol: symbol,
+			Side: "sell", Qty: lot.Qty, Price: price, PriceOf: storedPriceLookup,
+		})
+		if err != nil {
+			database.DB.Model(&models.Order{}).Where("id = ?", order.ID).
+				Updates(map[string]any{"status": "rejected", "reason": err.Error()})
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+
+		database.DB.Create(&models.Trade{
+			ID: uuid.New(), UserID: auto.UserID, OrderID: &order.ID, AutomationID: &auto.ID, Mode: auto.Mode,
+			Symbol: symbol, Side: "sell", Qty: lot.Qty, Price: price, IntendedPrice: price,
+			PriceSource: engine.PriceSourceStoredBar, PnL: fill.RealizedPnL,
+			Explanation: `{"source":"automation","reason":"Closed on stop"}`,
+		})
+		closed++
+	}
+
+	if closed > 0 {
+		notify.Create(auto.UserID, "automation_stopped",
+			fmt.Sprintf("%s stopped -- %d position(s) closed", auto.Strategy.Name, closed),
+			"All positions this automation held have been sold at market.", "")
+	}
+	return closed, firstErr
+}
+
+type UpdateCapitalRequest struct {
+	Capital float64 `json:"capital" binding:"required,gt=0"`
+}
+
+// UpdateCapital changes an automation's allocated capital slice.
+//
+// There was previously no way to do this at all, which turned any
+// capital-exhaustion condition into a dead end: an automation that had
+// deployed its allocation could only ever be abandoned and replaced. That is
+// a poor answer generally and was an acute one while risk.CheckRiskBudget
+// leaked allocation on every losing trade (see its doc comment), since
+// automations reached "fully deployed" holding nothing at all.
+func (h *AutomationHandler) UpdateCapital(c *gin.Context) {
+	userIDVal, _ := c.Get("user_id")
+	userID := userIDVal.(uuid.UUID)
+	id := c.Param("id")
+
+	var req UpdateCapitalRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+
+	var auto models.Automation
+	if err := database.DB.Preload("Strategy").Where("id = ? AND user_id = ?", id, userID).First(&auto).Error; err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "automation not found"})
+		return
+	}
+
+	if req.Capital < auto.Strategy.MinCapital {
+		c.JSON(http.StatusUnprocessableEntity, gin.H{
+			"error": fmt.Sprintf("%s requires at least Rs.%.0f", auto.Strategy.Name, auto.Strategy.MinCapital),
+		})
+		return
+	}
+
+	// Lowering capital below what's already deployed is refused rather than
+	// silently forcing a liquidation: the Risk Engine would then read the
+	// automation as over-allocated and it would be unable to do anything but
+	// sell, which is not what "reduce the allocation" should mean.
+	deployed := risk.DeployedCapital(auto.ID)
+	if req.Capital < deployed {
+		c.JSON(http.StatusUnprocessableEntity, gin.H{
+			"error": fmt.Sprintf("This automation already has Rs.%.0f deployed in open positions. Lower it to at most that, or close some positions first.", deployed),
+		})
+		return
+	}
+
+	previous := auto.Capital
+	if err := database.DB.Model(&models.Automation{}).Where("id = ?", auto.ID).
+		Update("capital", req.Capital).Error; err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to update capital"})
+		return
+	}
+	auto.Capital = req.Capital
+
+	audit.Record(c, audit.Entry{
+		Action: audit.ActionAutomationCapital, TargetType: "automation", TargetID: auto.ID.String(),
+		Summary: fmt.Sprintf("capital Rs.%.0f -> Rs.%.0f", previous, req.Capital),
+		Before:  map[string]any{"capital": previous},
+		After:   map[string]any{"capital": req.Capital},
+	})
 
 	c.JSON(http.StatusOK, auto)
+}
+
+// Delete removes a stopped automation. Its orders, trades and journal rows
+// are append-only financial records and are deliberately NOT deleted -- they
+// remain queryable by automation_id (see CLAUDE.md's append-only rule); only
+// the automation row itself goes.
+func (h *AutomationHandler) Delete(c *gin.Context) {
+	userIDVal, _ := c.Get("user_id")
+	userID := userIDVal.(uuid.UUID)
+	id := c.Param("id")
+
+	var auto models.Automation
+	if err := database.DB.Where("id = ? AND user_id = ?", id, userID).First(&auto).Error; err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "automation not found"})
+		return
+	}
+	if auto.Status != models.AutomationStopped {
+		c.JSON(http.StatusUnprocessableEntity, gin.H{
+			"error": "stop this automation before deleting it, so you can decide what happens to any open positions first",
+		})
+		return
+	}
+	if lots := risk.HeldLots(auto.ID); len(lots) > 0 {
+		c.JSON(http.StatusUnprocessableEntity, gin.H{
+			"error": fmt.Sprintf("this automation still holds %d open position(s) -- close them first, or they'd be left with nothing tracking them", len(lots)),
+		})
+		return
+	}
+
+	if err := database.DB.Delete(&models.Automation{}, "id = ?", auto.ID).Error; err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to delete automation"})
+		return
+	}
+
+	audit.Record(c, audit.Entry{
+		Action: audit.ActionAutomationDelete, TargetType: "automation", TargetID: auto.ID.String(),
+		Summary: "automation deleted (orders and trades retained)",
+		Before:  map[string]any{"mode": auto.Mode, "capital": auto.Capital, "strategy_id": auto.StrategyID},
+	})
+
+	c.JSON(http.StatusOK, gin.H{"success": true})
 }

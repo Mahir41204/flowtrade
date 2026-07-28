@@ -8,9 +8,20 @@ import (
 )
 
 type User struct {
-	ID           uuid.UUID `gorm:"type:uuid;primaryKey;default:gen_random_uuid()" json:"id"`
-	Email        string    `gorm:"type:text;uniqueIndex;not null" json:"email"`
-	PasswordHash string    `gorm:"type:text;not null" json:"-"`
+	ID uuid.UUID `gorm:"type:uuid;primaryKey;default:gen_random_uuid()" json:"id"`
+	// Email is stored lower-cased and trimmed (see auth.NormalizeEmail).
+	// Without that normalization "User@x.com" and "user@x.com" pass the
+	// unique index as two distinct accounts, and a user who signs up with
+	// one casing and logs in with another simply can't get back in.
+	Email        string `gorm:"type:text;uniqueIndex;not null" json:"email"`
+	PasswordHash string `gorm:"type:text;not null" json:"-"`
+	// TokenVersion is the revocation counter embedded in every issued JWT
+	// (see auth.Claims.TokenVersion). Bumping it invalidates every access AND
+	// refresh token already in circulation for this user, which is what makes
+	// "log out everywhere" and "sign out on password change" possible at all:
+	// the tokens themselves are stateless and can't otherwise be recalled
+	// before their own expiry (7 days for a refresh token).
+	TokenVersion int       `gorm:"not null;default:0" json:"-"`
 	CreatedAt    time.Time `gorm:"default:now();not null" json:"created_at"`
 	UpdatedAt    time.Time `gorm:"default:now();not null" json:"updated_at"`
 }
@@ -23,11 +34,26 @@ type Profile struct {
 	FullName  string    `gorm:"type:text" json:"full_name"`
 	Email     string    `gorm:"type:text" json:"email"`
 	KYCStatus string    `gorm:"type:text;default:'pending';not null" json:"kyc_status"`
-	// PAN/DOB are only ever populated once the user submits KYC -- both
-	// empty is indistinguishable from "never submitted" (KYCStatus still
-	// 'pending' covers that case).
-	PAN            string     `gorm:"type:text" json:"pan"`
-	DOB            string     `gorm:"type:text" json:"dob"` // dd/mm/yyyy, same convention as broker.Credentials.DOB
+	// PANEncrypted/DOBEncrypted hold the user's government ID material,
+	// AES-256-GCM encrypted with CREDENTIAL_ENCRYPTION_KEY exactly like
+	// BrokerCredential's secrets (see internal/crypto). A PAN is regulated
+	// personal data under India's DPDP Act; it previously sat here in
+	// plaintext and serialized straight into API responses, including the
+	// admin KYC queue's bulk listing. Neither field is ever serialized now --
+	// the API exposes a masked derivation instead (see MaskPAN), and the full
+	// value never leaves the server at all.
+	//
+	// Only populated once the user submits KYC; both empty is
+	// indistinguishable from "never submitted" (KYCStatus 'pending' covers
+	// that case).
+	PANEncrypted string `gorm:"type:text" json:"-"`
+	DOBEncrypted string `gorm:"type:text" json:"-"` // dd/mm/yyyy, same convention as broker.Credentials.DOB
+	// PAN/DOB are the legacy plaintext columns, retained only so
+	// database.MigratePlaintextKYC can find and clear rows written before
+	// encryption existed. Never read or written by application code, and
+	// never serialized. Drop them once every deployment has migrated.
+	PAN            string     `gorm:"type:text" json:"-"`
+	DOB            string     `gorm:"type:text" json:"-"`
 	KYCSubmittedAt *time.Time `gorm:"type:timestamptz" json:"kyc_submitted_at"`
 	KYCReviewedAt  *time.Time `gorm:"type:timestamptz" json:"kyc_reviewed_at"`
 	// KYCReviewerNotes carries the admin's reason on rejection, or an
@@ -35,6 +61,29 @@ type Profile struct {
 	KYCReviewerNotes string    `gorm:"type:text" json:"kyc_reviewer_notes"`
 	RiskProfile      string    `gorm:"type:text;default:'moderate';not null" json:"risk_profile"`
 	CreatedAt        time.Time `gorm:"default:now();not null" json:"created_at"`
+	// PANMask is a display-only derivation ("ABCDE1234F" -> "XXXXX1234X"),
+	// populated by the handler that returns this profile to its owner. Not a
+	// column -- it's recomputed from the decrypted PAN on the way out so the
+	// real value never has to leave the server to render the "we have your
+	// PAN on file" state.
+	PANMask string `gorm:"-" json:"pan_mask,omitempty"`
+	// KYCSubmitted reports whether identity details are on file, replacing
+	// the old "is the pan field non-empty" check callers used to do against
+	// the now-unserialized plaintext column.
+	KYCSubmitted bool `gorm:"-" json:"kyc_submitted"`
+}
+
+// MaskPAN renders a PAN for display without revealing it: India's format is
+// 5 letters, 4 digits, 1 letter, and the 4 digits alone don't identify
+// anyone, so they're the part kept for recognisability.
+func MaskPAN(pan string) string {
+	if len(pan) != 10 {
+		if pan == "" {
+			return ""
+		}
+		return "XXXXXXXXXX"
+	}
+	return "XXXXX" + pan[5:9] + "X"
 }
 
 type UserRole struct {
@@ -57,17 +106,49 @@ type Strategy struct {
 	MinCapital      float64    `gorm:"type:numeric;default:50000;not null" json:"min_capital"`
 	IsPublic        bool       `gorm:"default:true;not null" json:"is_public"`
 	AuthorID        *uuid.UUID `gorm:"type:uuid" json:"author_id"`
-	// SEBIRegistrationStatus is a record-keeping field, not an enforcement
-	// gate: unregistered|pending|registered. No code path checks this today
-	// because no automation places a real broker order yet (see
-	// internal/engine -- "live_sim" automations only simulate fills), and
-	// SEBI's algo-registration requirement is specifically about automated
-	// order flow reaching an exchange, not manual/paper trading. It exists
-	// so the operator has one visible, admin-editable place to track actual
-	// registration progress for each strategy ahead of that gap closing --
-	// see api/handlers/admin.go's UpdateSEBIStatus.
-	SEBIRegistrationStatus string    `gorm:"type:text;default:'unregistered';not null" json:"sebi_registration_status"`
-	CreatedAt              time.Time `gorm:"default:now();not null" json:"created_at"`
+	// SEBIRegistrationStatus is one of the gates on real-money deployment:
+	// unregistered|pending|registered. api/handlers/automation.go's Create
+	// refuses mode "live" unless this reads "registered", alongside verified
+	// KYC, a 14-day paper track record and a connected broker.
+	//
+	// It is an operator attestation, not a verified fact -- an admin sets it
+	// by hand (see admin.go's UpdateSEBIStatus, which is audit-logged). SEBI's
+	// algo-registration requirement is specifically about automated order flow
+	// reaching an exchange, which is exactly what mode "live" does.
+	SEBIRegistrationStatus string `gorm:"type:text;default:'unregistered';not null" json:"sebi_registration_status"`
+	// DataQuality declares what kind of data this strategy's rules actually
+	// run against, and it IS an enforcement gate (unlike
+	// SEBIRegistrationStatus above, which is only one input to the live
+	// gate):
+	//
+	//   "real"                   -- every input is real market data.
+	//   "simulated_fundamentals" -- the price series is real, but the
+	//                               financial-statement inputs are generated
+	//                               (see marketdata/fundamentals.go, which
+	//                               fabricates EBIT/book value/the nine
+	//                               Piotroski signals from a seeded PRNG).
+	//
+	// Magic Formula and Piotroski F-Score rank REAL NSE securities on those
+	// invented numbers. They are genuinely interesting to watch in paper
+	// mode and completely unfit to allocate money against, so
+	// api/handlers/automation.go refuses to deploy a "simulated_fundamentals"
+	// strategy in any mode other than paper until a real fundamentals feed
+	// replaces the generator. Empty is treated as "real" for rows written
+	// before this field existed.
+	DataQuality string    `gorm:"type:text;default:'real';not null" json:"data_quality"`
+	CreatedAt   time.Time `gorm:"default:now();not null" json:"created_at"`
+}
+
+// DataQuality values. See Strategy.DataQuality.
+const (
+	DataQualityReal                  = "real"
+	DataQualitySimulatedFundamentals = "simulated_fundamentals"
+)
+
+// UsesSimulatedData reports whether this strategy is barred from anything
+// other than paper mode. Empty DataQuality (pre-existing rows) means "real".
+func (s Strategy) UsesSimulatedData() bool {
+	return s.DataQuality == DataQualitySimulatedFundamentals
 }
 
 type UserStrategy struct {
@@ -89,11 +170,16 @@ type BrokerConnection struct {
 	// explainable rather than a bare "error" status (see CLAUDE.md's
 	// explainability rule).
 	LastError string `gorm:"type:text" json:"last_error"`
-	// AutoTradingEnabled gates whether the autonomous engine is allowed to
-	// route real orders through this connection. Defaults off and is not
-	// read anywhere in internal/engine yet -- automated live trading is
-	// deliberately not wired up until it's explicitly asked for; this is
-	// groundwork plus a user-visible toggle for that future switch.
+	// AutoTradingEnabled gates whether the autonomous engine may route real
+	// orders through this connection. Defaults OFF and is enforced by
+	// engine.LiveRuntime, which refuses to place any order through a
+	// connection with it disabled and halts the automation's entries with a
+	// reason the user can read.
+	//
+	// It was previously written by the API and read by nothing at all, so a
+	// user switching it off believed they had disarmed unattended real-money
+	// trading while the runtime carried on placing orders regardless. A
+	// safety control that does nothing is worse than not offering one.
 	AutoTradingEnabled bool `gorm:"default:false;not null" json:"auto_trading_enabled"`
 	// AuthMode mirrors BrokerCredential.AuthMode below, denormalized onto
 	// this (fully serialized) model so the frontend can tell "hosted" (MO's
@@ -150,22 +236,55 @@ type BrokerCredential struct {
 }
 
 type Portfolio struct {
-	ID          uuid.UUID `gorm:"type:uuid;primaryKey;default:gen_random_uuid()" json:"id"`
-	UserID      uuid.UUID `gorm:"type:uuid;not null;uniqueIndex:idx_user_mode" json:"user_id"`
-	Mode        string    `gorm:"type:text;not null;uniqueIndex:idx_user_mode" json:"mode"`
-	Cash        float64   `gorm:"type:numeric;default:0;not null" json:"cash"`
-	EquityValue float64   `gorm:"type:numeric;default:0;not null" json:"equity_value"`
-	UpdatedAt   time.Time `gorm:"default:now();not null" json:"updated_at"`
+	ID     uuid.UUID `gorm:"type:uuid;primaryKey;default:gen_random_uuid()" json:"id"`
+	UserID uuid.UUID `gorm:"type:uuid;not null;uniqueIndex:idx_user_mode" json:"user_id"`
+	Mode   string    `gorm:"type:text;not null;uniqueIndex:idx_user_mode" json:"mode"`
+	Cash   float64   `gorm:"type:numeric;default:0;not null" json:"cash"`
+	// EquityValue is the MARK-TO-MARKET value of this portfolio's open
+	// positions, refreshed every engine tick (see engine.markToMarket) and on
+	// every manual fill -- not the cost basis it used to accumulate. That
+	// distinction is load-bearing well beyond display: portfolio value feeds
+	// the single-position cap, the sector cap, the cash-reserve floor, the
+	// allocation ceiling, ComputeSize's equity base and ValidateTrade's
+	// backstop, all of which were previously sizing against a number that
+	// never moved with the market.
+	EquityValue float64 `gorm:"type:numeric;default:0;not null" json:"equity_value"`
+	// CostBasis is the same book at what was paid for it. Kept alongside
+	// EquityValue so unrealized P&L (EquityValue - CostBasis) is a stored
+	// fact rather than something every consumer re-derives from positions.
+	CostBasis float64 `gorm:"type:numeric;default:0;not null" json:"cost_basis"`
+	// Version implements the optimistic locking CLAUDE.md requires of any
+	// mutable table with concurrent writers, which this very much is: the
+	// engine tick loop and a manual trade can both be mid read-modify-write
+	// on the same row. Both paths now go through
+	// portfolio.ApplyFill/portfolio.Save, which bump this and refuse a write
+	// whose base version has moved underneath them.
+	Version   int       `gorm:"not null;default:0" json:"version"`
+	UpdatedAt time.Time `gorm:"default:now();not null" json:"updated_at"`
 }
+
+// TotalValue is cash plus the marked-to-market book -- the figure every risk
+// percentage is a percentage OF.
+func (p Portfolio) TotalValue() float64 { return p.Cash + p.EquityValue }
+
+// UnrealizedPnL is what the open book has made or lost but not yet realized.
+func (p Portfolio) UnrealizedPnL() float64 { return p.EquityValue - p.CostBasis }
 
 type Position struct {
 	ID          uuid.UUID `gorm:"type:uuid;primaryKey;default:gen_random_uuid()" json:"id"`
 	PortfolioID uuid.UUID `gorm:"type:uuid;not null;uniqueIndex:idx_portfolio_symbol" json:"portfolio_id"`
 	UserID      uuid.UUID `gorm:"type:uuid;not null" json:"user_id"`
-	Symbol      string    `gorm:"type:text;not null;uniqueIndex:idx_portfolio_symbol" json:"symbol"`
-	Qty         float64   `gorm:"type:numeric;default:0;not null" json:"qty"`
-	AvgCost     float64   `gorm:"type:numeric;default:0;not null" json:"avg_cost"`
-	UpdatedAt   time.Time `gorm:"default:now();not null" json:"updated_at"`
+	// Mode is denormalized from the owning Portfolio so a position can be
+	// attributed to paper vs live_sim without a join. The API returns
+	// positions across every portfolio a user has; without this the frontend
+	// could not tell two modes apart at all, so the dashboard was summing a
+	// paper book and a live-sim book into one "portfolio value" and the
+	// equity curve labelled "Paper portfolio" interleaved both.
+	Mode      string    `gorm:"type:text;not null;default:'paper'" json:"mode"`
+	Symbol    string    `gorm:"type:text;not null;uniqueIndex:idx_portfolio_symbol" json:"symbol"`
+	Qty       float64   `gorm:"type:numeric;default:0;not null" json:"qty"`
+	AvgCost   float64   `gorm:"type:numeric;default:0;not null" json:"avg_cost"`
+	UpdatedAt time.Time `gorm:"default:now();not null" json:"updated_at"`
 }
 
 type Automation struct {
@@ -195,7 +314,42 @@ type Automation struct {
 	EntriesHaltedAt     *time.Time `json:"entries_halted_at"`
 	EntriesHaltedReason string     `gorm:"type:text" json:"entries_halted_reason"`
 
+	// SuspendedReason explains a Status of "suspended", which the Risk Engine
+	// sets on its own when an automation breaches its drawdown threshold (see
+	// risk.CheckAndUpdateSuspension). Stored rather than recomputed so the UI
+	// can show WHY without re-deriving the drawdown, and so the explanation
+	// survives a restart -- previously the status flipped to "suspended" with
+	// no reason recorded anywhere the user could reach, and the Automations
+	// page didn't render that status at all, leaving the automation greyed out
+	// with no explanation and no way to resume it.
+	SuspendedReason string `gorm:"type:text" json:"suspended_reason"`
+
 	Strategy Strategy `gorm:"foreignKey:StrategyID" json:"strategies"` // Eager load
+}
+
+// Automation lifecycle statuses. Canonical strings -- previously typed as
+// literals in six files, with "suspended" (which only the Risk Engine ever
+// wrote) missing from the frontend's handling entirely.
+const (
+	// AutomationRunning is evaluating normally.
+	AutomationRunning = "running"
+	// AutomationPaused was paused by the user. No evaluation at all.
+	AutomationPaused = "paused"
+	// AutomationStopped is finished. No evaluation at all.
+	AutomationStopped = "stopped"
+	// AutomationSuspended was auto-halted by the Risk Engine on a drawdown
+	// breach. Still evaluated, but ONLY exits are permitted (see
+	// risk.Validate's suspension stage) -- the user must resume it explicitly
+	// to allow new entries again. Deliberately not the same as "paused":
+	// freezing a drawn-down book with its stop-losses disabled would turn a
+	// risk control into a trap.
+	AutomationSuspended = "suspended"
+)
+
+// IsEvaluated reports whether the engine should still tick this automation.
+// Suspended automations ARE evaluated -- they need to be able to exit.
+func (a Automation) IsEvaluated() bool {
+	return a.Status == AutomationRunning || a.Status == AutomationSuspended
 }
 
 type Order struct {
@@ -235,8 +389,15 @@ type Order struct {
 	// statement. Left nullable at the DB level (Postgres allows any number
 	// of NULLs in a unique index) -- old rows stay NULL, every new row gets
 	// a real key from application code.
-	IdempotencyKey string    `gorm:"type:text;uniqueIndex" json:"idempotency_key"`
-	CreatedAt      time.Time `gorm:"default:now();not null" json:"created_at"`
+	IdempotencyKey string `gorm:"type:text;uniqueIndex" json:"idempotency_key"`
+	// ExpiresAt gives a RESTING paper order (status "pending" -- a limit or
+	// stop that hasn't been triggered yet, see
+	// engine.SimulationRuntime.workRestingOrders) a day-order lifetime,
+	// matching how NSE treats an unfilled DAY order. Nil for anything that
+	// filled or was rejected synchronously, and for real broker orders, whose
+	// expiry the broker owns.
+	ExpiresAt *time.Time `json:"expires_at"`
+	CreatedAt time.Time  `gorm:"default:now();not null;index:idx_order_user_created" json:"created_at"`
 }
 
 type Trade struct {
@@ -450,6 +611,41 @@ type ReportFile struct {
 	CreatedAt   time.Time `gorm:"default:now();not null" json:"created_at"`
 }
 
+// AuditLog is the append-only record of privileged and
+// security-consequential actions CLAUDE.md requires and this codebase did
+// not have: who did what, to whom, when, and from where. Every admin action
+// (halting all automations, changing a strategy's SEBI status or minimum
+// capital, approving or rejecting a KYC submission) and every change to a
+// user's own risk limits writes one row here.
+//
+// Append-only in the strict sense: never updated, never deleted. A
+// correction is a new row. The Before/After snapshots are stored as jsonb so
+// "what did this value used to be" is answerable without replaying every
+// row.
+type AuditLog struct {
+	ID uuid.UUID `gorm:"type:uuid;primaryKey;default:gen_random_uuid()" json:"id"`
+	// ActorUserID is who performed the action. Nil only for actions the
+	// system takes on its own behalf (scheduled jobs).
+	ActorUserID *uuid.UUID `gorm:"type:uuid;index" json:"actor_user_id"`
+	ActorRole   string     `gorm:"type:text" json:"actor_role"`
+	// Action is a stable dotted verb, e.g. "admin.automations.halt_all",
+	// "admin.kyc.review", "risk.settings.update".
+	Action string `gorm:"type:text;not null;index" json:"action"`
+	// TargetType/TargetID identify what was acted on ("strategy", "profile",
+	// "user"...). TargetID is a string rather than a UUID because some
+	// targets are global ("all_automations").
+	TargetType string `gorm:"type:text" json:"target_type"`
+	TargetID   string `gorm:"type:text;index" json:"target_id"`
+	Summary    string `gorm:"type:text" json:"summary"`
+	Before     string `gorm:"type:jsonb;default:'{}'" json:"before"`
+	After      string `gorm:"type:jsonb;default:'{}'" json:"after"`
+	IPAddress  string `gorm:"type:text" json:"ip_address"`
+	UserAgent  string `gorm:"type:text" json:"user_agent"`
+	// No UpdatedAt, and no UPDATE/DELETE anywhere -- see CLAUDE.md's
+	// immutable-table convention.
+	CreatedAt time.Time `gorm:"default:now();not null;index" json:"created_at"`
+}
+
 type RiskEvent struct {
 	ID            uuid.UUID  `gorm:"type:uuid;primaryKey;default:gen_random_uuid()" json:"id"`
 	UserID        uuid.UUID  `gorm:"type:uuid;not null;index:idx_riskevent_user_created" json:"user_id"`
@@ -558,5 +754,6 @@ func Migrate(db *gorm.DB) error {
 		&ReconciliationRun{},
 		&BacktestRun{},
 		&BacktestWindowResult{},
+		&AuditLog{},
 	)
 }

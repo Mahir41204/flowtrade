@@ -45,6 +45,7 @@ function ManualTrade() {
   const [type, setType] = useState<"market" | "limit" | "stop">("market");
   const [qty, setQty] = useState(10);
   const [limitPrice, setLimitPrice] = useState(0);
+  const [stopPrice, setStopPrice] = useState(0);
   const [placing, setPlacing] = useState(false);
   const [venue, setVenue] = useState<string>(PAPER_VENUE);
 
@@ -57,7 +58,7 @@ function ManualTrade() {
   const idemKeyRef = useRef<string | null>(null);
   useEffect(() => {
     idemKeyRef.current = null;
-  }, [symbol, side, type, qty, limitPrice, venue]);
+  }, [symbol, side, type, qty, limitPrice, stopPrice, venue]);
   function nextIdempotencyKey(): string {
     if (!idemKeyRef.current) idemKeyRef.current = crypto.randomUUID();
     return idemKeyRef.current;
@@ -101,7 +102,9 @@ function ManualTrade() {
     enabled: !!user && !isNifty50Index(symbol),
     refetchInterval: 15_000,
   });
-  const [orderEdits, setOrderEdits] = useState<Record<string, { qty: number; stopPrice: number }>>({});
+  const [orderEdits, setOrderEdits] = useState<Record<string, { qty: number; stopPrice: number }>>(
+    {},
+  );
   const [savingOrderId, setSavingOrderId] = useState<string | null>(null);
   const [cancellingOrderId, setCancellingOrderId] = useState<string | null>(null);
 
@@ -113,7 +116,10 @@ function ManualTrade() {
     const draft = draftFor(order);
     setSavingOrderId(order.id);
     try {
-      await ordersApi.modify(order.id, { qty: draft.qty, stop_price: draft.stopPrice || undefined });
+      await ordersApi.modify(order.id, {
+        qty: draft.qty,
+        stop_price: draft.stopPrice || undefined,
+      });
       setOrderEdits((prev) => {
         const next = { ...prev };
         delete next[order.id];
@@ -206,7 +212,7 @@ function ManualTrade() {
         qty,
         order_type: type,
         limit_price: type === "limit" ? limitPrice : undefined,
-        stop_price: type === "stop" ? limitPrice : undefined,
+        stop_price: type === "stop" ? stopPrice : undefined,
         broker_connection_id: venue === PAPER_VENUE ? undefined : venue,
         idempotency_key: nextIdempotencyKey(),
       });
@@ -233,7 +239,10 @@ function ManualTrade() {
     }
   }
 
-  const notional = qty * price;
+  // The price this order would transact at, not just the last trade: a limit
+  // order transacts at its limit.
+  const workingPrice = type === "limit" && limitPrice > 0 ? limitPrice : price;
+  const notional = qty * workingPrice;
 
   return (
     <>
@@ -316,8 +325,8 @@ function ManualTrade() {
             {isIndex ? (
               <div className="flex h-[240px] items-center justify-center rounded-xl border border-dashed border-border text-xs text-muted-foreground">
                 Chart not available for the index itself -- shown as a live level for reference.
-                Trade the underlying stocks, or use futures/options/an ETF (e.g. NIFTYBEES)
-                directly with your broker.
+                Trade the underlying stocks, or use futures/options/an ETF (e.g. NIFTYBEES) directly
+                with your broker.
               </div>
             ) : quoteUntracked ? (
               <div className="flex h-[240px] items-center justify-center rounded-xl border border-dashed border-border text-xs text-muted-foreground">
@@ -408,16 +417,19 @@ function ManualTrade() {
                     <label className="text-xs text-muted-foreground">Quantity</label>
                     <Input
                       type="number"
+                      min={1}
+                      step={1}
                       value={qty}
-                      onChange={(e) => setQty(Number(e.target.value))}
+                      onChange={(e) => setQty(Math.max(0, Math.floor(Number(e.target.value))))}
                       className="mt-1"
                     />
+                    <p className="mt-1 text-[11px] text-muted-foreground">
+                      Whole shares only — NSE cash equity has no fractional quantity.
+                    </p>
                   </div>
-                  {type !== "market" && (
+                  {type === "limit" && (
                     <div>
-                      <label className="text-xs text-muted-foreground">
-                        {type === "limit" ? "Limit" : "Stop"} price
-                      </label>
+                      <label className="text-xs text-muted-foreground">Limit price</label>
                       <Input
                         type="number"
                         step="0.05"
@@ -425,6 +437,29 @@ function ManualTrade() {
                         onChange={(e) => setLimitPrice(Number(e.target.value))}
                         className="mt-1"
                       />
+                      <p className="mt-1 text-[11px] text-muted-foreground">
+                        {side === "buy"
+                          ? "Fills only at or below this price. If the market is already there it fills now; otherwise it rests until the close."
+                          : "Fills only at or above this price. If the market is already there it fills now; otherwise it rests until the close."}
+                      </p>
+                    </div>
+                  )}
+                  {type === "stop" && (
+                    <div>
+                      <label className="text-xs text-muted-foreground">Stop (trigger) price</label>
+                      <Input
+                        type="number"
+                        step="0.05"
+                        value={stopPrice}
+                        onChange={(e) => setStopPrice(Number(e.target.value))}
+                        className="mt-1"
+                      />
+                      <p className="mt-1 text-[11px] text-muted-foreground">
+                        {side === "buy"
+                          ? "Arms a market buy once the price breaks above this level."
+                          : "Arms a market sell once the price falls to this level."}{" "}
+                        Fills at the market once triggered, which may differ from the trigger.
+                      </p>
                     </div>
                   )}
                   <div className="flex justify-between border-t border-border pt-3 text-sm">
@@ -530,7 +565,10 @@ function ManualTrade() {
           </div>
 
           <div className="space-y-4">
-            <Section title="Symbol" subtitle="NIFTY 50 index + the tracked NSE universe -- browse or search">
+            <Section
+              title="Symbol"
+              subtitle="NIFTY 50 index + the tracked NSE universe -- browse or search"
+            >
               <div className="p-4">
                 <div className="relative">
                   <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />

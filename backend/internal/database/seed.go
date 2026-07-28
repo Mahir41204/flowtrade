@@ -25,6 +25,11 @@ type seedStrategy struct {
 	RiskLevel       string
 	HoldingPeriod   string
 	MinCapital      float64
+	// DataQuality is models.DataQualityReal unless the strategy's inputs
+	// include generated data. Empty means real. See
+	// models.Strategy.DataQuality -- a "simulated_fundamentals" strategy is
+	// refused in any mode but paper.
+	DataQuality string
 }
 
 var seedStrategies = []seedStrategy{
@@ -35,7 +40,7 @@ var seedStrategies = []seedStrategy{
 		Description:     "Buys the market's current leaders, rotates out when they lose their edge.",
 		LongDescription: "Ranks the tracked universe by trailing 12-month return (excluding the most recent month) and holds the top-ranked names, with an optional 200-day trend filter. Rebalances periodically. Based on Jegadeesh & Titman (1993) and decades of cross-market replication.",
 		Config: map[string]interface{}{
-			"holdings": 8, "trendFilter": true, "maxSingleWeight": 0.20, "rebalanceMinutes": 60,
+			"holdings": 8, "trendFilter": true, "maxSingleWeight": 0.20, "rebalanceMinutes": 43200,
 		},
 		RiskLevel: "high", HoldingPeriod: "swing", MinCapital: 100000,
 	},
@@ -46,7 +51,7 @@ var seedStrategies = []seedStrategy{
 		Description:     "Stays invested while the market trends up, steps aside when it turns down.",
 		LongDescription: "The classic 200-day moving average timing model: long domestic equity while price is above its 200-day SMA, into a safety/cash sleeve when it isn't. Based on Brock/Lakonishok/LeBaron (1992) and Faber (2007).",
 		Config: map[string]interface{}{
-			"smaLength": 200, "rebalanceMinutes": 240,
+			"smaLength": 200, "rebalanceMinutes": 43200,
 		},
 		RiskLevel: "low", HoldingPeriod: "position", MinCapital: 10000,
 	},
@@ -77,22 +82,24 @@ var seedStrategies = []seedStrategy{
 		EngineKey:       "magic_formula",
 		Category:        "Value",
 		Description:     "Buys statistically cheap businesses that are also good at making money.",
-		LongDescription: "Joel Greenblatt's Magic Formula: ranks eligible non-financial, non-utility stocks by Earnings Yield (EBIT/EV) and Return on Capital (EBIT/capital employed), buys the best combined rank, rebalances annually. Uses simulated fundamentals until a real data feed is connected -- see engine/fundamentals.go.",
+		LongDescription: "Joel Greenblatt's Magic Formula: ranks eligible non-financial, non-utility stocks by Earnings Yield (EBIT/EV) and Return on Capital (EBIT/capital employed), buys the best combined rank, rebalances annually. PAPER MODE ONLY: the financial-statement inputs it ranks on are generated, not real (see marketdata/fundamentals.go) -- the ranking math runs for real, but against invented EBIT, debt and book values, so it must not allocate money. Connect a real fundamentals feed before this can be deployed anywhere but paper.",
 		Config: map[string]interface{}{
-			"holdings": 10, "rebalanceMinutes": 480,
+			"holdings": 10, "rebalanceMinutes": 525600,
 		},
 		RiskLevel: "medium", HoldingPeriod: "position", MinCapital: 300000,
+		DataQuality: models.DataQualitySimulatedFundamentals,
 	},
 	{
 		Name:            "Quality Value Screen",
 		EngineKey:       "piotroski_fscore",
 		Category:        "Quality",
 		Description:     "Buys cheap stocks that are provably getting healthier, not just cheap.",
-		LongDescription: "Piotroski F-Score: within the cheapest quintile by book-to-market, scores each stock on nine accounting health checks (profitability, cash flow quality, deleveraging, efficiency) and buys only the highest scorers. Uses simulated fundamentals until a real data feed is connected.",
+		LongDescription: "Piotroski F-Score: within the cheapest quintile by book-to-market, scores each stock on nine accounting health checks (profitability, cash flow quality, deleveraging, efficiency) and buys only the highest scorers. PAPER MODE ONLY: all nine signals are generated rather than read from real filings (see marketdata/fundamentals.go), so the scores are internally consistent but describe no actual company. Connect a real fundamentals feed before this can be deployed anywhere but paper.",
 		Config: map[string]interface{}{
-			"minFScore": 8, "rebalanceMinutes": 480,
+			"minFScore": 8, "rebalanceMinutes": 525600,
 		},
 		RiskLevel: "medium-high", HoldingPeriod: "position", MinCapital: 300000,
+		DataQuality: models.DataQualitySimulatedFundamentals,
 	},
 	{
 		Name:            "Sector Leader Rotation",
@@ -101,7 +108,7 @@ var seedStrategies = []seedStrategy{
 		Description:     "Holds the market's 2-3 strongest sectors, rotates out when leadership changes.",
 		LongDescription: "Ranks sectors by combined 3-/6-month relative return and holds the top-ranked group, split equally across each sector's constituent stocks. Based on Sam Stovall's sector rotation work and Moskowitz & Grinblatt (1999) on industry momentum.",
 		Config: map[string]interface{}{
-			"sectorsHeld": 3, "rebalanceMinutes": 60,
+			"sectorsHeld": 3, "rebalanceMinutes": 43200,
 		},
 		RiskLevel: "medium-high", HoldingPeriod: "swing", MinCapital: 100000,
 	},
@@ -112,7 +119,7 @@ var seedStrategies = []seedStrategy{
 		Description:     "Holds the market's steadiest large-caps, built for smoother returns, not the fastest ones.",
 		LongDescription: "Low-volatility factor investing: ranks the universe by trailing 12-month realized volatility and holds the calmest names, inverse-volatility weighted by default. Based on Ang et al. (2006) and Frazzini & Pedersen's 'Betting Against Beta' (2014).",
 		Config: map[string]interface{}{
-			"holdings": 10, "inverseVolWeighting": true, "rebalanceMinutes": 120, "sizingModel": "fixed_fractional",
+			"holdings": 10, "inverseVolWeighting": true, "rebalanceMinutes": 131040, "sizingModel": "fixed_fractional",
 		},
 		RiskLevel: "low", HoldingPeriod: "position", MinCapital: 50000,
 	},
@@ -123,7 +130,7 @@ var seedStrategies = []seedStrategy{
 		Description:     "Holds whichever market is winning, and steps entirely to safety when nothing is.",
 		LongDescription: "Gary Antonacci's Global Equities Momentum, India-adapted: holds domestic equity, international equity, or a safety asset -- whichever has the best trailing 12-month return -- and moves fully to safety if neither equity leg is beating cash. Built-in bear-market switch.",
 		Config: map[string]interface{}{
-			"rebalanceMinutes": 240,
+			"rebalanceMinutes": 43200,
 		},
 		RiskLevel: "medium", HoldingPeriod: "position", MinCapital: 10000,
 	},
@@ -134,7 +141,7 @@ var seedStrategies = []seedStrategy{
 		Description:     "One-quarter each in stocks, bonds, gold, and cash; rebalanced automatically, built to handle any economic season.",
 		LongDescription: "Harry Browne's Permanent Portfolio: a fixed 25/25/25/25 split across domestic equity, long-duration government bonds, gold, and cash/short-duration debt, rebalanced back to target whenever any sleeve drifts beyond a configurable band. No market timing or stock picking at all.",
 		Config: map[string]interface{}{
-			"rebalanceBandPct": 5.0, "rebalanceMinutes": 360,
+			"rebalanceBandPct": 5.0, "rebalanceMinutes": 131040,
 		},
 		RiskLevel: "very-low", HoldingPeriod: "position", MinCapital: 10000,
 	},
@@ -150,7 +157,7 @@ var seedStrategies = []seedStrategy{
 		Description:     "Buys when a stock's 50-day average overtakes its 200-day average, one of the oldest trend signals there is.",
 		LongDescription: "The classic golden cross / death cross: buys when the 50-day moving average crosses above the 200-day average, sells on the reverse crossover. Applied per-stock across the tracked universe, not to a single index proxy. A trend-CONFIRMATION signal -- it trades later than a raw breakout, in exchange for filtering out more false starts.",
 		Config: map[string]interface{}{
-			"fastLength": 50, "slowLength": 200, "positionSize": 0.10, "rebalanceMinutes": 240,
+			"fastLength": 50, "slowLength": 200, "positionSize": 0.10, "rebalanceMinutes": 1440,
 		},
 		RiskLevel: "medium", HoldingPeriod: "position", MinCapital: 100000,
 	},
@@ -161,7 +168,7 @@ var seedStrategies = []seedStrategy{
 		Description:     "Buys when a stock's MACD line crosses above its own signal line -- a momentum shift, not just a price move.",
 		LongDescription: "Gerald Appel's MACD (12/26/9): buys when the MACD line (12-day EMA minus 26-day EMA) crosses above its 9-day signal line, sells on the reverse. Reacts to the RATE of trend change rather than price level, so it can trigger earlier than a moving-average crossover on the same stock.",
 		Config: map[string]interface{}{
-			"fastPeriod": 12, "slowPeriod": 26, "signalPeriod": 9, "positionSize": 0.10, "rebalanceMinutes": 240,
+			"fastPeriod": 12, "slowPeriod": 26, "signalPeriod": 9, "positionSize": 0.10, "rebalanceMinutes": 1440,
 		},
 		RiskLevel: "medium-high", HoldingPeriod: "swing", MinCapital: 100000,
 	},
@@ -183,7 +190,7 @@ var seedStrategies = []seedStrategy{
 		Description:     "Buys stocks trading near their 52-week high -- strength close to a fresh high tends to keep going.",
 		LongDescription: "George & Hwang (2004, 'The 52-Week High and Momentum Investing'): nearness to a 52-week high predicts continuation, distinct from ranking by trailing return magnitude. Buys any stock within a configurable band of its own high-water mark, exits once it's fallen meaningfully below it -- no cross-stock ranking, every qualifying name is bought.",
 		Config: map[string]interface{}{
-			"lookbackDays": 252, "entryWithinPct": 5.0, "exitBelowPct": 15.0, "positionSize": 0.10, "maxPositions": 8, "rebalanceMinutes": 240,
+			"lookbackDays": 252, "entryWithinPct": 5.0, "exitBelowPct": 15.0, "positionSize": 0.10, "maxPositions": 8, "rebalanceMinutes": 43200,
 		},
 		RiskLevel: "high", HoldingPeriod: "swing", MinCapital: 150000,
 	},
@@ -194,7 +201,7 @@ var seedStrategies = []seedStrategy{
 		Description:     "Only buys once three moving averages line up in bullish order -- a slower, more confirmed trend entry.",
 		LongDescription: "Requires a short (10-day), medium (30-day), and long (100-day) moving average to be stacked short > mid > long before entering -- a stronger confirmation filter than any single crossover. Trades less often than a two-average crossover and enters later, in exchange for fewer false signals.",
 		Config: map[string]interface{}{
-			"shortLength": 10, "midLength": 30, "longLength": 100, "positionSize": 0.10, "rebalanceMinutes": 240,
+			"shortLength": 10, "midLength": 30, "longLength": 100, "positionSize": 0.10, "rebalanceMinutes": 1440,
 		},
 		RiskLevel: "low", HoldingPeriod: "position", MinCapital: 100000,
 	},
@@ -205,7 +212,7 @@ var seedStrategies = []seedStrategy{
 		Description:     "Buys this week's worst performers across the universe, betting on a short-term bounce.",
 		LongDescription: "Jegadeesh (1990) documented short-horizon (weekly) return reversal -- the opposite effect from the 3-12 month CONTINUATION his later work with Titman found for the same kind of input. Ranks the universe by trailing 5-day return and buys the worst performers, no trend filter at all -- purely a cross-sectional rank, rebalanced weekly.",
 		Config: map[string]interface{}{
-			"lookbackDays": 5, "holdings": 6, "minHistory": 260, "rebalanceMinutes": 30,
+			"lookbackDays": 5, "holdings": 6, "minHistory": 260, "rebalanceMinutes": 10080,
 		},
 		RiskLevel: "high", HoldingPeriod: "intraday", MinCapital: 150000,
 	},
@@ -216,7 +223,7 @@ var seedStrategies = []seedStrategy{
 		Description:     "Holds more equity when markets are calm, less when they're turbulent -- exposure scales with risk, not a fixed split.",
 		LongDescription: "A staple CTA/risk-parity technique: equity weight = target volatility / trailing realized volatility, capped at fully invested, continuously scaled rather than a binary on/off switch. Calmer markets get more equity exposure, turbulent ones automatically get less, all in domestic equity vs. cash.",
 		Config: map[string]interface{}{
-			"targetVolPct": 15.0, "volLookbackDays": 20, "maxEquityWeight": 1.0, "rebalanceMinutes": 240,
+			"targetVolPct": 15.0, "volLookbackDays": 20, "maxEquityWeight": 1.0, "rebalanceMinutes": 10080,
 		},
 		RiskLevel: "low", HoldingPeriod: "position", MinCapital: 10000,
 	},
@@ -264,6 +271,11 @@ func SeedStrategies() {
 		configJSON, _ := json.Marshal(s.Config)
 		statsJSON, _ := json.Marshal(map[string]interface{}{"backtest_status": "pending"})
 
+		dataQuality := s.DataQuality
+		if dataQuality == "" {
+			dataQuality = models.DataQualityReal
+		}
+
 		var existing models.Strategy
 		err := DB.Where("engine_key = ?", s.EngineKey).First(&existing).Error
 		if err != nil {
@@ -278,6 +290,7 @@ func SeedStrategies() {
 				RiskLevel:       s.RiskLevel,
 				HoldingPeriod:   s.HoldingPeriod,
 				MinCapital:      s.MinCapital,
+				DataQuality:     dataQuality,
 				IsPublic:        true,
 			}
 			if err := DB.Create(&strat).Error; err != nil {
@@ -294,6 +307,7 @@ func SeedStrategies() {
 		existing.RiskLevel = s.RiskLevel
 		existing.HoldingPeriod = s.HoldingPeriod
 		existing.MinCapital = s.MinCapital
+		existing.DataQuality = dataQuality
 		if err := DB.Save(&existing).Error; err != nil {
 			zap.L().Error("failed to update seeded strategy", zap.String("engineKey", s.EngineKey), zap.Error(err))
 		}

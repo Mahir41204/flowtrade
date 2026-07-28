@@ -58,7 +58,7 @@ func TestJWTAuthAcceptsValidAccessToken(t *testing.T) {
 	r := authRouter()
 	userID := uuid.New()
 
-	access, _, err := auth.GenerateTokens(userID, "user")
+	access, _, err := auth.GenerateTokens(userID, "user", 0)
 	if err != nil {
 		t.Fatalf("GenerateTokens returned an error: %v", err)
 	}
@@ -78,7 +78,7 @@ func TestJWTAuthRejectsRefreshTokenAsBearer(t *testing.T) {
 	r := authRouter()
 	userID := uuid.New()
 
-	_, refresh, err := auth.GenerateTokens(userID, "user")
+	_, refresh, err := auth.GenerateTokens(userID, "user", 0)
 	if err != nil {
 		t.Fatalf("GenerateTokens returned an error: %v", err)
 	}

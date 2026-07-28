@@ -83,7 +83,7 @@ func GoldenCross(ctx StrategyContext) StrategyResult {
 				Features:      map[string]float64{"sma_fast": fastToday, "sma_slow": slowToday}})
 		}
 	}
-	return StrategyResult{Targets: targets, RebalanceIntervalMinutes: ctx.Config.Int("rebalanceMinutes", 240)}
+	return StrategyResult{Targets: targets, RebalanceIntervalMinutes: ctx.Config.Int("rebalanceMinutes", RebalanceDaily)}
 }
 
 // -----------------------------------------------------------------------------
@@ -128,7 +128,7 @@ func MACDCrossover(ctx StrategyContext) StrategyResult {
 				Features:      map[string]float64{"macd": macdToday, "signal": sigToday}})
 		}
 	}
-	return StrategyResult{Targets: targets, RebalanceIntervalMinutes: ctx.Config.Int("rebalanceMinutes", 240)}
+	return StrategyResult{Targets: targets, RebalanceIntervalMinutes: ctx.Config.Int("rebalanceMinutes", RebalanceDaily)}
 }
 
 // -----------------------------------------------------------------------------
@@ -150,7 +150,7 @@ func BollingerMeanReversion(ctx StrategyContext) StrategyResult {
 
 	heldCount := 0
 	for sym := range ctx.CurrentPositions {
-		if inUniverse(ctx.Universe, sym) {
+		if ctx.CanExit(sym) {
 			heldCount++
 		}
 	}
@@ -208,7 +208,7 @@ func FiftyTwoWeekHighMomentum(ctx StrategyContext) StrategyResult {
 
 	heldCount := 0
 	for sym := range ctx.CurrentPositions {
-		if inUniverse(ctx.Universe, sym) {
+		if ctx.CanExit(sym) {
 			heldCount++
 		}
 	}
@@ -248,7 +248,7 @@ func FiftyTwoWeekHighMomentum(ctx StrategyContext) StrategyResult {
 			heldCount++
 		}
 	}
-	return StrategyResult{Targets: targets, RebalanceIntervalMinutes: ctx.Config.Int("rebalanceMinutes", 240)}
+	return StrategyResult{Targets: targets, RebalanceIntervalMinutes: ctx.Config.Int("rebalanceMinutes", RebalanceMonthly)}
 }
 
 // -----------------------------------------------------------------------------
@@ -292,7 +292,7 @@ func TripleMovingAverageAlignment(ctx StrategyContext) StrategyResult {
 				Features:      map[string]float64{"sma_short": smaShort, "sma_mid": smaMid, "sma_long": smaLong}})
 		}
 	}
-	return StrategyResult{Targets: targets, RebalanceIntervalMinutes: ctx.Config.Int("rebalanceMinutes", 240)}
+	return StrategyResult{Targets: targets, RebalanceIntervalMinutes: ctx.Config.Int("rebalanceMinutes", RebalanceDaily)}
 }
 
 // -----------------------------------------------------------------------------
@@ -339,12 +339,12 @@ func ShortTermReversal(ctx StrategyContext) StrategyResult {
 			Features:      map[string]float64{"return_short": r.ret, "rank": float64(rank + 1)}})
 	}
 	for sym := range ctx.CurrentPositions {
-		if !selected[sym] && inUniverse(ctx.Universe, sym) {
+		if !selected[sym] && ctx.CanExit(sym) {
 			targets = append(targets, TargetPosition{Symbol: sym, TargetWeight: 0,
 				Reason: "No longer among the weekly reversal candidates at this rebalance", TriggeredRule: "short_term_reversal_exit"})
 		}
 	}
-	return StrategyResult{Targets: targets, RebalanceIntervalMinutes: ctx.Config.Int("rebalanceMinutes", 30)}
+	return StrategyResult{Targets: targets, RebalanceIntervalMinutes: ctx.Config.Int("rebalanceMinutes", RebalanceWeekly)}
 }
 
 // -----------------------------------------------------------------------------
@@ -388,7 +388,7 @@ func VolatilityTargetedAllocation(ctx StrategyContext) StrategyResult {
 			{Symbol: marketdata.AssetDomesticEquity, TargetWeight: equityWeight, Reason: reason, TriggeredRule: "vol_target_scale", Features: features},
 			{Symbol: marketdata.AssetCash, TargetWeight: cashWeight, Reason: reason, TriggeredRule: "vol_target_scale", Features: features},
 		},
-		RebalanceIntervalMinutes: ctx.Config.Int("rebalanceMinutes", 240),
+		RebalanceIntervalMinutes: ctx.Config.Int("rebalanceMinutes", RebalanceWeekly),
 	}
 }
 
@@ -457,7 +457,7 @@ func ConsecutiveUpStreak(ctx StrategyContext) StrategyResult {
 
 	heldCount := 0
 	for sym := range ctx.CurrentPositions {
-		if inUniverse(ctx.Universe, sym) {
+		if ctx.CanExit(sym) {
 			heldCount++
 		}
 	}

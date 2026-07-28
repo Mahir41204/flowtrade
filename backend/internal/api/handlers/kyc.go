@@ -3,6 +3,9 @@ package handlers
 import (
 	"net/http"
 	"regexp"
+	"ruleforge/internal/audit"
+	"ruleforge/internal/config"
+	"ruleforge/internal/crypto"
 	"ruleforge/internal/database"
 	"ruleforge/internal/models"
 	"ruleforge/internal/notify"
@@ -65,10 +68,33 @@ func (h *KYCHandler) SubmitKYC(c *gin.Context) {
 		return
 	}
 
+	// Encrypted at rest with the same AES-256-GCM key that protects broker
+	// credentials. A PAN is regulated personal data under India's DPDP Act;
+	// it previously sat in a plaintext column and serialized straight into
+	// API responses, including the admin queue's bulk listing of every
+	// submission. See models.Profile.PANEncrypted.
+	key := config.AppConfig.CredentialEncryptionKey
+	panEnc, err := crypto.Encrypt(key, req.PAN)
+	if err != nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{
+			"error": "This server isn't configured to store identity documents securely yet (CREDENTIAL_ENCRYPTION_KEY is missing). Your details were not saved.",
+		})
+		return
+	}
+	dobEnc, err := crypto.Encrypt(key, req.DOB)
+	if err != nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{
+			"error": "This server isn't configured to store identity documents securely yet (CREDENTIAL_ENCRYPTION_KEY is missing). Your details were not saved.",
+		})
+		return
+	}
+
 	now := time.Now()
 	profile.FullName = req.FullName
-	profile.PAN = req.PAN
-	profile.DOB = req.DOB
+	profile.PANEncrypted = panEnc
+	profile.DOBEncrypted = dobEnc
+	profile.PAN = "" // never repopulate the legacy plaintext columns
+	profile.DOB = ""
 	profile.KYCStatus = "submitted"
 	profile.KYCSubmittedAt = &now
 	// A resubmission after rejection clears the old review -- it belongs to
@@ -82,12 +108,36 @@ func (h *KYCHandler) SubmitKYC(c *gin.Context) {
 		return
 	}
 
-	c.JSON(http.StatusOK, profile)
+	c.JSON(http.StatusOK, decorateProfile(profile))
+}
+
+// decorateProfile prepares a Profile for an API response: fills the
+// display-only masked PAN and the "do we have details on file" flag, without
+// ever putting the real PAN or DOB on the wire. Both encrypted fields carry
+// `json:"-"`, so this is the only channel through which anything about them
+// is exposed.
+func decorateProfile(p models.Profile) models.Profile {
+	p.KYCSubmitted = p.PANEncrypted != ""
+	if p.PANEncrypted != "" {
+		if pan, err := crypto.Decrypt(config.AppConfig.CredentialEncryptionKey, p.PANEncrypted); err == nil {
+			p.PANMask = models.MaskPAN(pan)
+		} else {
+			p.PANMask = "XXXXXXXXXX"
+		}
+	}
+	return p
 }
 
 // ListKYCSubmissions is admin-only. Defaults to the actionable queue
 // (status=submitted); pass ?status=all to see every profile regardless of
 // KYC state, or any other status value to filter on it directly.
+//
+// Reviewers see the MASKED PAN, not the real one. A reviewer's job here is to
+// confirm a plausible, well-formed submission and that the name matches; that
+// does not require every administrator to be handed a bulk export of every
+// user's government ID. If full-value verification against a KRA is added
+// later it should be a per-record, individually-audited action, not a
+// property of the list view.
 func (h *KYCHandler) ListKYCSubmissions(c *gin.Context) {
 	status := c.DefaultQuery("status", "submitted")
 
@@ -101,7 +151,12 @@ func (h *KYCHandler) ListKYCSubmissions(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to fetch KYC submissions"})
 		return
 	}
-	c.JSON(http.StatusOK, profiles)
+
+	out := make([]models.Profile, len(profiles))
+	for i, p := range profiles {
+		out[i] = decorateProfile(p)
+	}
+	c.JSON(http.StatusOK, out)
 }
 
 type ReviewKYCRequest struct {
@@ -155,6 +210,15 @@ func (h *KYCHandler) ReviewKYC(c *gin.Context) {
 		return
 	}
 
+	// KYC approval is one of the three gates on real-money trading, so who
+	// approved it and when has to be answerable after the fact.
+	audit.Record(c, audit.Entry{
+		Action: audit.ActionAdminKYCReview, TargetType: "profile", TargetID: profile.ID.String(),
+		Summary: "KYC " + req.Decision,
+		Before:  map[string]any{"kyc_status": "submitted"},
+		After:   map[string]any{"kyc_status": profile.KYCStatus, "notes": req.Notes},
+	})
+
 	notify.Create(profile.ID, "kyc_decision", title, body, "")
-	c.JSON(http.StatusOK, profile)
+	c.JSON(http.StatusOK, decorateProfile(profile))
 }

@@ -60,7 +60,7 @@ function Risk() {
     <>
       <PageHeader
         title="Risk controls"
-        subtitle="Hard limits enforced by the engine on every order."
+        subtitle="Hard limits enforced by the engine on every order -- automated and manual, paper and live."
       />
       <PageBody>
         <div className="grid gap-6 lg:grid-cols-3">
@@ -136,8 +136,8 @@ function Risk() {
                     </p>
                     <p className="text-xs text-muted-foreground">
                       {settings.kill_switch
-                        ? "All automations are halted from placing orders."
-                        : "Flip to instantly halt all automations."}
+                        ? "Every order is blocked -- automations and your own manual orders alike, including at your broker."
+                        : "Flip to instantly block every new order: automated, manual, paper and live."}
                     </p>
                   </div>
                 </div>

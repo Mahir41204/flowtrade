@@ -14,6 +14,8 @@ import (
 	"github.com/google/uuid"
 )
 
+// (imports above are shared with the resting-order cancel path below)
+
 type OrderHandler struct{}
 
 func (h *OrderHandler) GetAll(c *gin.Context) {
@@ -27,7 +29,15 @@ func (h *OrderHandler) GetAll(c *gin.Context) {
 		query = query.Where("symbol = ?", strings.ToUpper(symbol))
 	}
 	if c.Query("open") == "true" {
-		query = query.Where("mode = 'live' AND broker_order_id <> '' AND lower(status) NOT IN ?", terminalStatuses)
+		// Anything still working: a real broker order that hasn't reached a
+		// terminal state, OR a resting simulated limit/stop awaiting its
+		// trigger. The live-only clause predated resting paper orders, so the
+		// Manual Trade page's "Open orders" panel could never show one --
+		// a user's own pending limit order was invisible on the page that
+		// placed it.
+		query = query.Where(
+			"(mode = 'live' AND broker_order_id <> '' AND lower(status) NOT IN ?) OR (broker_order_id = '' AND status = 'pending')",
+			terminalStatuses)
 	}
 
 	limit := 200
@@ -55,6 +65,34 @@ func (h *OrderHandler) GetAll(c *gin.Context) {
 // simply surfaces its own rejection when the modify/cancel call is tried,
 // same as every other under-specified MO response shape in this codebase.
 var terminalStatuses = []string{"rejected", "cancelled", "canceled", "filled", "complete", "completed", "executed", "expired"}
+
+// CancelPaperOrder cancels a RESTING paper/live-sim order -- a limit or stop
+// that hasn't been triggered yet (see engine.workRestingOrders).
+//
+// Separate from CancelOrder below, which talks to a broker: these orders have
+// no broker counterpart to call, they just stop being worked. Before resting
+// orders existed there was nothing on the simulated side to cancel, because
+// every paper order filled the instant it was placed regardless of its type.
+func (h *OrderHandler) CancelPaperOrder(c *gin.Context, userID uuid.UUID, order models.Order) {
+	res := database.DB.Model(&models.Order{}).
+		Where("id = ? AND user_id = ? AND status = ?", order.ID, userID, "pending").
+		Updates(map[string]any{"status": "cancelled", "reason": "Cancelled by user"})
+	if res.Error != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to cancel order"})
+		return
+	}
+	if res.RowsAffected == 0 {
+		// It filled or expired between the page loading and this request.
+		c.JSON(http.StatusConflict, gin.H{"error": "this order is no longer resting -- reload to see its current state"})
+		return
+	}
+
+	order.Status = "cancelled"
+	order.Reason = "Cancelled by user"
+	notify.Create(userID, "order_cancelled",
+		fmt.Sprintf("Order cancelled: %s %.0f %s", order.Side, order.Qty, order.Symbol), "", "")
+	c.JSON(http.StatusOK, order)
+}
 
 func isTerminalStatus(status string) bool {
 	s := strings.ToLower(status)
@@ -204,6 +242,16 @@ func (h *OrderHandler) CancelOrder(c *gin.Context) {
 	userIDVal, _ := c.Get("user_id")
 	userID := userIDVal.(uuid.UUID)
 	id := c.Param("id")
+
+	// A resting simulated order is cancelled locally -- there's no broker to
+	// call. Checked before loadModifiableOrder, which requires a broker order
+	// and would otherwise reject these outright.
+	var candidate models.Order
+	if err := database.DB.Where("id = ? AND user_id = ?", id, userID).First(&candidate).Error; err == nil &&
+		candidate.BrokerOrderID == "" && candidate.Status == "pending" {
+		h.CancelPaperOrder(c, userID, candidate)
+		return
+	}
 
 	order, conn, b, session, ok := loadModifiableOrder(c, userID, id)
 	if !ok {

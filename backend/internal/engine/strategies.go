@@ -15,7 +15,7 @@ import (
 // SHARED STRATEGY PLUMBING
 // -----------------------------------------------------------------------------
 // This replaces the old category-keyword EvaluateStrategy() function, which
-// collapsed 14 marketed strategies into ~4 generic marketdata.SMA/marketdata.RSI buckets. Every
+// collapsed 14 marketed strategies into ~4 generic SMA/RSI buckets. Every
 // strategy below is dispatched by an explicit EngineKey (see models.Strategy)
 // rather than a fuzzy string match on category, and implements the exact rule
 // set described in RuleForge_Strategy_Marketplace_Research.md -- not a
@@ -30,6 +30,17 @@ import (
 // -----------------------------------------------------------------------------
 
 const dayMs int64 = 24 * 60 * 60 * 1000
+
+// DefaultRiskFreeAnnualPct is the short-rate assumption used wherever a
+// strategy or a performance statistic needs "what cash earns" -- the
+// absolute-momentum hurdle in DualMomentumGEM, and the Sharpe ratio's excess
+// return in internal/backtest.
+//
+// Roughly India's prevailing 91-day T-bill / overnight rate. It is a stated
+// assumption rather than a live feed, and both consumers surface it: GEM puts
+// it in its own trade explanation, and a backtest lists it in Assumptions.
+// Override per strategy with config key "riskFreeAnnualPct".
+const DefaultRiskFreeAnnualPct = 6.5
 
 // StrategyConfig is a permissive key/value bag parsed from Strategy.Config
 // (jsonb). Every tunable parameter mentioned in the research doc for a given
@@ -79,9 +90,30 @@ type StrategyContext struct {
 	Universe         []marketdata.Symbol
 	Candles          map[string][]marketdata.Candle // symbol/asset-key -> ~400 daily bars
 	CurrentPositions map[string]models.Position
-	Config           StrategyConfig
-	Capital          float64 // this automation's allocated capital
-	Now              time.Time
+	// Exitable is the set of symbols this automation may CLOSE, which is not
+	// the same set as Universe (which governs what it may OPEN). See
+	// engine.exitableSymbols: a position stays exitable after the user removes
+	// its symbol from the watchlist, because otherwise it becomes permanently
+	// stranded -- no stop-loss, no rebalance-out, no way for the strategy that
+	// opened it to ever close it.
+	Exitable map[string]bool
+	Config   StrategyConfig
+	Capital  float64 // this automation's allocated capital
+	Now      time.Time
+}
+
+// CanExit reports whether this strategy may close an existing position in
+// symbol. Every exit-cleanup loop below goes through this rather than testing
+// universe membership directly.
+func (c StrategyContext) CanExit(symbol string) bool {
+	if c.Exitable[symbol] {
+		return true
+	}
+	// Fall back to universe membership for callers that don't populate
+	// Exitable (the backtest harness, which has no automation to attribute
+	// positions to and where every position in the book is by definition this
+	// strategy's own).
+	return c.Exitable == nil && inUniverse(c.Universe, symbol)
 }
 
 // TargetPosition is a strategy's opinion on what weight (0..1, as a fraction
@@ -101,14 +133,37 @@ type TargetPosition struct {
 	Features map[string]float64
 }
 
+// Rebalance cadences, in minutes, at their REAL calendar length.
+//
+// These were previously compressed-clock analogues from when the engine ran
+// against a synthetic price series on an accelerated timeline: "annual"
+// meant 480 minutes (8 hours) and "monthly" meant 60. The data underneath is
+// now real daily bars, but the constants were never rebased -- so Magic
+// Formula, whose own trade explanations say "at the annual rebalance",
+// rebalanced three times a day, and every ranking strategy churned its book
+// orders of magnitude more often than the research it implements calls for.
+// Transaction costs and short-term capital gains are real; trading a
+// monthly signal daily is a straightforward way to lose money to both.
+//
+// Event-driven strategies (RSI(2), the breakout family) keep an interval of
+// 0 and are instead paced by pacing.go's defaultMinDecisionMinutes floor.
+// That is intentional and not the same as "unbounded": the CURRENT day's
+// daily bar keeps updating through the session as the collector refetches it,
+// so re-evaluating a stop or an exit intraday genuinely does see new
+// information, whereas re-running a monthly cross-sectional ranking does not.
+const (
+	RebalanceDaily     = 1 * 24 * 60
+	RebalanceWeekly    = 7 * 24 * 60
+	RebalanceMonthly   = 30 * 24 * 60
+	RebalanceQuarterly = 91 * 24 * 60
+	RebalanceAnnually  = 365 * 24 * 60
+)
+
 // StrategyResult also tells the engine how often this strategy actually wants
-// to rebalance. RebalanceIntervalMinutes=0 means "event-driven, evaluate and
-// act every tick" (marketdata.RSI(2), Breakout). A positive value gates how often the
-// engine actually applies new targets, so a "monthly rebalance" strategy
-// doesn't churn on every 8-second tick. Because RuleForge's simulated clock
-// is compressed for demo purposes, these intervals represent compressed
-// analogues of the doc's real-world cadence (monthly/quarterly/annual), not
-// literal minute counts -- see the roadmap doc for the real-data transition.
+// to rebalance. RebalanceIntervalMinutes=0 means "event-driven, evaluate on
+// every due evaluation" (RSI(2), the breakouts); a positive value gates how
+// often new targets are applied. See the cadence constants above for why
+// these are real calendar durations rather than compressed ones.
 type StrategyResult struct {
 	Targets                  []TargetPosition
 	RebalanceIntervalMinutes int
@@ -219,7 +274,7 @@ func Momentum12_1(ctx StrategyContext) StrategyResult {
 		targets = append(targets, TargetPosition{
 			Symbol:        r.symbol,
 			TargetWeight:  weight,
-			Reason:        fmt.Sprintf("Ranked in the top %d of the tracked universe by 12-month return excluding the most recent month (+%.1f%%), trading above its 200-day average", holdings, r.score),
+			Reason:        fmt.Sprintf("Ranked in the top %d of the tracked universe by 12-month return excluding the most recent month (%+.1f%%), trading above its 200-day average", holdings, r.score),
 			TriggeredRule: "momentum_12_1_entry",
 			Features: map[string]float64{
 				"momentum_12_1": r.score,
@@ -229,16 +284,16 @@ func Momentum12_1(ctx StrategyContext) StrategyResult {
 		})
 	}
 	for sym := range ctx.CurrentPositions {
-		if !selected[sym] && inUniverse(ctx.Universe, sym) {
+		if !selected[sym] && ctx.CanExit(sym) {
 			targets = append(targets, TargetPosition{Symbol: sym, TargetWeight: 0,
 				Reason: "Fell out of the top-ranked momentum names at this rebalance", TriggeredRule: "momentum_12_1_exit"})
 		}
 	}
-	return StrategyResult{Targets: targets, RebalanceIntervalMinutes: ctx.Config.Int("rebalanceMinutes", 60)}
+	return StrategyResult{Targets: targets, RebalanceIntervalMinutes: ctx.Config.Int("rebalanceMinutes", RebalanceMonthly)}
 }
 
 // -----------------------------------------------------------------------------
-// STRATEGY 2 -- Moving Average Trend Following (200-Day marketdata.SMA Timing Model)
+// STRATEGY 2 -- Moving Average Trend Following (200-Day SMA Timing Model)
 // -----------------------------------------------------------------------------
 func TrendFollowing200SMA(ctx StrategyContext) StrategyResult {
 	smaLen := ctx.Config.Int("smaLength", 200)
@@ -268,12 +323,12 @@ func TrendFollowing200SMA(ctx StrategyContext) StrategyResult {
 			{Symbol: marketdata.AssetDomesticEquity, TargetWeight: equityWeight, Reason: reason, TriggeredRule: rule, Features: features},
 			{Symbol: marketdata.AssetCash, TargetWeight: cashWeight, Reason: reason, TriggeredRule: rule, Features: features},
 		},
-		RebalanceIntervalMinutes: ctx.Config.Int("rebalanceMinutes", 240),
+		RebalanceIntervalMinutes: ctx.Config.Int("rebalanceMinutes", RebalanceMonthly),
 	}
 }
 
 // -----------------------------------------------------------------------------
-// STRATEGY 3 -- marketdata.RSI(2) Short-Term Mean Reversion (Connors)
+// STRATEGY 3 -- RSI(2) Short-Term Mean Reversion (Connors)
 // -----------------------------------------------------------------------------
 func RSI2MeanReversion(ctx StrategyContext) StrategyResult {
 	entryThresh := ctx.Config.Float("rsiEntry", 10)
@@ -283,7 +338,7 @@ func RSI2MeanReversion(ctx StrategyContext) StrategyResult {
 
 	heldCount := 0
 	for sym := range ctx.CurrentPositions {
-		if inUniverse(ctx.Universe, sym) {
+		if ctx.CanExit(sym) {
 			heldCount++
 		}
 	}
@@ -303,7 +358,7 @@ func RSI2MeanReversion(ctx StrategyContext) StrategyResult {
 		if _, isHeld := ctx.CurrentPositions[s.Ticker]; isHeld {
 			if r2 > exitThresh || price > sma5 {
 				targets = append(targets, TargetPosition{Symbol: s.Ticker, TargetWeight: 0,
-					Reason:        fmt.Sprintf("%s's 2-day marketdata.RSI reached %.1f or price reclaimed its 5-day average -- short-term dip has resolved", s.Ticker, r2),
+					Reason:        fmt.Sprintf("%s's 2-day RSI reached %.1f or price reclaimed its 5-day average -- short-term dip has resolved", s.Ticker, r2),
 					TriggeredRule: "rsi2_exit"})
 			}
 			continue
@@ -313,7 +368,7 @@ func RSI2MeanReversion(ctx StrategyContext) StrategyResult {
 		}
 		if price > sma200 && r2 < entryThresh {
 			targets = append(targets, TargetPosition{Symbol: s.Ticker, TargetWeight: posSize,
-				Reason:        fmt.Sprintf("%s's 2-day marketdata.RSI closed at %.1f, a sharp short-term oversold reading, while trading above its 200-day average", s.Ticker, r2),
+				Reason:        fmt.Sprintf("%s's 2-day RSI closed at %.1f, a sharp short-term oversold reading, while trading above its 200-day average", s.Ticker, r2),
 				TriggeredRule: "rsi2_entry"})
 			heldCount++
 		}
@@ -423,12 +478,12 @@ func MagicFormula(ctx StrategyContext) StrategyResult {
 			TriggeredRule: "magic_formula_entry"})
 	}
 	for sym := range ctx.CurrentPositions {
-		if !selected[sym] && inUniverse(ctx.Universe, sym) {
+		if !selected[sym] && ctx.CanExit(sym) {
 			targets = append(targets, TargetPosition{Symbol: sym, TargetWeight: 0,
 				Reason: "Fell out of the Magic Formula top ranking at the annual rebalance", TriggeredRule: "magic_formula_exit"})
 		}
 	}
-	return StrategyResult{Targets: targets, RebalanceIntervalMinutes: ctx.Config.Int("rebalanceMinutes", 480)}
+	return StrategyResult{Targets: targets, RebalanceIntervalMinutes: ctx.Config.Int("rebalanceMinutes", RebalanceAnnually)}
 }
 
 // -----------------------------------------------------------------------------
@@ -479,12 +534,12 @@ func PiotroskiFScoreStrategy(ctx StrategyContext) StrategyResult {
 			TriggeredRule: "piotroski_entry"})
 	}
 	for sym := range ctx.CurrentPositions {
-		if !selected[sym] && inUniverse(ctx.Universe, sym) {
+		if !selected[sym] && ctx.CanExit(sym) {
 			targets = append(targets, TargetPosition{Symbol: sym, TargetWeight: 0,
 				Reason: "No longer in the cheap-and-improving value+quality universe at the annual rebalance", TriggeredRule: "piotroski_exit"})
 		}
 	}
-	return StrategyResult{Targets: targets, RebalanceIntervalMinutes: ctx.Config.Int("rebalanceMinutes", 480)}
+	return StrategyResult{Targets: targets, RebalanceIntervalMinutes: ctx.Config.Int("rebalanceMinutes", RebalanceAnnually)}
 }
 
 // -----------------------------------------------------------------------------
@@ -574,7 +629,7 @@ func SectorRotation(ctx StrategyContext) StrategyResult {
 		for rank, r := range ranked {
 			selected[r.ticker] = true
 			targets = append(targets, TargetPosition{Symbol: r.ticker, TargetWeight: perStock,
-				Reason: fmt.Sprintf("%s sector ranked in the top %d by combined 3-/6-month relative return (avg +%.1f%%), and %s is the #%d strongest name within it (+%.1f%%)",
+				Reason: fmt.Sprintf("%s sector ranked in the top %d by combined 3-/6-month relative return (avg %+.1f%%), and %s is the #%d strongest name within it (%+.1f%%)",
 					sc.sector, topK, sc.score, r.ticker, rank+1, r.score),
 				TriggeredRule: "sector_rotation_entry",
 				Features: map[string]float64{
@@ -586,12 +641,12 @@ func SectorRotation(ctx StrategyContext) StrategyResult {
 		}
 	}
 	for sym := range ctx.CurrentPositions {
-		if !selected[sym] && inUniverse(ctx.Universe, sym) {
+		if !selected[sym] && ctx.CanExit(sym) {
 			targets = append(targets, TargetPosition{Symbol: sym, TargetWeight: 0,
 				Reason: "This position's sector fell out of the top-ranked leadership group at this month's rebalance", TriggeredRule: "sector_rotation_exit"})
 		}
 	}
-	return StrategyResult{Targets: targets, RebalanceIntervalMinutes: ctx.Config.Int("rebalanceMinutes", 60)}
+	return StrategyResult{Targets: targets, RebalanceIntervalMinutes: ctx.Config.Int("rebalanceMinutes", RebalanceMonthly)}
 }
 
 // -----------------------------------------------------------------------------
@@ -640,12 +695,12 @@ func LowVolatilityFactor(ctx StrategyContext) StrategyResult {
 			TriggeredRule: "low_vol_entry"})
 	}
 	for sym := range ctx.CurrentPositions {
-		if !selected[sym] && inUniverse(ctx.Universe, sym) {
+		if !selected[sym] && ctx.CanExit(sym) {
 			targets = append(targets, TargetPosition{Symbol: sym, TargetWeight: 0,
 				Reason: "No longer in the low-volatility basket at this rebalance", TriggeredRule: "low_vol_exit"})
 		}
 	}
-	return StrategyResult{Targets: targets, RebalanceIntervalMinutes: ctx.Config.Int("rebalanceMinutes", 120)}
+	return StrategyResult{Targets: targets, RebalanceIntervalMinutes: ctx.Config.Int("rebalanceMinutes", RebalanceQuarterly)}
 }
 
 // -----------------------------------------------------------------------------
@@ -654,28 +709,42 @@ func LowVolatilityFactor(ctx StrategyContext) StrategyResult {
 func DualMomentumGEM(ctx StrategyContext) StrategyResult {
 	domestic := ctx.Candles[marketdata.AssetDomesticEquity]
 	intl := ctx.Candles[marketdata.AssetIntlEquity]
-	safe := ctx.Candles[marketdata.AssetCash]
-	if len(domestic) < 253 || len(intl) < 253 || len(safe) < 253 {
-		return StrategyResult{RebalanceIntervalMinutes: 240}
+	if len(domestic) < 253 || len(intl) < 253 {
+		return StrategyResult{RebalanceIntervalMinutes: ctx.Config.Int("rebalanceMinutes", RebalanceMonthly)}
 	}
 
 	domRet := marketdata.TrailingReturn(marketdata.Closes(domestic), 252, 0)
 	intlRet := marketdata.TrailingReturn(marketdata.Closes(intl), 252, 0)
-	safeRet := marketdata.TrailingReturn(marketdata.Closes(safe), 252, 0)
+
+	// The absolute-momentum hurdle is an explicit short-rate assumption, NOT
+	// the cash sleeve's own trailing price return.
+	//
+	// AssetCash maps to LIQUIDBEES, whose NAV is pinned near Rs.1000 and
+	// which pays its yield out as additional dividend UNITS rather than price
+	// appreciation -- so its trailing 12-month PRICE return is approximately
+	// 0.00% by construction (marketdata/assets.go documents this, verified at
+	// 1000.00 -> 999.99 over a year). Comparing equity returns against that
+	// meant the risk-off filter was effectively "is equity beating zero"
+	// rather than "is equity beating cash", so GEM stayed invested through
+	// any period where equities merely underperformed the ~6-7% short rate --
+	// which is precisely the regime the absolute-momentum leg exists to sit
+	// out. Antonacci's own formulation compares against T-bills, i.e. a real
+	// short rate, which is what this now does.
+	hurdlePct := ctx.Config.Float("riskFreeAnnualPct", DefaultRiskFreeAnnualPct)
 
 	var chosen, reason, rule string
 	switch {
-	case domRet <= safeRet && intlRet <= safeRet:
+	case domRet <= hurdlePct && intlRet <= hurdlePct:
 		chosen = marketdata.AssetCash
-		reason = fmt.Sprintf("Neither domestic (+%.1f%%) nor international equity (+%.1f%%) is beating cash/safety (+%.1f%%) over the trailing 12 months -- absolute momentum filter says risk off", domRet, intlRet, safeRet)
+		reason = fmt.Sprintf("Neither domestic (%+.1f%%) nor international equity (%+.1f%%) beat the %.1f%% cash hurdle over the trailing 12 months -- absolute momentum filter says risk off", domRet, intlRet, hurdlePct)
 		rule = "gem_risk_off"
 	case domRet >= intlRet:
 		chosen = marketdata.AssetDomesticEquity
-		reason = fmt.Sprintf("Domestic equity's trailing 12-month return (+%.1f%%) leads international equity (+%.1f%%) and is positive", domRet, intlRet)
+		reason = fmt.Sprintf("Domestic equity's trailing 12-month return (%+.1f%%) leads international equity (%+.1f%%) and clears the %.1f%% cash hurdle", domRet, intlRet, hurdlePct)
 		rule = "gem_domestic"
 	default:
 		chosen = marketdata.AssetIntlEquity
-		reason = fmt.Sprintf("International equity's trailing 12-month return (+%.1f%%) leads domestic equity (+%.1f%%) and is positive", intlRet, domRet)
+		reason = fmt.Sprintf("International equity's trailing 12-month return (%+.1f%%) leads domestic equity (%+.1f%%) and clears the %.1f%% cash hurdle", intlRet, domRet, hurdlePct)
 		rule = "gem_international"
 	}
 
@@ -687,7 +756,7 @@ func DualMomentumGEM(ctx StrategyContext) StrategyResult {
 		}
 		targets = append(targets, TargetPosition{Symbol: key, TargetWeight: w, Reason: reason, TriggeredRule: rule})
 	}
-	return StrategyResult{Targets: targets, RebalanceIntervalMinutes: ctx.Config.Int("rebalanceMinutes", 240)}
+	return StrategyResult{Targets: targets, RebalanceIntervalMinutes: ctx.Config.Int("rebalanceMinutes", RebalanceMonthly)}
 }
 
 // -----------------------------------------------------------------------------
@@ -731,5 +800,5 @@ func PermanentPortfolio(ctx StrategyContext) StrategyResult {
 			targets = append(targets, TargetPosition{Symbol: sym, TargetWeight: w, Reason: reason, TriggeredRule: "permanent_portfolio_rebalance"})
 		}
 	}
-	return StrategyResult{Targets: targets, RebalanceIntervalMinutes: ctx.Config.Int("rebalanceMinutes", 360)}
+	return StrategyResult{Targets: targets, RebalanceIntervalMinutes: ctx.Config.Int("rebalanceMinutes", RebalanceQuarterly)}
 }

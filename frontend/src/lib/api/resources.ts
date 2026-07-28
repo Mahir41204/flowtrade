@@ -106,8 +106,21 @@ export const authApi = {
     return data.user;
   },
 
-  logout() {
-    tokenStore.clear();
+  /**
+   * Signs out everywhere. Calls the server so the token is actually REVOKED
+   * (see auth.Claims.TokenVersion) rather than merely forgotten locally --
+   * clearing localStorage does nothing to a token someone else has already
+   * copied. Local state is cleared regardless of whether the call succeeds,
+   * since the user's intent to be logged out shouldn't depend on the network.
+   */
+  async logout() {
+    try {
+      await apiRequest<{ success: boolean }>("/api/auth/logout", { method: "POST" });
+    } catch {
+      // Already expired, or offline. Clearing locally is still correct.
+    } finally {
+      tokenStore.clear();
+    }
   },
 
   isAuthenticated() {
@@ -139,14 +152,16 @@ export const userApi = {
     email_address: string;
     webhook_enabled: boolean;
     webhook_url: string;
-  }) => apiRequest<AlertPreferences>("/api/user/alert-preferences", { method: "POST", body: input }),
+  }) =>
+    apiRequest<AlertPreferences>("/api/user/alert-preferences", { method: "POST", body: input }),
 
   reportPreferences: () => apiRequest<ReportPreferences>("/api/user/report-preferences"),
   updateReportPreferences: (input: {
     daily_enabled: boolean;
     weekly_enabled: boolean;
     monthly_enabled: boolean;
-  }) => apiRequest<ReportPreferences>("/api/user/report-preferences", { method: "POST", body: input }),
+  }) =>
+    apiRequest<ReportPreferences>("/api/user/report-preferences", { method: "POST", body: input }),
 };
 
 export const reportsApi = {
@@ -176,8 +191,11 @@ export const portfoliosApi = {
 };
 
 export const positionsApi = {
-  list: (portfolioId?: string) =>
-    apiRequest<Position[]>("/api/positions", { query: { portfolio_id: portfolioId } }),
+  /** Filter by `mode` to keep a paper book and a live-sim book apart -- without it the response mixes every mode into one list. */
+  list: (opts: { portfolioId?: string; mode?: string } = {}) =>
+    apiRequest<Position[]>("/api/positions", {
+      query: { portfolio_id: opts.portfolioId, mode: opts.mode },
+    }),
 };
 
 /** Motilal Oswal login fields, captured in-app (never env vars) -- see
@@ -275,7 +293,10 @@ export const strategiesApi = {
     strategy_ids: string[];
     weights: number[];
     is_public: boolean;
-  }) => apiRequest<Strategy>("/api/strategies/blend", { method: "POST", body: input }).then(mapStrategy),
+  }) =>
+    apiRequest<Strategy>("/api/strategies/blend", { method: "POST", body: input }).then(
+      mapStrategy,
+    ),
   shadowStatus: (id: string) => apiRequest<ShadowStatus>(`/api/strategies/${id}/shadow-status`),
   favorites: () => apiRequest<UserStrategyFavorite[]>("/api/strategies/favorites"),
   toggleFavorite: (strategyId: string) =>
@@ -315,8 +336,25 @@ export const automationsApi = {
         risk_config: input.risk_config ? JSON.stringify(input.risk_config) : undefined,
       },
     }).then(mapAutomation),
-  updateStatus: (id: string, status: "running" | "paused" | "stopped") =>
-    apiRequest<Automation>(`/api/automations/${id}/status`, { method: "PATCH", body: { status } }),
+  /**
+   * Change an automation's status. `closePositions` liquidates whatever it
+   * still holds as part of stopping it -- opt-in, because "stop trading but
+   * leave me the shares" is an equally valid intent and must not be assumed.
+   * Returns 207 with `close_error` when the status changed but the
+   * liquidation didn't (e.g. live positions, which are never auto-sold).
+   */
+  updateStatus: (id: string, status: "running" | "paused" | "stopped", closePositions = false) =>
+    apiRequest<{ automation: Automation; positions_closed: number; close_error?: string }>(
+      `/api/automations/${id}/status`,
+      { method: "PATCH", body: { status, close_positions: closePositions } },
+    ),
+  updateCapital: (id: string, capital: number) =>
+    apiRequest<Automation>(`/api/automations/${id}/capital`, {
+      method: "PATCH",
+      body: { capital },
+    }).then(mapAutomation),
+  remove: (id: string) =>
+    apiRequest<{ success: boolean }>(`/api/automations/${id}`, { method: "DELETE" }),
 };
 
 export const tradesApi = {

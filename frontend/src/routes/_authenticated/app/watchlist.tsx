@@ -1,7 +1,7 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { watchlistApi, marketApi } from "@/lib/api/resources";
+import { watchlistApi, marketApi, positionsApi } from "@/lib/api/resources";
 import { ApiError } from "@/lib/api/http";
 import { useAuthUser } from "@/lib/use-auth";
 import { PageBody, PageHeader, Section, Empty } from "@/components/rf/primitives";
@@ -26,12 +26,26 @@ function Watchlist() {
   const [search, setSearch] = useState("");
   const [selected, setSelected] = useState<string | null>(null);
   const [adding, setAdding] = useState<string | null>(null);
+  const [confirmRemove, setConfirmRemove] = useState<string | null>(null);
 
   const { data: items } = useQuery({
     queryKey: ["watchlist", user?.id],
     queryFn: () => watchlistApi.list(),
     enabled: !!user,
   });
+
+  // Open positions, so removal can warn when a symbol is actually held. The
+  // watchlist is also the trading universe (see engine.ResolveUniverse), so
+  // removing a symbol you hold takes it out of what your strategies consider
+  // -- and the position keeps existing regardless.
+  const { data: positions } = useQuery({
+    queryKey: ["positions", user?.id],
+    queryFn: () => positionsApi.list(),
+    enabled: !!user,
+  });
+  const heldSymbols = new Set(
+    (positions ?? []).filter((p) => Number(p.qty) > 0).map((p) => p.symbol),
+  );
 
   const symbols = (items ?? []).map((i) => i.symbol);
   const { data: quotes } = useQuery({
@@ -78,8 +92,10 @@ function Watchlist() {
   async function remove(symbol: string) {
     await watchlistApi.remove(symbol);
     qc.invalidateQueries({ queryKey: ["watchlist", user?.id] });
+    qc.invalidateQueries({ queryKey: ["positions", user?.id] });
     if (selected === symbol) setSelected(null);
-    toast.success(`${symbol} removed`);
+    setConfirmRemove(null);
+    toast.success(`${symbol} removed from your watchlist and trading universe`);
   }
 
   const anyLive = Object.values(quotes ?? {}).some((q) => q.source === "live");
@@ -88,7 +104,7 @@ function Watchlist() {
     <>
       <PageHeader
         title="Watchlist"
-        subtitle="Quick access to the stocks you're tracking, with live prices."
+        subtitle="The stocks you're tracking -- and the pool your deployed strategies are allowed to trade."
         actions={
           <span
             className={cn(
@@ -105,111 +121,116 @@ function Watchlist() {
         <div className="grid gap-6 lg:grid-cols-3">
           <div className="lg:col-span-2">
             <Section title={`Tracked symbols (${(items ?? []).length})`}>
-          {items && items.length > 0 ? (
-            <div className="divide-y divide-border">
-              {items.map((item) => {
-                const q = quotes?.[item.symbol];
-                const isSelected = selected === item.symbol;
-                return (
-                  <div key={item.id}>
-                    <button
-                      onClick={() => setSelected(isSelected ? null : item.symbol)}
-                      className={cn(
-                        "grid w-full grid-cols-[1fr_auto_auto_auto] items-center gap-4 px-5 py-4 text-left transition-colors hover:bg-surface-2",
-                        isSelected && "bg-surface-2",
-                      )}
-                    >
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-2">
-                          <Star className="h-3.5 w-3.5 fill-primary text-primary" />
-                          <p className="font-medium">{item.symbol}</p>
-                          <span className="rounded-full border border-border bg-surface px-1.5 py-0.5 text-[10px] text-muted-foreground">
-                            {item.sector}
-                          </span>
-                        </div>
-                        <p className="truncate text-xs text-muted-foreground">
-                          {item.name}
-                          {item.notes && <> · {item.notes}</>}
-                        </p>
-                      </div>
-                      <div className="hidden w-28 md:block">
-                        <LivePriceSpark symbol={item.symbol} height={32} points={24} />
-                      </div>
-                      <div className="text-right">
-                        <p className="num font-medium">{q ? `₹${q.price.toFixed(2)}` : "—"}</p>
-                        {q && (
-                          <p
-                            className={cn(
-                              "num text-xs",
-                              q.change_percent >= 0 ? "text-success" : "text-destructive",
-                            )}
-                          >
-                            {pct(q.change_percent)}
-                          </p>
-                        )}
-                      </div>
-                      <Button
-                        variant="ghost"
-                        size="icon"
-                        className="h-8 w-8"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          remove(item.symbol);
-                        }}
-                        aria-label={`Remove ${item.symbol}`}
-                      >
-                        <Trash2 className="h-4 w-4 text-destructive" />
-                      </Button>
-                    </button>
-
-                    {isSelected && (
-                      <div className="border-t border-border bg-surface/40 p-4">
-                        <div className="mb-3 flex flex-wrap items-center gap-4 text-xs text-muted-foreground">
-                          {q && (
-                            <>
-                              <span>
-                                Open{" "}
-                                <span className="num text-foreground">₹{q.open.toFixed(2)}</span>
+              {items && items.length > 0 ? (
+                <div className="divide-y divide-border">
+                  {items.map((item) => {
+                    const q = quotes?.[item.symbol];
+                    const isSelected = selected === item.symbol;
+                    return (
+                      <div key={item.id}>
+                        <button
+                          onClick={() => setSelected(isSelected ? null : item.symbol)}
+                          className={cn(
+                            "grid w-full grid-cols-[1fr_auto_auto_auto] items-center gap-4 px-5 py-4 text-left transition-colors hover:bg-surface-2",
+                            isSelected && "bg-surface-2",
+                          )}
+                        >
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-2">
+                              <Star className="h-3.5 w-3.5 fill-primary text-primary" />
+                              <p className="font-medium">{item.symbol}</p>
+                              <span className="rounded-full border border-border bg-surface px-1.5 py-0.5 text-[10px] text-muted-foreground">
+                                {item.sector}
                               </span>
-                              <span>
-                                High{" "}
-                                <span className="num text-foreground">₹{q.high.toFixed(2)}</span>
-                              </span>
-                              <span>
-                                Low <span className="num text-foreground">₹{q.low.toFixed(2)}</span>
-                              </span>
-                              <span>
-                                Prev close{" "}
-                                <span className="num text-foreground">
-                                  ₹{q.previous_close.toFixed(2)}
-                                </span>
-                              </span>
-                              <span
+                            </div>
+                            <p className="truncate text-xs text-muted-foreground">
+                              {item.name}
+                              {item.notes && <> · {item.notes}</>}
+                            </p>
+                          </div>
+                          <div className="hidden w-28 md:block">
+                            <LivePriceSpark symbol={item.symbol} height={32} points={24} />
+                          </div>
+                          <div className="text-right">
+                            <p className="num font-medium">{q ? `₹${q.price.toFixed(2)}` : "—"}</p>
+                            {q && (
+                              <p
                                 className={cn(
-                                  "rounded-full px-2 py-0.5",
-                                  q.source === "live"
-                                    ? "bg-success/10 text-success"
-                                    : "bg-muted text-muted-foreground",
+                                  "num text-xs",
+                                  q.change_percent >= 0 ? "text-success" : "text-destructive",
                                 )}
                               >
-                                {q.source === "live" ? "Live" : "Simulated"}
-                              </span>
-                            </>
-                          )}
-                        </div>
-                        <LivePriceChart symbol={item.symbol} height={260} />
+                                {pct(q.change_percent)}
+                              </p>
+                            )}
+                          </div>
+                          <Button
+                            variant="ghost"
+                            size="icon"
+                            className="h-8 w-8"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setConfirmRemove(item.symbol);
+                            }}
+                            aria-label={`Remove ${item.symbol}`}
+                          >
+                            <Trash2 className="h-4 w-4 text-destructive" />
+                          </Button>
+                        </button>
+
+                        {isSelected && (
+                          <div className="border-t border-border bg-surface/40 p-4">
+                            <div className="mb-3 flex flex-wrap items-center gap-4 text-xs text-muted-foreground">
+                              {q && (
+                                <>
+                                  <span>
+                                    Open{" "}
+                                    <span className="num text-foreground">
+                                      ₹{q.open.toFixed(2)}
+                                    </span>
+                                  </span>
+                                  <span>
+                                    High{" "}
+                                    <span className="num text-foreground">
+                                      ₹{q.high.toFixed(2)}
+                                    </span>
+                                  </span>
+                                  <span>
+                                    Low{" "}
+                                    <span className="num text-foreground">₹{q.low.toFixed(2)}</span>
+                                  </span>
+                                  <span>
+                                    Prev close{" "}
+                                    <span className="num text-foreground">
+                                      ₹{q.previous_close.toFixed(2)}
+                                    </span>
+                                  </span>
+                                  <span
+                                    className={cn(
+                                      "rounded-full px-2 py-0.5",
+                                      q.source === "live"
+                                        ? "bg-success/10 text-success"
+                                        : "bg-muted text-muted-foreground",
+                                    )}
+                                  >
+                                    {q.source === "live" ? "Live" : "Simulated"}
+                                  </span>
+                                </>
+                              )}
+                            </div>
+                            <LivePriceChart symbol={item.symbol} height={260} />
+                          </div>
+                        )}
                       </div>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          ) : (
-            <Empty
-              title="Your watchlist is empty"
-              body="Add NSE symbols from the list on the right to keep an eye on them."
-            />
-          )}
+                    );
+                  })}
+                </div>
+              ) : (
+                <Empty
+                  title="Your watchlist is empty"
+                  body="Add NSE symbols from the list on the right to keep an eye on them."
+                />
+              )}
             </Section>
           </div>
 
@@ -267,6 +288,47 @@ function Watchlist() {
           </div>
         </div>
       </PageBody>
+
+      {/* Removal used to be one unconfirmed click on a page framed as "the
+          stocks you're tracking". It is not just a display change: the
+          watchlist IS the trading universe (engine.ResolveUniverse), so
+          removing a symbol takes it out of what every deployed strategy
+          considers. Any position in it stays open and the strategy that
+          opened it can no longer rebalance out of it -- only an explicit
+          manual sell, or resuming coverage by re-adding it, will close it. */}
+      {confirmRemove && (
+        <div className="fixed inset-0 z-50 grid place-items-center bg-black/60 p-4">
+          <div className="w-full max-w-md rounded-xl border border-border bg-card p-6">
+            <h2 className="text-lg font-medium">Remove {confirmRemove}?</h2>
+            <p className="mt-2 text-sm text-muted-foreground">
+              Your watchlist is also the pool your deployed strategies trade from. Removing{" "}
+              {confirmRemove} stops every automation from considering it.
+            </p>
+            {heldSymbols.has(confirmRemove) && (
+              <div className="mt-3 rounded-md border border-warning/30 bg-warning/5 p-3 text-xs text-warning">
+                <p className="font-medium">You currently hold {confirmRemove}.</p>
+                <p className="mt-1">
+                  The position stays open, but your strategies will no longer rebalance out of it.
+                  Close it from the Manual Trade page first if you don't want to keep it, or leave{" "}
+                  {confirmRemove} on the watchlist so the strategy can manage its own exit.
+                </p>
+              </div>
+            )}
+            <div className="mt-5 flex justify-end gap-2">
+              <Button variant="ghost" size="sm" onClick={() => setConfirmRemove(null)}>
+                Cancel
+              </Button>
+              <Button
+                size="sm"
+                className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+                onClick={() => remove(confirmRemove)}
+              >
+                Remove anyway
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
     </>
   );
 }

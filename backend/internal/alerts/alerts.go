@@ -14,7 +14,6 @@ import (
 	"net/http"
 	"net/smtp"
 	"net/textproto"
-	"net/url"
 	"ruleforge/internal/config"
 	"ruleforge/internal/database"
 	"ruleforge/internal/models"
@@ -152,15 +151,16 @@ type webhookPayload struct {
 	CreatedAt time.Time `json:"created_at"`
 }
 
-// SendWebhook POSTs a JSON payload to the given URL. Rejects anything that
-// isn't a well-formed http(s) URL up front (the same check runs at
-// preference-save time in api/handlers/alerts.go, but is re-checked here
-// too since the URL is user-supplied and preferences can be edited between
-// validation and delivery).
+// SendWebhook POSTs a JSON payload to the given URL.
+//
+// The URL is re-validated here, not just at preference-save time: it is
+// user-supplied, preferences can be edited between validation and delivery,
+// and (more to the point) the DNS record behind an already-saved hostname can
+// change at any moment. See ValidateWebhookURL for what is being defended
+// against.
 func SendWebhook(rawURL string, n models.Notification) error {
-	u, err := url.Parse(rawURL)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
-		return fmt.Errorf("alerts: invalid webhook URL")
+	if _, err := ValidateWebhookURL(rawURL); err != nil {
+		return fmt.Errorf("alerts: refusing to call webhook: %w", err)
 	}
 
 	payload := webhookPayload{Kind: n.Kind, Title: n.Title, Body: n.Body, CreatedAt: n.CreatedAt}
@@ -169,14 +169,14 @@ func SendWebhook(rawURL string, n models.Notification) error {
 		return err
 	}
 
-	client := &http.Client{Timeout: webhookTimeout}
 	req, err := http.NewRequest(http.MethodPost, rawURL, bytes.NewReader(body))
 	if err != nil {
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("User-Agent", "RuleForge-Webhook/1.0")
 
-	resp, err := client.Do(req)
+	resp, err := webhookClient.Do(req)
 	if err != nil {
 		return err
 	}

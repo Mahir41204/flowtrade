@@ -1,0 +1,223 @@
+// Package ledger owns every write to the simulated books -- Portfolio cash,
+// Position quantity, and the marked-to-market valuation derived from them.
+//
+// It exists because two separate code paths (internal/engine's tick loop and
+// api/handlers/manual_trade.go) each implemented the same buy/sell arithmetic
+// by hand, and both did it unsafely:
+//
+//   - Neither used a transaction. Each read the Portfolio row, mutated the
+//     struct in memory, and called Save(), which writes ALL columns. The
+//     engine held its copy across an entire tick's order loop while a manual
+//     trade could be doing the same thing concurrently, so whichever wrote
+//     last silently discarded the other's cash movement. That is money
+//     created or destroyed by a race, on the ledger that every risk
+//     percentage is computed against.
+//
+//   - Their arithmetic had drifted apart. On a sell the engine did
+//     EquityValue = max(0, EquityValue - qty*avgCost) while manual_trade did
+//     an if/else around the same expression; neither ever revalued the book
+//     at market, so "equity" was a running cost-basis total that only moved
+//     when something was traded.
+//
+// Everything here runs inside one transaction with the portfolio row locked
+// FOR UPDATE, and the portfolio's valuation is RECOMPUTED from its positions
+// rather than incrementally adjusted, so it cannot accumulate drift.
+package ledger
+
+import (
+	"errors"
+	"fmt"
+	"ruleforge/internal/database"
+	"ruleforge/internal/models"
+
+	"github.com/google/uuid"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
+)
+
+var (
+	// ErrInsufficientCash means the buy would overdraw the account. Leverage
+	// is 0x by policy (see risk.CheckExposure), so this is a hard stop rather
+	// than a margin call.
+	ErrInsufficientCash = errors.New("ledger: insufficient cash")
+	// ErrInsufficientPosition means the sell exceeds what is held. Short
+	// positions are not permitted.
+	ErrInsufficientPosition = errors.New("ledger: insufficient position")
+	// ErrPortfolioMissing means no portfolio row exists for this (user, mode).
+	ErrPortfolioMissing = errors.New("ledger: portfolio not found")
+)
+
+// Fill is one simulated execution to apply.
+type Fill struct {
+	UserID uuid.UUID
+	Mode   string
+	Symbol string
+	Side   string // "buy" | "sell"
+	Qty    float64
+	Price  float64
+	// PriceOf values the REST of the book after the fill, so the portfolio's
+	// EquityValue comes back marked to market rather than at cost. Callers in
+	// the tick loop pass a lookup over the candles they already hold. A
+	// symbol it can't price is held at its average cost -- unknown, not
+	// assumed worthless.
+	PriceOf func(symbol string) float64
+}
+
+// Result reports the post-fill state.
+type Result struct {
+	Portfolio models.Portfolio
+	Position  models.Position
+	// PositionClosed is true when the sell took the holding to zero and the
+	// row was deleted.
+	PositionClosed bool
+	// RealizedPnL is non-zero only on a sell.
+	RealizedPnL float64
+}
+
+// ApplyFill applies one execution atomically: locks the portfolio, adjusts
+// the position, moves cash, and revalues the whole book — all or nothing.
+func ApplyFill(f Fill) (Result, error) {
+	var out Result
+	if f.Qty <= 0 || f.Price <= 0 {
+		return out, fmt.Errorf("ledger: qty and price must be positive (got qty=%v price=%v)", f.Qty, f.Price)
+	}
+
+	err := database.DB.Transaction(func(tx *gorm.DB) error {
+		var portfolio models.Portfolio
+		// FOR UPDATE serializes concurrent fills against the same portfolio.
+		// Every other reader of this row inside a transaction blocks until
+		// this one commits, which is what makes the read-modify-write below
+		// safe against the engine tick and a manual order racing.
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where("user_id = ? AND mode = ?", f.UserID, f.Mode).
+			First(&portfolio).Error; err != nil {
+			return ErrPortfolioMissing
+		}
+
+		var pos models.Position
+		held := tx.Where("portfolio_id = ? AND symbol = ?", portfolio.ID, f.Symbol).First(&pos).Error == nil
+
+		notional := f.Qty * f.Price
+
+		switch f.Side {
+		case "buy":
+			if notional > portfolio.Cash {
+				return fmt.Errorf("%w: order needs Rs.%.2f, balance is Rs.%.2f", ErrInsufficientCash, notional, portfolio.Cash)
+			}
+			if held {
+				newQty := pos.Qty + f.Qty
+				pos.AvgCost = (pos.Qty*pos.AvgCost + notional) / newQty
+				pos.Qty = newQty
+				if err := tx.Save(&pos).Error; err != nil {
+					return err
+				}
+			} else {
+				pos = models.Position{
+					ID: uuid.New(), PortfolioID: portfolio.ID, UserID: f.UserID,
+					Mode: f.Mode, Symbol: f.Symbol, Qty: f.Qty, AvgCost: f.Price,
+				}
+				if err := tx.Create(&pos).Error; err != nil {
+					return err
+				}
+			}
+			portfolio.Cash -= notional
+
+		case "sell":
+			if !held || pos.Qty < f.Qty-1e-9 {
+				have := 0.0
+				if held {
+					have = pos.Qty
+				}
+				return fmt.Errorf("%w: selling %.4f of %s but only %.4f held", ErrInsufficientPosition, f.Qty, f.Symbol, have)
+			}
+			out.RealizedPnL = (f.Price - pos.AvgCost) * f.Qty
+			remaining := pos.Qty - f.Qty
+			if remaining <= 1e-9 {
+				if err := tx.Delete(&pos).Error; err != nil {
+					return err
+				}
+				out.PositionClosed = true
+			} else {
+				pos.Qty = remaining // AvgCost is unchanged by a partial sale
+				if err := tx.Save(&pos).Error; err != nil {
+					return err
+				}
+			}
+			portfolio.Cash += notional
+
+		default:
+			return fmt.Errorf("ledger: unknown side %q", f.Side)
+		}
+
+		equity, basis, err := revalue(tx, portfolio.ID, f.PriceOf)
+		if err != nil {
+			return err
+		}
+		portfolio.EquityValue = equity
+		portfolio.CostBasis = basis
+		portfolio.Version++
+
+		if err := tx.Save(&portfolio).Error; err != nil {
+			return err
+		}
+		out.Portfolio = portfolio
+		out.Position = pos
+		return nil
+	})
+
+	return out, err
+}
+
+// Revalue marks a portfolio to market without trading: recomputes
+// EquityValue and CostBasis from its current positions. Called every engine
+// tick so a portfolio's value tracks the market even when nothing is being
+// traded -- without it, "portfolio value" only ever changed at the moment of
+// a fill.
+func Revalue(portfolioID uuid.UUID, priceOf func(string) float64) error {
+	return database.DB.Transaction(func(tx *gorm.DB) error {
+		var portfolio models.Portfolio
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+			First(&portfolio, "id = ?", portfolioID).Error; err != nil {
+			return err
+		}
+		equity, basis, err := revalue(tx, portfolioID, priceOf)
+		if err != nil {
+			return err
+		}
+		if equity == portfolio.EquityValue && basis == portfolio.CostBasis {
+			return nil // nothing moved; skip the write
+		}
+		return tx.Model(&models.Portfolio{}).Where("id = ?", portfolioID).
+			Updates(map[string]any{
+				"equity_value": equity,
+				"cost_basis":   basis,
+				"version":      portfolio.Version + 1,
+			}).Error
+	})
+}
+
+// revalue totals a portfolio's positions at market and at cost. Must be
+// called inside the caller's transaction.
+func revalue(tx *gorm.DB, portfolioID uuid.UUID, priceOf func(string) float64) (equity, costBasis float64, err error) {
+	var positions []models.Position
+	if err := tx.Where("portfolio_id = ?", portfolioID).Find(&positions).Error; err != nil {
+		return 0, 0, err
+	}
+	for _, p := range positions {
+		costBasis += p.Qty * p.AvgCost
+
+		price := 0.0
+		if priceOf != nil {
+			price = priceOf(p.Symbol)
+		}
+		if price <= 0 {
+			// No usable price: carry the position at cost. Valuing it at zero
+			// would manufacture a total loss out of a data gap, which is the
+			// same failure mode engine.checkDataGate exists to prevent at the
+			// signal level.
+			price = p.AvgCost
+		}
+		equity += p.Qty * price
+	}
+	return equity, costBasis, nil
+}

@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"net/http"
+	"ruleforge/internal/audit"
 	"ruleforge/internal/database"
 	"ruleforge/internal/models"
 	"ruleforge/internal/risk"
@@ -77,10 +78,34 @@ func (h *RiskHandler) UpdateSettings(c *gin.Context) {
 		KillSwitch:                    req.KillSwitch,
 	}
 
+	var previous models.RiskSetting
+	hadPrevious := database.DB.Where("user_id = ?", userID).First(&previous).Error == nil
+
 	if err := database.DB.Save(&updates).Error; err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to update risk settings"})
 		return
 	}
+
+	// Audited: "the daily loss cap was raised to 20% an hour before the loss"
+	// is exactly the question an incident review has to be able to answer, and
+	// changes to these limits previously left no trace at all. The kill switch
+	// in particular is a safety control whose state history matters.
+	entry := audit.Entry{
+		Action: audit.ActionRiskSettingsUpdate, TargetType: "risk_settings", TargetID: updates.UserID.String(),
+		Summary: "risk limits updated",
+		After:   updates,
+	}
+	if hadPrevious {
+		entry.Before = previous
+		if previous.KillSwitch != updates.KillSwitch {
+			state := "disengaged"
+			if updates.KillSwitch {
+				state = "ENGAGED"
+			}
+			entry.Summary = "kill switch " + state
+		}
+	}
+	audit.Record(c, entry)
 
 	c.JSON(http.StatusOK, updates)
 }

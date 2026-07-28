@@ -3,9 +3,8 @@ package engine
 import (
 	"encoding/json"
 	"fmt"
-	"math"
-	"math/rand"
 	"ruleforge/internal/database"
+	"ruleforge/internal/ledger"
 	"ruleforge/internal/marketdata"
 	"ruleforge/internal/marketfeed"
 	"ruleforge/internal/models"
@@ -144,6 +143,13 @@ func buildUniverseCandles() map[string][]marketdata.Candle {
 	return out
 }
 
+// PriceSourceStoredBar / PriceSourceSynthetic name where a fill price came
+// from. Only the first is tradeable -- see referencePrice.
+const (
+	PriceSourceStoredBar = "stored_bar"
+	PriceSourceSynthetic = "synthetic"
+)
+
 // referencePrice returns the price a decision should be evaluated and filled
 // against: the most recent real close for the symbol.
 //
@@ -152,14 +158,42 @@ func buildUniverseCandles() map[string][]marketdata.Candle {
 // was still being booked at a fabricated price -- which makes recorded P&L,
 // and any slippage measured against it, meaningless. Falls back to the
 // synthetic price only when there's genuinely no bar (asset-class proxies on
-// a cold boot), and reports which happened so the journal can say so.
+// a cold boot), and reports which happened so callers can refuse to trade on
+// it -- see tradeablePrice.
 func referencePrice(candles []marketdata.Candle, symbol string, now time.Time) (price float64, source string, barTS *time.Time) {
 	if n := len(candles); n > 0 {
 		last := candles[n-1]
 		ts := time.UnixMilli(last.Ts).UTC()
-		return last.Close, "stored_bar", &ts
+		return last.Close, PriceSourceStoredBar, &ts
 	}
-	return marketdata.PriceAtAny(symbol, now.UnixMilli()), "synthetic", nil
+	return marketdata.PriceAtAny(symbol, now.UnixMilli()), PriceSourceSynthetic, nil
+}
+
+// tradeablePrice reports whether a reference price may be acted on.
+//
+// A synthetic price is a seeded random walk anchored to a hardcoded 2024 base
+// price. It is fine for keeping a chart from being blank on a cold boot and
+// completely unfit to size an order against: quantity is notional/price, so
+// an invented price produces an invented quantity, which on the live path is
+// a real order for real money whose size was decided by a PRNG. The data gate
+// (checkDataGate) only guarantees the universe as a WHOLE is healthy; an
+// individual symbol can still be missing, and this is the per-symbol guard
+// for that case.
+func tradeablePrice(price float64, source string) bool {
+	return price > 0 && source == PriceSourceStoredBar
+}
+
+// priceLookup builds the symbol->price function the ledger and the risk
+// engine's mark-to-market paths need, backed by the candles already loaded
+// for this tick so it costs no extra queries.
+func priceLookup(universeCandles map[string][]marketdata.Candle) func(string) float64 {
+	return func(symbol string) float64 {
+		candles, ok := universeCandles[symbol]
+		if !ok || len(candles) == 0 {
+			return 0
+		}
+		return candles[len(candles)-1].Close
+	}
 }
 
 // idempotencyKey builds a deterministic key for an engine-originated order.
@@ -283,6 +317,16 @@ func loadOrCreatePortfolio(auto models.Automation) (models.Portfolio, error) {
 
 func (s *SimulationRuntime) tick() {
 	var automations []models.Automation
+	// status IN (running, suspended) rather than just running: a SUSPENDED
+	// automation must keep being evaluated. Suspension is a drawdown circuit
+	// breaker, and risk.Validate already blocks every new entry for a
+	// suspended automation while letting exits through -- but only if the
+	// automation is still ticking. Filtering it out of the loop entirely (the
+	// previous behaviour) froze a drawn-down book with its stop-losses and
+	// rebalance-outs disabled, turning the control that fires BECAUSE the
+	// automation is losing money into the reason it can't stop losing it.
+	// "paused" and "stopped" are genuine user-initiated halts and stay excluded.
+	//
 	// mode != 'live' matters, not just filters noise: LiveRuntime (live.go)
 	// separately evaluates every "live" automation on its own 60s loop and
 	// places REAL broker orders for it. Without this exclusion, a "live"
@@ -297,16 +341,34 @@ func (s *SimulationRuntime) tick() {
 	// /cash for a live automation are never simulated locally"). paper and
 	// live_sim both stay on this simulated path; only real-money "live" is
 	// LiveRuntime's exclusively.
-	if err := database.DB.Preload("Strategy").Where("status = ? AND mode != ?", "running", "live").Find(&automations).Error; err != nil {
+	if err := database.DB.Preload("Strategy").
+		Where("status IN ? AND mode != ?",
+			[]string{models.AutomationRunning, models.AutomationSuspended}, "live").
+		Find(&automations).Error; err != nil {
 		s.logger.Error("Failed to fetch running automations", zap.Error(err))
-		return
-	}
-	if len(automations) == 0 {
 		return
 	}
 
 	universeCandles := buildUniverseCandles()
 	now := time.Now()
+	priceOf := priceLookup(universeCandles)
+
+	// Resting manual orders are worked FIRST, and unconditionally -- before
+	// the early return for "no automations", before the data and market
+	// gates. A user's limit order must be able to trigger (and, after the
+	// close, to expire) whether or not they happen to have any automation
+	// deployed, which is exactly the case those gates and that early return
+	// would otherwise skip. The worker applies its own market-open check for
+	// fills; expiry is deliberately outside it.
+	s.workRestingOrders(priceOf, now)
+
+	if len(automations) == 0 {
+		return
+	}
+
+	// Users whose equity should be snapshotted at the end of this tick --
+	// a set, so a user running several automations is recorded once.
+	snapshotUsers := make(map[uuid.UUID]struct{}, len(automations))
 
 	// Data gate, checked before the market gate: if the feed is broken there's
 	// nothing meaningful to evaluate, and letting strategies run on an empty
@@ -361,13 +423,30 @@ func (s *SimulationRuntime) tick() {
 		risk.ApplyRiskConfigOverrides(&riskSettings, auto.RiskConfig)
 
 		// Section 12.2 Step 5's trigger, computed ONCE per automation per
-		// tick (not once per signal) -- see internal/risk/gates.go.
-		suspended, suspendReason := risk.CheckAndUpdateSuspension(auto, riskSettings)
+		// tick (not once per signal) -- see internal/risk/gates.go. priceOf
+		// lets it value the automation's open book, so the drawdown it
+		// measures includes unrealized losses rather than only realized ones.
+		suspended, suspendReason := risk.CheckAndUpdateSuspension(auto, riskSettings, priceOf)
 
 		portfolio, err := loadOrCreatePortfolio(auto)
 		if err != nil {
 			s.logger.Error("failed to load/create portfolio", zap.Error(err))
 			continue
+		}
+
+		// Mark the book to market BEFORE any risk check reads it. Every limit
+		// in the engine is a percentage of portfolio value, and portfolio
+		// value was previously cash plus COST BASIS -- a number that only
+		// moved when something was traded. So the single-position cap, the
+		// sector cap, the cash-reserve floor, the allocation ceiling and the
+		// sizing model's equity base were all being computed against a
+		// portfolio value that ignored every market move since the position
+		// was opened.
+		if err := ledger.Revalue(portfolio.ID, priceOf); err != nil {
+			s.logger.Warn("failed to mark portfolio to market, evaluating against last known valuation",
+				zap.String("portfolio_id", portfolio.ID.String()), zap.Error(err))
+		} else if refreshed, err := reloadPortfolio(portfolio.ID); err == nil {
+			portfolio = refreshed
 		}
 
 		var positions []models.Position
@@ -388,6 +467,7 @@ func (s *SimulationRuntime) tick() {
 			Universe:         universe,
 			Candles:          universeCandles,
 			CurrentPositions: posMap,
+			Exitable:         exitableSymbols(auto.ID, posMap),
 			Config:           cfg,
 			Capital:          auto.Capital,
 			Now:              now,
@@ -526,14 +606,20 @@ func (s *SimulationRuntime) tick() {
 				continue
 			}
 
-			actedThisTick = true
-			if price <= 0 {
+			// A synthetic price is a seeded random walk, not a market price --
+			// filling against it would book a position whose size and P&L are
+			// both fiction. Refuse rather than trade on it; the collector will
+			// have real bars for this symbol shortly. See tradeablePrice.
+			if !tradeablePrice(price, priceSource) {
 				journal.Outcome = "noop"
-				journal.RiskReason = "no usable reference price"
+				journal.RiskReason = fmt.Sprintf(
+					"no real market price for %s yet (price source %q) -- skipping rather than trading against a synthetic series",
+					target.Symbol, priceSource)
 				recordDecision(journal)
 				continue
 			}
 
+			actedThisTick = true
 			riskEvalJSON, _ := json.Marshal(decision)
 			order := models.Order{
 				ID: uuid.New(), UserID: auto.UserID, AutomationID: &auto.ID, Mode: auto.Mode,
@@ -553,40 +639,37 @@ func (s *SimulationRuntime) tick() {
 				continue
 			}
 
-			pos, isHeld := posMap[target.Symbol]
-			var pnl float64
-			if decision.FinalSide == "buy" {
-				if isHeld {
-					newQty := pos.Qty + decision.FinalQty
-					newAvg := (pos.Qty*pos.AvgCost + decision.FinalQty*price) / newQty
-					pos.Qty, pos.AvgCost = newQty, newAvg
-					database.DB.Save(&pos)
-					posMap[target.Symbol] = pos
-				} else {
-					newPos := models.Position{
-						ID: uuid.New(), PortfolioID: portfolio.ID, UserID: auto.UserID,
-						Symbol: target.Symbol, Qty: decision.FinalQty, AvgCost: price,
-					}
-					database.DB.Create(&newPos)
-					posMap[target.Symbol] = newPos
-				}
-				portfolio.Cash -= decision.FinalQty * price
-				portfolio.EquityValue += decision.FinalQty * price
-			} else {
-				pnl = (price - pos.AvgCost) * decision.FinalQty
-				newQty := pos.Qty - decision.FinalQty
-				if newQty <= 0.0001 {
-					database.DB.Delete(&pos)
-					delete(posMap, target.Symbol)
-				} else {
-					pos.Qty = newQty
-					database.DB.Save(&pos)
-					posMap[target.Symbol] = pos
-				}
-				portfolio.Cash += decision.FinalQty * price
-				portfolio.EquityValue = math.Max(0, portfolio.EquityValue-decision.FinalQty*pos.AvgCost)
+			// One atomic, row-locked transaction: position, cash, and the
+			// marked-to-market valuation move together or not at all. This
+			// replaces the hand-rolled read-modify-write that used to live
+			// here, which raced with the manual-trade handler doing the same
+			// thing to the same row -- see internal/ledger.
+			fill, err := ledger.ApplyFill(ledger.Fill{
+				UserID: auto.UserID, Mode: auto.Mode, Symbol: target.Symbol,
+				Side: decision.FinalSide, Qty: decision.FinalQty, Price: price,
+				PriceOf: priceOf,
+			})
+			if err != nil {
+				// The order row is already written; mark it rejected so the
+				// order book doesn't claim a fill that never happened.
+				database.DB.Model(&models.Order{}).Where("id = ?", order.ID).
+					Updates(map[string]any{"status": "rejected", "reason": err.Error()})
+				journal.Outcome = "rejected"
+				journal.RiskReason = "ledger: " + err.Error()
+				journal.OrderID = &order.ID
+				recordDecision(journal)
+				s.logger.Warn("failed to apply simulated fill",
+					zap.String("automation_id", auto.ID.String()),
+					zap.String("symbol", target.Symbol), zap.Error(err))
+				continue
 			}
-			database.DB.Save(&portfolio)
+			pnl := fill.RealizedPnL
+			portfolio = fill.Portfolio
+			if fill.PositionClosed {
+				delete(posMap, target.Symbol)
+			} else {
+				posMap[target.Symbol] = fill.Position
+			}
 
 			explanation, _ := json.Marshal(map[string]interface{}{
 				"strategy":       auto.Strategy.Name,
@@ -631,14 +714,99 @@ func (s *SimulationRuntime) tick() {
 		}
 		database.DB.Model(&auto).Updates(updates)
 
-		if rand.Float64() < 0.5 {
-			var pfs []models.Portfolio
-			database.DB.Where("user_id = ?", auto.UserID).Find(&pfs)
-			for _, p := range pfs {
-				database.DB.Create(&models.PortfolioHistory{
-					ID: uuid.New(), UserID: p.UserID, Mode: p.Mode, Equity: p.Cash + p.EquityValue,
-				})
+		snapshotUsers[auto.UserID] = struct{}{}
+	}
+
+	// Equity snapshots, once per user per tick at most.
+	//
+	// This used to be `if rand.Float64() < 0.5` INSIDE the per-automation
+	// loop, writing a row for every one of that user's portfolios each time
+	// it fired. So a user running three automations got roughly 1.5 duplicate
+	// snapshots per portfolio per tick and a user running none got nothing at
+	// all -- the density of their own equity curve was a function of how many
+	// automations they happened to be running, and the drawdown chart drawn
+	// from it inherited that. Now it's deterministic and deduplicated, and
+	// rate-limited by wall clock rather than chance.
+	for userID := range snapshotUsers {
+		snapshotEquity(userID, priceOf, now)
+	}
+}
+
+// minSnapshotInterval is how often a portfolio's equity is recorded. The
+// simulated runtime ticks every 8 seconds; at that rate an unthrottled
+// snapshot would add ~10,800 rows per portfolio per trading day to a table
+// whose only consumers are a chart and the drawdown baseline. Five minutes
+// matches the collector's own intraday bar granularity, which is the finest
+// resolution the underlying prices actually change at.
+const minSnapshotInterval = 5 * time.Minute
+
+// snapshotEquity records one equity point per portfolio for this user,
+// skipping any portfolio already snapshotted within minSnapshotInterval.
+func snapshotEquity(userID uuid.UUID, priceOf func(string) float64, now time.Time) {
+	var portfolios []models.Portfolio
+	if err := database.DB.Where("user_id = ?", userID).Find(&portfolios).Error; err != nil {
+		return
+	}
+
+	for _, p := range portfolios {
+		// Revalue first so the snapshot is a mark-to-market number. A
+		// portfolio belonging to a mode with no automation running this tick
+		// would otherwise be recorded at whatever valuation it last had.
+		if err := ledger.Revalue(p.ID, priceOf); err == nil {
+			if refreshed, err := reloadPortfolio(p.ID); err == nil {
+				p = refreshed
 			}
 		}
+
+		var last models.PortfolioHistory
+		if err := database.DB.Where("user_id = ? AND mode = ?", userID, p.Mode).
+			Order("ts desc").First(&last).Error; err == nil {
+			if now.Sub(last.TS) < minSnapshotInterval {
+				continue
+			}
+		}
+
+		database.DB.Create(&models.PortfolioHistory{
+			ID: uuid.New(), UserID: userID, Mode: p.Mode, Equity: p.TotalValue(), TS: now,
+		})
 	}
+}
+
+// reloadPortfolio re-reads a portfolio row after an out-of-band update (e.g.
+// ledger.Revalue), so the in-memory copy the tick reasons about matches what
+// was just written.
+func reloadPortfolio(id uuid.UUID) (models.Portfolio, error) {
+	var p models.Portfolio
+	err := database.DB.First(&p, "id = ?", id).Error
+	return p, err
+}
+
+// exitableSymbols is the set of symbols a strategy is allowed to CLOSE, as
+// opposed to the universe it may open new positions in.
+//
+// The two are not the same set, and conflating them stranded positions. Every
+// strategy's exit-cleanup loop was guarded by "is this symbol in my
+// universe", and the universe is the user's watchlist (see ResolveUniverse).
+// Remove a stock from the watchlist -- one unconfirmed click on a page framed
+// as "the stocks you're tracking" -- and any open position in it instantly
+// stopped being eligible for its own strategy's exit logic: no stop-loss, no
+// rebalance-out, nothing. It sat there permanently, unmanaged and
+// unmentioned.
+//
+// A symbol is exitable if the automation currently holds it, whether or not
+// it is still in the universe. It is NOT enough to be held by the portfolio
+// generally: positions are shared per (portfolio, symbol), so an automation
+// must not liquidate a sleeve another automation opened. Membership is
+// therefore intersected with the symbols this automation has itself traded.
+func exitableSymbols(automationID uuid.UUID, held map[string]models.Position) map[string]bool {
+	out := make(map[string]bool, len(held))
+	if len(held) == 0 {
+		return out
+	}
+	for symbol := range risk.HeldLots(automationID) {
+		if _, stillHeld := held[symbol]; stillHeld {
+			out[symbol] = true
+		}
+	}
+	return out
 }

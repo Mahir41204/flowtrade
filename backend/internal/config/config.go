@@ -15,10 +15,22 @@ type Config struct {
 	// Comma-separated list of origins allowed to make cross-origin requests
 	// (e.g. "https://app.ruleforge.example,http://localhost:8080").
 	CORSAllowedOrigins string `mapstructure:"CORS_ALLOWED_ORIGINS"`
-	// Optional. Without it, /api/market/* and /api/watchlist quotes fall
-	// back to the synthetic engine (internal/marketdata) -- the app still
-	// works with no signup required, just without real prices. Get a free
-	// key at https://twelvedata.com/pricing.
+	// TrustedProxies is a comma-separated list of CIDRs whose
+	// X-Forwarded-For headers may be believed (e.g. "10.0.0.0/8" for an ALB
+	// inside a VPC). EMPTY BY DEFAULT, which means no proxy header is trusted
+	// and client IPs come from the direct connection.
+	//
+	// This matters because gin trusts every proxy unless told otherwise, and
+	// every per-IP rate limit in this API -- including the brute-force guard
+	// on /auth/* -- keys on the resulting address. Leave it empty unless the
+	// API genuinely sits behind a proxy you control; see
+	// middleware.ApplyTrustedProxies.
+	TrustedProxies string `mapstructure:"TRUSTED_PROXIES"`
+	// Deprecated and unread. Live market data comes from Yahoo Finance with
+	// no key at all (see internal/livemarket/yahoo.go); Twelve Data's free
+	// tier excludes NSE entirely, so on it this could only ever have served
+	// synthetic prices. Retained only so an existing .env carrying it doesn't
+	// look like a supported setting that stopped working.
 	TwelveDataAPIKey string `mapstructure:"TWELVE_DATA_API_KEY"`
 
 	// Motilal Oswal broker integration (see internal/broker/motilaloswal and
@@ -89,11 +101,11 @@ type Config struct {
 	// algorithmic trading API access (see
 	// docs/motilal-oswal-openapi-reference.md's "Static IP requirement"
 	// note; never confirmed against Motilal Oswal's own direct API docs).
-	// This flag does not itself DO anything -- no code path is gated on it,
-	// since no automation places a real broker order yet (see
-	// internal/engine: even "live_sim" automations only ever simulate
-	// fills). It exists purely so the operator has one visible place to
-	// record "yes, I've checked this" before that gap gets closed. Defaults
+	// This flag does not itself gate anything -- it is an operator's record
+	// that the prerequisite was checked, surfaced on the admin System tab.
+	// Automations DO place real broker orders now (see
+	// internal/engine/live.go), so if the broker enforces an IP allowlist,
+	// confirming this before deploying live is on the operator. Defaults
 	// false; set explicitly once actually confirmed.
 	StaticIPConfirmed bool `mapstructure:"STATIC_IP_CONFIRMED"`
 }
@@ -115,6 +127,7 @@ func LoadConfig() {
 	viper.SetDefault("PORT", "3000")
 	viper.SetDefault("ENVIRONMENT", "development")
 	viper.SetDefault("CORS_ALLOWED_ORIGINS", "http://localhost:8080")
+	viper.SetDefault("TRUSTED_PROXIES", "")
 
 	viper.SetDefault("MARKET_FEED_ENABLED", true)
 	// 4000 calls across a 6h15m session. With the NIFTY 50 universe that

@@ -23,13 +23,21 @@ type BacktestHandler struct{}
 // few trading days each to mean anything.
 const defaultWalkForwardWindows = 3
 
-// Run triggers a backtest for a strategy and returns immediately with the
-// completed result -- synchronous rather than a background job, since
-// replaying ~300 daily bars through a strategy function takes well under a
-// second (no ML, no network calls once the bars are loaded). Available to
-// any authenticated user, not admin-gated: deciding which of the 10
-// strategies to actually deploy is exactly what this answers, for anyone
-// about to make that choice.
+// Run triggers a backtest for a strategy and returns the completed result.
+//
+// Synchronous, but no longer cheap: this comment used to claim "~300 daily
+// bars... well under a second", which stopped being true when DeepBackfill
+// raised the per-symbol cap from 400 bars to 10,000 (decades of history for
+// an old listing). A full run is now a strategy function evaluated once per
+// trading day per window across the whole universe -- seconds of CPU, not
+// milliseconds. It stays synchronous because the result is only useful
+// immediately, and is instead bounded two ways: the route carries its own
+// rate limit (see routes.go) and the replay is capped (see
+// backtest.maxReplayDays).
+//
+// Available to any authenticated user, not admin-gated: deciding which
+// strategy to deploy is exactly what this answers, for anyone about to make
+// that choice.
 func (h *BacktestHandler) Run(c *gin.Context) {
 	userID, _ := c.Get("user_id")
 	strategyID := c.Param("id")
@@ -53,8 +61,9 @@ func (h *BacktestHandler) Run(c *gin.Context) {
 	// Same candidate pool a deployment for this user would get, so the
 	// backtest measures the strategy they're actually about to run rather
 	// than the same rules over a different (usually much wider) universe --
-	// see engine.ResolveUniverse.
-	universe, _ := engine.ResolveUniverse(userID.(uuid.UUID))
+	// see engine.ResolveUniverse. universeSource decides whether this run is
+	// canonical enough to update the shared marketplace stats, below.
+	universe, universeSource := engine.ResolveUniverse(userID.(uuid.UUID))
 
 	result, err := backtest.Run(backtest.Config{
 		EngineKey:          strategy.EngineKey,
@@ -106,23 +115,39 @@ func (h *BacktestHandler) Run(c *gin.Context) {
 		windows = append(windows, row)
 	}
 
-	// Update Strategy.Stats -- the marketplace UI already reads
-	// stats.cagr/sharpe/max_dd/win_rate/avg_hold_days and treats their
-	// absence as "not backtested yet" (see marketplace.tsx, marketplace/$id.tsx).
-	// pct() on the frontend expects whole percents (18.4, not 0.184).
-	statsPatch := map[string]interface{}{
-		"backtest_status": "completed",
-		"cagr":            round2(result.Aggregate.CAGRPct),
-		"sharpe":          round2(result.Aggregate.Sharpe),
-		"max_dd":          round2(result.Aggregate.MaxDrawdownPct),
-		"win_rate":        round2(result.Aggregate.WinRatePct),
-		"avg_hold_days":   round2(result.Aggregate.AvgHoldDays),
-		"backtest_run_id": run.ID.String(),
+	// Strategy.Stats is the PUBLIC marketplace card every user sees, so it is
+	// only written by a CANONICAL run -- one over the full default universe.
+	//
+	// This handler runs the backtest over the caller's own resolved universe,
+	// which is their watchlist when they have one. Writing that result to the
+	// shared strategy row meant any user could redefine the headline
+	// CAGR/Sharpe/max-drawdown every other user saw, simply by narrowing their
+	// watchlist to three stocks and clicking "Run backtest" -- cross-tenant
+	// data contamination on the numbers people use to choose what to deploy,
+	// and trivially abusable. A user's own narrowed run is still saved and
+	// still shown to them, via BacktestRun history on the strategy detail
+	// page; it just no longer speaks for everyone.
+	if universeSource == engine.UniverseDefault {
+		statsPatch := map[string]interface{}{
+			"backtest_status": "completed",
+			"cagr":            round2(result.Aggregate.CAGRPct),
+			"sharpe":          round2(result.Aggregate.Sharpe),
+			"max_dd":          round2(result.Aggregate.MaxDrawdownPct),
+			"win_rate":        round2(result.Aggregate.WinRatePct),
+			"avg_hold_days":   round2(result.Aggregate.AvgHoldDays),
+			"backtest_run_id": run.ID.String(),
+			"universe_size":   len(universe),
+		}
+		statsJSON, _ := json.Marshal(statsPatch)
+		database.DB.Model(&strategy).Update("stats", string(statsJSON))
 	}
-	statsJSON, _ := json.Marshal(statsPatch)
-	database.DB.Model(&strategy).Update("stats", string(statsJSON))
 
-	c.JSON(http.StatusCreated, gin.H{"run": run, "windows": windows})
+	c.JSON(http.StatusCreated, gin.H{
+		"run": run, "windows": windows,
+		"universe_source":     universeSource,
+		"universe_size":       len(universe),
+		"updated_marketplace": universeSource == engine.UniverseDefault,
+	})
 }
 
 func round2(f float64) float64 {

@@ -49,6 +49,12 @@ func SetupRoutes(r *gin.Engine) {
 			protected.POST("/user/report-preferences", reportHandler.UpdateReportPreferences)
 			protected.GET("/reports", reportHandler.ListReports)
 			protected.GET("/reports/:id", reportHandler.DownloadReport)
+			// Server-side sign-out. Revokes every token already issued to
+			// this user (see auth.Claims.TokenVersion) -- the frontend
+			// deleting its own copy from localStorage does nothing to a
+			// token someone else has already taken.
+			protected.POST("/auth/logout", authHandler.Logout)
+
 			protected.GET("/me", func(c *gin.Context) {
 				userID, _ := c.Get("user_id")
 				role, _ := c.Get("role")
@@ -110,7 +116,15 @@ func SetupRoutes(r *gin.Engine) {
 			protected.GET("/strategies/:id/shadow-status", strategyHandler.GetShadowStatus)
 
 			backtestHandler := &handlers.BacktestHandler{}
-			protected.POST("/strategies/:id/backtest", backtestHandler.Run)
+			// A backtest replays a strategy across the universe for every
+			// trading day in the window, synchronously, and is the most
+			// CPU-expensive request this API serves by a wide margin. It had
+			// no limit of its own, so a loop over this route was a
+			// single-user denial of service against every other user's engine
+			// ticks. Six per minute is far more than deciding-what-to-deploy
+			// needs and far less than that.
+			protected.POST("/strategies/:id/backtest",
+				middleware.RateLimit(6, time.Minute), backtestHandler.Run)
 			protected.GET("/strategies/:id/backtests", backtestHandler.History)
 			protected.GET("/strategies/favorites", strategyHandler.GetUserFavorites)
 			protected.POST("/strategies/favorites/toggle", strategyHandler.ToggleFavorite)
@@ -120,6 +134,11 @@ func SetupRoutes(r *gin.Engine) {
 			protected.GET("/automations", automationHandler.GetAll)
 			protected.POST("/automations", automationHandler.Create)
 			protected.PATCH("/automations/:id/status", automationHandler.UpdateStatus)
+			// Capital was fixed at deploy time with no way to change it, which
+			// made any capital-exhaustion state a dead end -- see
+			// AutomationHandler.UpdateCapital.
+			protected.PATCH("/automations/:id/capital", automationHandler.UpdateCapital)
+			protected.DELETE("/automations/:id", automationHandler.Delete)
 
 			// Trades
 			tradeHandler := &handlers.TradeHandler{}

@@ -13,19 +13,17 @@ import (
 var ist = time.FixedZone("IST", 5*3600+30*60)
 
 // IsMarketOpen implements Section 12.2 Step 1 (Market Open / Session State
-// Check): NSE's cash-equity session is 09:15-15:30 IST, Monday-Friday.
-//
-// NOT implemented: a real NSE/BSE holiday calendar. Per the research doc
-// (Section 8's "Holiday sessions" row), that's a real external data
-// dependency, not something to fabricate -- IsMarketHoliday below always
-// returns false until a real calendar feed is wired in, and that gap is
-// deliberate, not silent: it's flagged here and in the integration summary.
+// Check): NSE's cash-equity session is 09:15-15:30 IST, Monday-Friday,
+// excluding the published trading holidays in holidays.go.
 func IsMarketOpen(t time.Time) (bool, string) {
 	local := t.In(ist)
 	if local.Weekday() == time.Saturday || local.Weekday() == time.Sunday {
 		return false, "Market is closed (weekend)"
 	}
 	if IsMarketHoliday(local) {
+		if name := HolidayName(local); name != "" {
+			return false, "Market is closed (" + name + ")"
+		}
 		return false, "Market is closed (exchange holiday)"
 	}
 	open := time.Date(local.Year(), local.Month(), local.Day(), 9, 15, 0, 0, ist)
@@ -36,20 +34,15 @@ func IsMarketOpen(t time.Time) (bool, string) {
 	return true, ""
 }
 
-// IsMarketHoliday is a deliberate stub -- see the doc comment on
-// IsMarketOpen. Wire a real NSE/BSE trading-holiday calendar in here before
-// this is relied on for anything beyond simulation/paper trading.
-func IsMarketHoliday(t time.Time) bool {
-	return false
-}
-
 // CheckCircuitBreaker implements the exchange-circuit-breaker component of
 // Section 12.2 Steps 1-2 and Section 4.6/8: if NSE's own market-wide circuit
 // breaker would have triggered (a 10/15/20% move in the benchmark index),
-// no new order can be evaluated further. RuleForge has no real Nifty 50 feed
-// yet, so the synthetic domestic-equity asset series (marketdata.AssetDomesticEquity)
-// is used as the index proxy -- the same honestly-labeled simulation
-// approach as the rest of this codebase's market data.
+// no new order can be evaluated further.
+//
+// The index proxy is marketdata.AssetDomesticEquity, which resolves to real
+// stored NIFTYBEES bars (see marketdata/assets.go's FeedSymbol) -- this used
+// to read the synthetic generator, and the comment here still said so long
+// after the feed became real.
 func CheckCircuitBreaker(universeCandles map[string][]marketdata.Candle, now time.Time) (halted bool, reason string) {
 	candles, ok := universeCandles[marketdata.AssetDomesticEquity]
 	if !ok || len(candles) < 2 {

@@ -19,7 +19,7 @@ func (h *UserHandler) GetProfile(c *gin.Context) {
 		return
 	}
 
-	c.JSON(http.StatusOK, profile)
+	c.JSON(http.StatusOK, decorateProfile(profile))
 }
 
 func (h *UserHandler) UpdateProfile(c *gin.Context) {
@@ -53,7 +53,7 @@ func (h *UserHandler) UpdateProfile(c *gin.Context) {
 		return
 	}
 
-	c.JSON(http.StatusOK, profile)
+	c.JSON(http.StatusOK, decorateProfile(profile))
 }
 
 func (h *UserHandler) GetRole(c *gin.Context) {

@@ -178,7 +178,7 @@ function Landing() {
               {
                 icon: Layers,
                 title: "Pick a strategy",
-                body: "Browse 10 curated strategies across momentum, trend following, value, and more.",
+                body: "Browse 20 curated strategies across momentum, trend following, value, volatility, and more.",
               },
               {
                 icon: Bot,
@@ -226,7 +226,7 @@ function Landing() {
                 "Deterministic strategy interpreter — same rules, same trades",
                 "Server-side risk engine enforces position and daily-loss caps",
                 "Every rejection logged with the exact reason",
-                "Motilal Oswal live, more brokers on the way -- one adapter interface underneath",
+                "Motilal Oswal live; more brokers behind the same adapter interface",
               ].map((t) => (
                 <li key={t} className="flex items-start gap-2">
                   <div className="mt-1 h-1.5 w-1.5 shrink-0 rounded-full bg-primary" /> {t}
@@ -338,12 +338,12 @@ function Landing() {
               {
                 icon: Shield,
                 title: "Risk-first architecture",
-                body: "Every order passes through a server-side risk engine. Kill-switch on your dashboard.",
+                body: "Every order — automated or placed by hand — passes through a server-side risk engine before it can reach a broker. Kill switch on your dashboard.",
               },
               {
                 icon: Zap,
                 title: "Broker-agnostic",
-                body: "Motilal Oswal is live today; Zerodha, Groww, Upstox, Angel One, and Dhan are coming. Same strategies, no rewrites.",
+                body: "Motilal Oswal is live today. Zerodha, Groww, Upstox, Angel One and Dhan are on the roadmap behind the same adapter interface — not yet connectable.",
               },
               {
                 icon: TrendingUp,

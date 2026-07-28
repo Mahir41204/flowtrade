@@ -6,20 +6,34 @@ four source documents (description, SRS, architecture, DB design) for reference
 only; if `/docs` and `SPEC.md` disagree, **`SPEC.md` wins** — it reflects
 decisions actually made.
 
-**Repo state:** nothing is scaffolded yet. The tree currently contains only
-`SPEC.md`, `/docs`, and this file — no `go.mod`, Docker Compose stack,
-migrations, `.proto` files, or frontend projects exist. The "Repo structure"
-and "Commands" sections below describe the target shape from the locked stack,
-not something runnable today. When asked to start building, scaffold from
-Phase 0 of `SPEC.md` §7 rather than assuming any of it is already in place.
+**Repo state:** the app is built and runnable. `backend/` is a Go service
+(~19k LOC) and `frontend/` is a TanStack Start app (~9k LOC), with a Docker
+Compose stack in `docker-compose.yml`. This file previously said "nothing is
+scaffolded yet", which stopped being true many passes ago.
 
-## Stack (locked — see SPEC.md §3 for the full table and rationale)
+## Stack (as actually built)
 
-Go 1.22+ · PostgreSQL 16+ · `chi` (REST) · gRPC (internal Trading Engine) ·
-`pgx` + `sqlc` (no ORM) · `golang-migrate` · Redis · NATS JetStream (event bus)
-· Next.js (Customer Portal) · React/Vite (Admin & Ops Platform) · AWS
-(EKS/Secrets Manager/KMS, Phase 1+) · Alpaca Markets (first broker + market
-data). Don't relitigate these without explicit direction.
+Go 1.25 · PostgreSQL 16 · **Gin** (REST) · **GORM** (`AutoMigrate`, no
+separate migration tool) · **TanStack Start / React** (single customer +
+admin app, deploys to Cloudflare Workers) · **Motilal Oswal** (the one real
+broker adapter) · **Yahoo Finance** (market data, no API key).
+
+`SPEC.md` §3 locks a *different* stack — chi, gRPC, pgx+sqlc, golang-migrate,
+Redis, NATS JetStream, Next.js + separate Vite admin app, EKS, Alpaca. None of
+that is in use. Treat the list above as what exists and `SPEC.md` §3 as an
+aspiration that was not followed; don't "restore" the spec'd stack without
+explicit direction, and don't assume a spec'd component (Redis, NATS, sqlc)
+is available.
+
+Two consequences worth knowing before changing anything:
+
+- **There are no migration files.** Schema changes happen through
+  `models.Migrate`'s `AutoMigrate`. AutoMigrate adds columns but never
+  populates them, so any new column that needs a value for existing rows also
+  needs a step in `internal/database/backfill.go`.
+- **Rate limiting and market-data caches are in-process.** The API is
+  single-instance by construction today; running two replicas silently
+  doubles every per-IP rate limit.
 
 ## Current phase
 
@@ -39,7 +53,18 @@ These hold at every phase, including MVP. Don't relax them for convenience:
   strategy logic directly in the execution engine's core loop.
 - **Mandatory Risk Engine gate.** Every candidate order passes through the Risk
   Engine before it can reach a broker. No code path calls a broker adapter
-  directly from strategy or portal code.
+  directly from strategy or portal code. Two entry points, and both are load-
+  bearing: `risk.Validate` for engine-generated signals (which it also SIZES),
+  and `risk.ValidateManual` for user-submitted orders (which checks the
+  quantity the user chose without resizing it). If you add a third way for an
+  order to come into existence, it needs one of these in front of it.
+- **Real prices only.** Nothing may be filled, sized, or booked against
+  `marketdata.PriceAtAny` — that's a seeded random walk kept for cold-boot
+  charts. `engine.tradeablePrice` and `handlers.executionPrice` are the guards;
+  no real bar means no order.
+- **Whole shares.** NSE cash equity has no fractional quantity. Quantities are
+  floored in the Risk Engine (`risk.RoundBuyQty` / `RoundSellQty`), never at
+  the display layer.
 - **Single Broker Adapter Layer.** All broker communication goes through one
   adapter interface. Adding a broker later must never require touching
   strategy/risk/OMS code.
@@ -50,8 +75,15 @@ These hold at every phase, including MVP. Don't relax them for convenience:
 - **Append-only financial and audit records.** Never `UPDATE` or `DELETE` a
   historical fact (orders, executions, cash ledger entries, audit log).
   Corrections are new, linked rows.
-- **Portfolio state is broker-derived, never assumed.** Positions/cash update
-  only from confirmed broker responses.
+- **Portfolio state is broker-derived, never assumed.** For live mode,
+  positions/cash come from the broker every tick and are never simulated
+  locally. The paper/live-sim ledger is separate and owned entirely by
+  `internal/ledger` — every write goes through one row-locked transaction, so
+  the engine tick and a manual order can't race each other into a lost update.
+- **Simulated inputs can't allocate money.** A strategy whose inputs are
+  generated (`models.DataQualitySimulatedFundamentals` — Magic Formula and
+  Piotroski, which rank real securities on invented financials) is refused in
+  any mode but paper.
 - **Three-application boundary.** Customer Portal never executes trades or
   talks to a broker directly. Trading Engine never gets a public-facing
   endpoint. Admin & Ops Platform never becomes reachable by customer auth.

@@ -68,8 +68,11 @@ function Settings() {
       setFullName(user.full_name ?? "");
       setRiskProfile(user.risk_profile ?? "moderate");
       setKycFullName(user.full_name ?? "");
-      setPan(user.pan ?? "");
-      setDob(user.dob ?? "");
+      // PAN/DOB are never sent back to the client -- they're encrypted at rest
+      // (see models.Profile). The form starts empty; a resubmission re-enters
+      // them, and user.pan_mask below shows what's already on file.
+      setPan("");
+      setDob("");
     }
   }, [user]);
 
@@ -345,10 +348,10 @@ function Settings() {
                 </div>
               </div>
               <p className="text-xs text-muted-foreground">
-                Each report covers every account (paper, live-sim, and any real broker) with a
-                full trade-by-trade breakdown, P&amp;L, win rate, open positions, and any risk
-                events -- delivered as an in-app notification with a downloadable file, and by
-                email too if email alerts are enabled above.
+                Each report covers every account (paper, live-sim, and any real broker) with a full
+                trade-by-trade breakdown, P&amp;L, win rate, open positions, and any risk events --
+                delivered as an in-app notification with a downloadable file, and by email too if
+                email alerts are enabled above.
               </p>
               <Button
                 onClick={saveReportPreferences}
@@ -363,11 +366,18 @@ function Settings() {
                   <p className="mb-2 text-sm font-medium">Past reports</p>
                   <ul className="divide-y divide-border rounded-lg border border-border">
                     {reportFiles.map((f) => (
-                      <li key={f.id} className="flex items-center justify-between px-3 py-2 text-sm">
+                      <li
+                        key={f.id}
+                        className="flex items-center justify-between px-3 py-2 text-sm"
+                      >
                         <span className="text-muted-foreground">
                           {new Date(f.created_at).toLocaleString("en-IN")}
                         </span>
-                        <Button variant="outline" size="sm" onClick={() => downloadReport(f.id, f.filename)}>
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          onClick={() => downloadReport(f.id, f.filename)}
+                        >
                           Download
                         </Button>
                       </li>

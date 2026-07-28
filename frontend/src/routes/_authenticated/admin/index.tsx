@@ -299,8 +299,14 @@ function Admin() {
                     <div className="min-w-0">
                       <p className="font-medium">{k.full_name || "(no name given)"}</p>
                       <p className="text-xs text-muted-foreground">{k.email}</p>
+                      {/* Masked, not the real PAN. It's encrypted at rest and
+                          never leaves the server (see models.Profile). A
+                          reviewer's job is to confirm a plausible, well-formed
+                          submission with a matching name -- which doesn't
+                          require handing every administrator a bulk export of
+                          every user's government ID. */}
                       <p className="mt-1 text-xs text-muted-foreground">
-                        PAN {k.pan} · DOB {k.dob} · submitted{" "}
+                        PAN {k.pan_mask || "not submitted"} · submitted{" "}
                         {k.kyc_submitted_at ? relTime(k.kyc_submitted_at) : "—"}
                       </p>
                     </div>

@@ -2,6 +2,10 @@ package main
 
 import (
 	"context"
+	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
 	"time"
 
 	"ruleforge/internal/api"
@@ -17,6 +21,7 @@ import (
 	"ruleforge/internal/models"
 	"ruleforge/internal/reconcile"
 	"ruleforge/internal/report"
+	"ruleforge/internal/risk"
 
 	"github.com/gin-gonic/gin"
 	"go.uber.org/zap"
@@ -41,9 +46,24 @@ func main() {
 	if err := models.Migrate(database.DB); err != nil {
 		zap.L().Fatal("Database migration failed", zap.Error(err))
 	}
+	// AutoMigrate adds columns but never populates them, so rows written
+	// before a schema change sit at the new column's default even when the
+	// correct value is derivable. Backfill fixes those up; every step is
+	// idempotent and safe on every boot. See internal/database/backfill.go.
+	database.Backfill()
 
-	// 4. Seed the ten marketplace strategies (idempotent -- safe on every boot).
+	// 4. Seed the marketplace strategies (idempotent -- safe on every boot).
 	database.SeedStrategies()
+
+	// The NSE trading-holiday calendar is maintained by hand and will lapse
+	// (see internal/risk/holidays.go). Warn while there's still time to add
+	// the next year rather than discovering it on a holiday, when the engine
+	// would trade against a stale close.
+	if coverage := risk.HolidayCalendarCoverage(); coverage <= time.Now().Year() {
+		zap.L().Warn("NSE holiday calendar runs out at the end of this year -- add next year's "+
+			"published list to internal/risk/holidays.go, or the engine will treat its holidays as trading days",
+			zap.Int("covered_through", coverage))
+	}
 
 	// 4b. Wire up the Broker Adapter Layer. Motilal Oswal is the one real
 	// adapter today (internal/broker/motilaloswal); every other broker code
@@ -150,6 +170,21 @@ func main() {
 	}
 	r := gin.Default()
 
+	// Trust no proxy headers by default.
+	//
+	// Gin trusts X-Forwarded-For from ANY source unless told otherwise, and
+	// c.ClientIP() is what every rate limiter here keys on -- including the
+	// 10/minute limit on /auth/*, the only thing standing between this API
+	// and unlimited credential stuffing. With the default in place an
+	// attacker simply varied one header per request and had no limit at all.
+	//
+	// Set TRUSTED_PROXIES (comma-separated CIDRs) when deploying behind a
+	// load balancer that genuinely terminates client connections, so real
+	// client IPs are recovered from the header IT sets -- and only from it.
+	if err := middleware.ApplyTrustedProxies(r, config.AppConfig.TrustedProxies); err != nil {
+		zap.L().Fatal("Invalid TRUSTED_PROXIES configuration", zap.Error(err))
+	}
+
 	// Middleware
 	r.Use(middleware.SecurityHeaders())
 	r.Use(middleware.CORS())
@@ -157,10 +192,52 @@ func main() {
 	// Routes
 	api.SetupRoutes(r)
 
-	// 7. Start Server
-	port := config.AppConfig.Port
-	zap.L().Info("Starting server", zap.String("port", port))
-	if err := r.Run(":" + port); err != nil {
-		zap.L().Fatal("Server failed to start", zap.Error(err))
+	// 7. Start the server with real timeouts, and shut down gracefully.
+	//
+	// This was r.Run(), which has no timeouts at all (every connection can be
+	// held open indefinitely -- Slowloris) and blocks until the process is
+	// killed, so every `defer ...Stop()` above was unreachable dead code: the
+	// collector, both engine runtimes and both schedulers were terminated
+	// mid-work by the signal rather than stopped in order. That matters most
+	// for the live runtime, which can be halfway through placing a real
+	// broker order when a deploy rolls the pod.
+	srv := &http.Server{
+		Addr:    ":" + config.AppConfig.Port,
+		Handler: r,
+		// Generous enough for a slow mobile connection, finite enough that a
+		// deliberately-stalled request can't pin a connection forever.
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		// Longer than the others on purpose: a backtest is synchronous and
+		// legitimately takes seconds (see api/handlers/backtest.go).
+		WriteTimeout: 120 * time.Second,
+		IdleTimeout:  120 * time.Second,
 	}
+
+	serverErr := make(chan error, 1)
+	go func() {
+		zap.L().Info("Starting server", zap.String("port", config.AppConfig.Port))
+		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+			serverErr <- err
+		}
+	}()
+
+	quit := make(chan os.Signal, 1)
+	signal.Notify(quit, os.Interrupt, syscall.SIGTERM)
+
+	select {
+	case err := <-serverErr:
+		zap.L().Fatal("Server failed to start", zap.Error(err))
+	case sig := <-quit:
+		zap.L().Info("Shutdown signal received, draining", zap.String("signal", sig.String()))
+	}
+
+	// Stop accepting new requests and let in-flight ones finish before the
+	// deferred Stop() calls above tear the background runtimes down.
+	shutdownCtx, cancelShutdown := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancelShutdown()
+	if err := srv.Shutdown(shutdownCtx); err != nil {
+		zap.L().Warn("Server did not shut down cleanly within the grace period", zap.Error(err))
+	}
+	zap.L().Info("Server stopped; stopping background runtimes")
 }

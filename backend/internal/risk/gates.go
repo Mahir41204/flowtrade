@@ -23,23 +23,33 @@ func CheckKillSwitch(rs models.RiskSetting) (blocked bool, reason string) {
 	return false, ""
 }
 
-// automationDrawdownPct computes a per-automation equity curve from that
-// automation's OWN realized trade PnL (Trade.AutomationID) and returns its
-// current drawdown from its own running peak, as a percentage.
+// automationDrawdownPct computes a per-automation equity curve and returns
+// its current drawdown from its own running peak, as a percentage.
 //
-// Known limitation, stated plainly: this uses REALIZED PnL only. Positions
-// in this codebase are shared per (portfolio, symbol) rather than segregated
-// per automation (see the strategy-engine integration summary), so an
-// automation's own unrealized, open-position P&L is not reflected here.
-// This is the honest MVP version of Section 4.8/10.1-10.3; full per-strategy
-// P&L segregation is Phase 1 work (Section 10.1) requiring a real
-// position-level ledger, not something to fake with today's schema.
-func automationDrawdownPct(automationID uuid.UUID, capital float64) (drawdownPct float64, currentEquity float64) {
+// Equity = allocated capital + realized P&L + UNREALIZED P&L on whatever the
+// automation still holds. That last term is the important one: this used to
+// sum Trade.PnL alone, which is only populated on a closing sell, so an
+// automation sitting on a 40% loss in open positions showed a drawdown of
+// 0.0% and never auto-suspended. A drawdown control that only counts losses
+// you have already crystallised cannot do its job.
+//
+// Positions are shared per (portfolio, symbol) rather than segregated per
+// automation, so the automation's own open book is reconstructed from its own
+// trades (see HeldLots) and marked against the tick's candles. Symbols with
+// no price available are held at cost -- unknown, not assumed worthless.
+//
+// The peak is still walked over realized P&L only, because there is no stored
+// history of what the unrealized leg was worth at each past point; the CURRENT
+// equity carries the full picture, which is what the threshold compares.
+func automationDrawdownPct(automationID uuid.UUID, capital float64, priceOf func(string) float64) (drawdownPct float64, currentEquity float64) {
 	if capital <= 0 {
 		return 0, 0
 	}
+
 	var trades []models.Trade
-	database.DB.Where("automation_id = ?", automationID).Order("executed_at asc").Find(&trades)
+	database.DB.Select("pnl", "executed_at").
+		Where("automation_id = ?", automationID).
+		Order("executed_at asc").Find(&trades)
 
 	peak := capital
 	equity := capital
@@ -49,6 +59,18 @@ func automationDrawdownPct(automationID uuid.UUID, capital float64) (drawdownPct
 			peak = equity
 		}
 	}
+
+	// Mark the still-open book to market and fold the difference in.
+	if priceOf != nil {
+		for symbol, lot := range HeldLots(automationID) {
+			price := priceOf(symbol)
+			if price <= 0 {
+				continue // no usable price: hold at cost rather than guess
+			}
+			equity += (price - lot.AvgBuyPrice) * lot.Qty
+		}
+	}
+
 	if peak <= 0 {
 		return 0, equity
 	}
@@ -72,9 +94,13 @@ func automationDrawdownPct(automationID uuid.UUID, capital float64) (drawdownPct
 // Called ONCE per automation per tick, before any of that automation's
 // signals are evaluated -- not once per target/signal, since suspension
 // state doesn't vary per-symbol within the same tick.
-func CheckAndUpdateSuspension(auto models.Automation, rs models.RiskSetting) (suspended bool, reason string) {
-	if auto.Status == "suspended" {
-		return true, "This automation is suspended -- resume it manually once you've reviewed why, or adjust its risk settings"
+//
+// priceOf resolves a symbol's current price for the unrealized leg of the
+// drawdown calculation; callers pass a lookup over the tick's already-loaded
+// candles so this costs no extra queries.
+func CheckAndUpdateSuspension(auto models.Automation, rs models.RiskSetting, priceOf func(string) float64) (suspended bool, reason string) {
+	if auto.Status == models.AutomationSuspended {
+		return true, "This automation is suspended after breaching its drawdown limit -- review it and resume from the Automations page, or lower its risk settings first"
 	}
 
 	threshold := rs.AccountAutoSuspendDrawdownPct
@@ -82,13 +108,14 @@ func CheckAndUpdateSuspension(auto models.Automation, rs models.RiskSetting) (su
 		threshold = 15 // Balanced-profile default (Section 13.2) if settings are somehow uninitialized
 	}
 
-	dd, _ := automationDrawdownPct(auto.ID, auto.Capital)
+	dd, _ := automationDrawdownPct(auto.ID, auto.Capital, priceOf)
 	if dd < threshold {
 		return false, ""
 	}
 
-	reason = fmt.Sprintf("Automatically suspended: this automation's own drawdown reached %.1f%%, breaching its %.1f%% auto-suspend threshold", dd, threshold)
-	database.DB.Model(&models.Automation{}).Where("id = ?", auto.ID).Update("status", "suspended")
+	reason = fmt.Sprintf("Automatically suspended: this automation's own drawdown reached %.1f%% (realized and unrealized), breaching its %.1f%% auto-suspend threshold. Existing positions can still be exited; no new positions will be opened until you resume it.", dd, threshold)
+	database.DB.Model(&models.Automation{}).Where("id = ?", auto.ID).
+		Updates(map[string]any{"status": models.AutomationSuspended, "suspended_reason": reason})
 
 	payload, _ := json.Marshal(map[string]interface{}{
 		"drawdownPct":  dd,

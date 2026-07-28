@@ -20,7 +20,7 @@ function PaperTrading() {
   });
   const { data: positions } = useQuery({
     queryKey: ["paper-positions", user?.id, portfolio?.id],
-    queryFn: () => positionsApi.list(portfolio!.id),
+    queryFn: () => positionsApi.list({ portfolioId: portfolio!.id }),
     enabled: !!portfolio,
   });
   const { data: orders } = useQuery({
@@ -126,9 +126,7 @@ function PaperTrading() {
                           ₹{Number(p.avg_cost).toFixed(2)}
                         </td>
                         <td className="num px-5 py-3 text-right">₹{ltp.toFixed(2)}</td>
-                        <td className="num px-5 py-3 text-right">
-                          {inr(value)}
-                        </td>
+                        <td className="num px-5 py-3 text-right">{inr(value)}</td>
                         <td
                           className={`num px-5 py-3 text-right ${pl >= 0 ? "text-success" : "text-destructive"}`}
                         >

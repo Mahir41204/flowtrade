@@ -29,6 +29,21 @@ func JWTAuth() gin.HandlerFunc {
 			return
 		}
 
+		// Revocation check. A signed, unexpired token is not sufficient on its
+		// own: the user may have signed out everywhere since it was issued,
+		// which bumps models.User.TokenVersion and must invalidate tokens
+		// already in circulation. See auth.Claims.TokenVersion, and
+		// currentTokenVersion for why this isn't a query per request.
+		version, ok := currentTokenVersion(claims.UserID)
+		if !ok {
+			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "invalid or expired token"})
+			return
+		}
+		if claims.TokenVersion != version {
+			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "this session has been signed out -- please log in again"})
+			return
+		}
+
 		c.Set("user_id", claims.UserID)
 		c.Set("role", claims.Role)
 		c.Next()

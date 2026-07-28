@@ -27,44 +27,59 @@ type Claims struct {
 	// full week of access rather than the 15 minutes an access token
 	// should limit them to.
 	Type TokenType `json:"typ"`
+	// TokenVersion is the bearer's copy of models.User.TokenVersion at issue
+	// time. middleware.JWTAuth compares it against the stored value on every
+	// request and rejects a mismatch.
+	//
+	// Without it these tokens were completely irrevocable. There was no
+	// logout that did anything server-side, no denylist, no rotation
+	// tracking, and no invalidation on password change -- so a leaked refresh
+	// token stayed valid for its full 7 days no matter what the user or an
+	// administrator did, and could be replayed indefinitely within that
+	// window even after the legitimate user refreshed. Bumping the stored
+	// counter now invalidates every token already in circulation for that
+	// user, which is what makes "sign out everywhere" mean anything.
+	TokenVersion int `json:"tv"`
 	jwt.RegisteredClaims
 }
 
-func GenerateTokens(userID uuid.UUID, role string) (string, string, error) {
+// AccessTokenTTL / RefreshTokenTTL are the issued lifetimes. The access
+// token is deliberately short because it is the one replayed on every
+// request; the refresh token is long-lived but now revocable (see
+// Claims.TokenVersion).
+const (
+	AccessTokenTTL  = 15 * time.Minute
+	RefreshTokenTTL = 7 * 24 * time.Hour
+)
+
+func GenerateTokens(userID uuid.UUID, role string, tokenVersion int) (string, string, error) {
 	secret := []byte(config.AppConfig.JWTSecret)
+	now := time.Now()
 
-	// Access Token (15 minutes)
-	accessClaims := &Claims{
-		UserID: userID,
-		Role:   role,
-		Type:   AccessToken,
-		RegisteredClaims: jwt.RegisteredClaims{
-			ExpiresAt: jwt.NewNumericDate(time.Now().Add(15 * time.Minute)),
-			IssuedAt:  jwt.NewNumericDate(time.Now()),
-		},
+	sign := func(typ TokenType, ttl time.Duration) (string, error) {
+		claims := &Claims{
+			UserID:       userID,
+			Role:         role,
+			Type:         typ,
+			TokenVersion: tokenVersion,
+			RegisteredClaims: jwt.RegisteredClaims{
+				ExpiresAt: jwt.NewNumericDate(now.Add(ttl)),
+				IssuedAt:  jwt.NewNumericDate(now),
+				NotBefore: jwt.NewNumericDate(now),
+				Subject:   userID.String(),
+			},
+		}
+		return jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString(secret)
 	}
-	accessToken := jwt.NewWithClaims(jwt.SigningMethodHS256, accessClaims)
-	accessString, err := accessToken.SignedString(secret)
+
+	accessString, err := sign(AccessToken, AccessTokenTTL)
 	if err != nil {
 		return "", "", err
 	}
-
-	// Refresh Token (7 days)
-	refreshClaims := &Claims{
-		UserID: userID,
-		Role:   role,
-		Type:   RefreshToken,
-		RegisteredClaims: jwt.RegisteredClaims{
-			ExpiresAt: jwt.NewNumericDate(time.Now().Add(7 * 24 * time.Hour)),
-			IssuedAt:  jwt.NewNumericDate(time.Now()),
-		},
-	}
-	refreshToken := jwt.NewWithClaims(jwt.SigningMethodHS256, refreshClaims)
-	refreshString, err := refreshToken.SignedString(secret)
+	refreshString, err := sign(RefreshToken, RefreshTokenTTL)
 	if err != nil {
 		return "", "", err
 	}
-
 	return accessString, refreshString, nil
 }
 

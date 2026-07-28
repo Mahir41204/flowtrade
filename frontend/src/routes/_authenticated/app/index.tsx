@@ -1,4 +1,5 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
+import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
   portfoliosApi,
@@ -27,8 +28,19 @@ export const Route = createFileRoute("/_authenticated/app/")({
 // cadence is what replaces the old Supabase realtime subscription here.
 const ENGINE_TICK_MS = 8000;
 
+// The dashboard shows ONE book at a time.
+//
+// It used to sum cash across every portfolio and equity across every position
+// into a single "Portfolio value", so a paper book and a live-sim book were
+// added together into a number that described neither -- while the equity
+// curve directly beneath it, labelled "Paper portfolio", was drawn from both
+// modes' snapshots interleaved by timestamp and visibly zig-zagged between
+// them. Positions now carry a mode and the API can filter on it.
+type BookMode = "paper" | "live_sim";
+
 function Dashboard() {
   const { user } = useAuthUser();
+  const [mode, setMode] = useState<BookMode>("paper");
 
   const portfolios = useQuery({
     queryKey: ["portfolios", user?.id],
@@ -36,8 +48,8 @@ function Dashboard() {
     enabled: !!user,
   });
   const positions = useQuery({
-    queryKey: ["positions", user?.id],
-    queryFn: () => positionsApi.list(),
+    queryKey: ["positions", user?.id, mode],
+    queryFn: () => positionsApi.list({ mode }),
     enabled: !!user,
   });
   const automations = useQuery({
@@ -47,8 +59,8 @@ function Dashboard() {
     refetchInterval: ENGINE_TICK_MS,
   });
   const trades = useQuery({
-    queryKey: ["trades", "recent", user?.id],
-    queryFn: () => tradesApi.list({ limit: 6 }),
+    queryKey: ["trades", "recent", user?.id, mode],
+    queryFn: () => tradesApi.list({ limit: 6, mode }),
     enabled: !!user,
     refetchInterval: ENGINE_TICK_MS,
   });
@@ -56,8 +68,8 @@ function Dashboard() {
   // real "today's P/L" from actual fills -- see pnlToday below. Not
   // rendered directly.
   const todaysTrades = useQuery({
-    queryKey: ["trades", "today", user?.id],
-    queryFn: () => tradesApi.list({ limit: 200 }),
+    queryKey: ["trades", "today", user?.id, mode],
+    queryFn: () => tradesApi.list({ limit: 200, mode }),
     enabled: !!user,
     refetchInterval: ENGINE_TICK_MS,
   });
@@ -121,15 +133,24 @@ function Dashboard() {
     (sum, p) => sum + Number(p.qty) * livePriceFor(p.symbol, Number(p.avg_cost)),
     0,
   );
-  const totalCash = (portfolios.data ?? []).reduce((sum, p) => sum + Number(p.cash), 0);
+  // One mode's cash, not every mode's summed together.
+  const book = (portfolios.data ?? []).find((p) => p.mode === mode);
+  const totalCash = Number(book?.cash ?? 0);
   const totalValue = totalCash + liveEquity;
+  const costBasis = (positions.data ?? []).reduce(
+    (sum, p) => sum + Number(p.qty) * Number(p.avg_cost),
+    0,
+  );
+  const unrealized = liveEquity - costBasis;
 
   // Return % needs a real starting point -- the oldest recorded equity
   // snapshot, not an invented constant. With no history yet, there's
   // nothing honest to show, so the delta is simply omitted (see StatCard
   // below) rather than showing a return against a made-up baseline.
-  const oldestEquity = history.data && history.data.length > 0 ? Number(history.data[0].equity) : null;
-  const totalReturnPct = oldestEquity && oldestEquity > 0 ? ((totalValue - oldestEquity) / oldestEquity) * 100 : null;
+  const modeHistory = (history.data ?? []).filter((h) => h.mode === mode);
+  const oldestEquity = modeHistory.length > 0 ? Number(modeHistory[0].equity) : null;
+  const totalReturnPct =
+    oldestEquity && oldestEquity > 0 ? ((totalValue - oldestEquity) / oldestEquity) * 100 : null;
 
   // Real realized P/L from today's actual fills, not a random number.
   // Unrealized (mark-to-market) swing isn't included -- Trade.pnl is only
@@ -158,8 +179,16 @@ function Dashboard() {
   // Real history only -- no fabricated fallback curve. A thin or empty
   // series just renders thin/empty (see the Empty state below) rather than
   // being papered over with an invented growth line.
-  const equityCurve = (history.data ?? []).map((h) => ({
-    ts: new Date(h.ts).toLocaleTimeString(),
+  // Scoped to the selected mode -- see BookMode. The x label carries the date
+  // as well as the time, since the series routinely spans several days and
+  // time-only labels repeat.
+  const equityCurve = modeHistory.map((h) => ({
+    ts: new Date(h.ts).toLocaleString("en-IN", {
+      day: "2-digit",
+      month: "short",
+      hour: "2-digit",
+      minute: "2-digit",
+    }),
     v: Number(h.equity),
   }));
 
@@ -170,6 +199,23 @@ function Dashboard() {
         subtitle="Here's what your engine did while you were away."
         actions={
           <>
+            {/* Which book everything below describes. Previously there was no
+                such choice and the two were silently added together. */}
+            <div className="flex items-center rounded-md border border-border bg-surface p-0.5 text-xs">
+              {(["paper", "live_sim"] as const).map((m) => (
+                <button
+                  key={m}
+                  onClick={() => setMode(m)}
+                  className={`rounded px-3 py-1.5 font-medium transition-colors ${
+                    mode === m
+                      ? "bg-primary/10 text-primary"
+                      : "text-muted-foreground hover:text-foreground"
+                  }`}
+                >
+                  {m === "paper" ? "Paper" : "Live-sim"}
+                </button>
+              ))}
+            </div>
             <Link
               to="/app/marketplace"
               className="inline-flex items-center gap-2 rounded-md gradient-primary px-4 py-2 text-sm font-medium text-primary-foreground"
@@ -188,7 +234,13 @@ function Dashboard() {
             deltaTone={
               totalReturnPct === null ? "muted" : totalReturnPct >= 0 ? "success" : "destructive"
             }
-            hint="All portfolios, marked to live prices"
+            hint={`${mode === "paper" ? "Paper" : "Live-sim"} book, marked to live prices`}
+          />
+          <StatCard
+            label="Unrealized P/L"
+            value={inr(unrealized, { sign: true })}
+            delta={costBasis > 0 ? `on ${inr(costBasis)} of open positions` : "No open positions"}
+            deltaTone={unrealized >= 0 ? "success" : "destructive"}
           />
           <StatCard
             label="Today's P/L"
@@ -209,11 +261,7 @@ function Dashboard() {
           <StatCard
             label="Risk"
             value={risk.data?.kill_switch ? "Halted" : "Active"}
-            delta={
-              risk.data
-                ? `${risk.data.max_daily_loss_pct}% max daily loss`
-                : "Loading…"
-            }
+            delta={risk.data ? `${risk.data.max_daily_loss_pct}% max daily loss` : "Loading…"}
             deltaTone={risk.data?.kill_switch ? "destructive" : "success"}
           />
         </div>
@@ -221,7 +269,7 @@ function Dashboard() {
         <div className="grid gap-6 lg:grid-cols-3">
           <Section
             title="Equity curve"
-            subtitle="Paper portfolio over time"
+            subtitle={`${mode === "paper" ? "Paper" : "Live-sim"} portfolio over time`}
             className="lg:col-span-2"
           >
             {equityCurve.length >= 2 ? (
@@ -309,9 +357,7 @@ function Dashboard() {
                         />
                         {d.name}
                       </span>
-                      <span className="num text-muted-foreground">
-                        {inr(d.value)}
-                      </span>
+                      <span className="num text-muted-foreground">{inr(d.value)}</span>
                     </li>
                   ))}
                 </ul>

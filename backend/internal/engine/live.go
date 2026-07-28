@@ -78,7 +78,13 @@ func (s *LiveRuntime) Stop() {
 
 func (s *LiveRuntime) tick() {
 	var automations []models.Automation
-	if err := database.DB.Preload("Strategy").Where("mode = ? AND status = ?", "live", "running").
+	// Suspended automations are included for the same reason the simulated
+	// tick includes them (see engine.go): a drawdown suspension must not
+	// disable exits. risk.Validate blocks their new entries; it can only do
+	// that if they are still being evaluated.
+	if err := database.DB.Preload("Strategy").
+		Where("mode = ? AND status IN ?", "live",
+			[]string{models.AutomationRunning, models.AutomationSuspended}).
 		Find(&automations).Error; err != nil {
 		s.logger.Error("live: failed to fetch running live automations", zap.Error(err))
 		return
@@ -89,6 +95,7 @@ func (s *LiveRuntime) tick() {
 
 	universeCandles := buildUniverseCandles()
 	now := time.Now()
+	priceOf := priceLookup(universeCandles)
 
 	// Same two gates the simulated tick checks before any strategy runs --
 	// see engine.go's tick() for why these apply before per-automation
@@ -103,11 +110,12 @@ func (s *LiveRuntime) tick() {
 	}
 
 	for _, auto := range automations {
-		s.evaluate(auto, universeCandles, now)
+		s.evaluate(auto, universeCandles, priceOf, now)
 	}
 }
 
-func (s *LiveRuntime) evaluate(auto models.Automation, universeCandles map[string][]marketdata.Candle, now time.Time) {
+func (s *LiveRuntime) evaluate(auto models.Automation, universeCandles map[string][]marketdata.Candle,
+	priceOf func(string) float64, now time.Time) {
 	stratFn, ok := StrategyRegistry[auto.Strategy.EngineKey]
 	if !ok {
 		s.logger.Warn("live: no engine implementation registered for strategy",
@@ -134,9 +142,38 @@ func (s *LiveRuntime) evaluate(auto models.Automation, universeCandles map[strin
 
 	var conn models.BrokerConnection
 	if err := database.DB.Where("id = ?", *auto.BrokerConnectionID).First(&conn).Error; err != nil {
-		s.logger.Error("live: broker connection missing", zap.String("automation_id", auto.ID.String()), zap.Error(err))
+		// The connection this automation routes through is gone (disconnected
+		// while the automation was left running). Suspend it rather than
+		// logging the same error every 60 seconds forever with the user never
+		// told: an automation that cannot reach a broker is not "running".
+		s.logger.Error("live: broker connection missing, suspending automation",
+			zap.String("automation_id", auto.ID.String()), zap.Error(err))
+		s.suspend(auto, "The broker connection this automation traded through has been removed. Reconnect the broker and resume it, or stop it and close any open positions from your broker account.")
 		return
 	}
+
+	// AutoTradingEnabled is the user's own switch for "may this connection be
+	// used for unattended, automated real-money order flow". It defaults off,
+	// is exposed in the UI as a toggle on the broker card, and until now was
+	// WRITTEN BY THE API AND READ BY NOTHING -- this runtime placed real
+	// orders through the connection regardless of its state. A safety control
+	// that appears to disarm automated trading and doesn't is worse than not
+	// offering one, so it is enforced here, before any order is contemplated.
+	if !conn.AutoTradingEnabled {
+		s.logger.Info("live: automated trading is disabled for this broker connection, skipping",
+			zap.String("automation_id", auto.ID.String()),
+			zap.String("broker_connection_id", conn.ID.String()))
+		if auto.EntriesHaltedAt == nil {
+			notify.Create(auto.UserID, "automation_paused",
+				fmt.Sprintf("%s: automated trading is off for this broker", auto.Strategy.Name),
+				"This automation is deployed live, but \"Allow automated trading\" is switched off for the broker connection it uses. Turn it on from the Brokers page to let it place orders.", "")
+		}
+		applyEntryHalt(&auto, true,
+			"Automated trading is switched off for this broker connection -- enable it on the Brokers page.", now)
+		database.DB.Model(&auto).Update("last_tick_at", now)
+		return
+	}
+
 	b, ok := broker.Get(conn.Broker)
 	if !ok {
 		s.logger.Error("live: no adapter registered for broker", zap.String("broker", conn.Broker))
@@ -159,7 +196,7 @@ func (s *LiveRuntime) evaluate(auto models.Automation, universeCandles map[strin
 
 	riskSettings := loadRiskSettings(auto.UserID)
 	risk.ApplyRiskConfigOverrides(&riskSettings, auto.RiskConfig)
-	suspended, suspendReason := risk.CheckAndUpdateSuspension(auto, riskSettings)
+	suspended, suspendReason := risk.CheckAndUpdateSuspension(auto, riskSettings, priceOf)
 
 	posMap, portfolio, err := s.liveState(ctx, b, session, auto)
 	if err != nil {
@@ -177,7 +214,8 @@ func (s *LiveRuntime) evaluate(auto models.Automation, universeCandles map[strin
 
 	sctx := StrategyContext{
 		Universe: universe, Candles: universeCandles,
-		CurrentPositions: posMap, Config: cfg, Capital: auto.Capital, Now: now,
+		CurrentPositions: posMap, Exitable: exitableSymbols(auto.ID, posMap),
+		Config: cfg, Capital: auto.Capital, Now: now,
 	}
 	result := stratFn(sctx)
 
@@ -254,7 +292,6 @@ func (s *LiveRuntime) evaluate(auto models.Automation, universeCandles map[strin
 
 		symbolCandles := universeCandles[target.Symbol]
 		price, priceSource, barTS := referencePrice(symbolCandles, target.Symbol, now)
-		_ = priceSource
 
 		journal := models.StrategyDecision{
 			ID: uuid.New(), UserID: auto.UserID, AutomationID: auto.ID,
@@ -275,10 +312,20 @@ func (s *LiveRuntime) evaluate(auto models.Automation, universeCandles map[strin
 			recordDecision(journal)
 			continue
 		}
-		if price <= 0 {
+		// This matters more here than anywhere else in the codebase: on this
+		// path `price` decides the SIZE of an order that spends real money.
+		// A synthetic price is a seeded random walk off a hardcoded 2024 base
+		// price, so trading against one means a PRNG picked the quantity. The
+		// tick-level data gate only proves the universe as a whole is
+		// healthy; this is the per-symbol guard. See tradeablePrice.
+		if !tradeablePrice(price, priceSource) {
 			journal.Outcome = "noop"
-			journal.RiskReason = "no usable reference price"
+			journal.RiskReason = fmt.Sprintf(
+				"no real market price for %s (price source %q) -- refusing to size a real order against a synthetic series",
+				target.Symbol, priceSource)
 			recordDecision(journal)
+			s.logger.Warn("live: skipping order, no real market price for symbol",
+				zap.String("automation_id", auto.ID.String()), zap.String("symbol", target.Symbol))
 			continue
 		}
 
@@ -354,6 +401,20 @@ func (s *LiveRuntime) liveState(ctx context.Context, b broker.Broker, session br
 	}
 
 	return posMap, models.Portfolio{Cash: cash, EquityValue: equityValue}, nil
+}
+
+// suspend halts an automation that cannot safely continue, recording a
+// reason the user can actually read. Used for conditions the automation
+// can't resolve on its own (a deleted broker connection), as distinct from
+// the funding halt, which lifts by itself once the balance recovers.
+func (s *LiveRuntime) suspend(auto models.Automation, reason string) {
+	if auto.Status == models.AutomationSuspended {
+		return // already suspended; don't re-notify every tick
+	}
+	database.DB.Model(&models.Automation{}).Where("id = ?", auto.ID).
+		Updates(map[string]any{"status": models.AutomationSuspended, "suspended_reason": reason})
+	notify.Create(auto.UserID, "strategy_paused",
+		fmt.Sprintf("%s: suspended", auto.Strategy.Name), reason, "")
 }
 
 // liveTrackedSymbols mirrors reconcile.go's trackedSymbols, scoped to one

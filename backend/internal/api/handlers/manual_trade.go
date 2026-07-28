@@ -1,14 +1,19 @@
 package handlers
 
 import (
+	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"ruleforge/internal/broker"
 	"ruleforge/internal/database"
+	"ruleforge/internal/engine"
+	"ruleforge/internal/ledger"
 	"ruleforge/internal/marketdata"
 	"ruleforge/internal/marketfeed"
 	"ruleforge/internal/models"
 	"ruleforge/internal/notify"
+	"ruleforge/internal/risk"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -42,29 +47,60 @@ func findOrderByIdemKey(userID uuid.UUID, key string) (models.Order, bool) {
 	return o, true
 }
 
-// currentPrice returns the price a manual paper order should fill at: the
-// most recent real close (see internal/marketfeed), falling back to the
-// synthetic series only when nothing real has been collected yet for the
-// symbol. Mirrors engine.referencePrice -- this is the same fill-price
-// problem as the automated engine's, just on the manual-order path.
-func currentPrice(symbol string, now time.Time) float64 {
-	if bars, err := marketfeed.LoadBars(symbol, "1day", 1); err == nil && len(bars) > 0 {
-		if close := bars[len(bars)-1].Close; close > 0 {
-			return close
+// executionPrice returns the freshest REAL price for a symbol, and whether
+// one exists at all.
+//
+// Prefers the most recent intraday bar over the daily one: the collector
+// stores 5-minute bars through the session (see internal/marketfeed), so
+// during market hours the daily bar is a stale open-to-now aggregate while
+// the intraday bar is minutes old. Filling a manual order at the previous
+// daily close while the trade screen displayed a live quote meant the price
+// the user saw and the price they got were routinely different numbers.
+//
+// Never falls back to marketdata.PriceAtAny. That helper is the synthetic
+// GBM generator; a fill booked against it has an invented price and
+// therefore an invented P&L, and on the broker path an invented order size.
+// No real price means no order -- see engine.tradeablePrice for the same
+// rule on the automated path.
+func executionPrice(symbol string) (price float64, ok bool) {
+	best := 0.0
+	var bestTS time.Time
+
+	for _, interval := range []string{"5min", "1day"} {
+		bars, err := marketfeed.LoadBars(symbol, interval, 1)
+		if err != nil || len(bars) == 0 {
+			continue
+		}
+		bar := bars[len(bars)-1]
+		if bar.Close > 0 && bar.TS.After(bestTS) {
+			best, bestTS = bar.Close, bar.TS
 		}
 	}
-	return marketdata.PriceAtAny(symbol, now.UnixMilli())
+	return best, best > 0
 }
 
 // ManualTradeHandler handles user-initiated (not automation-driven) orders
-// placed from the "Manual trade" screen. By default it executes at market
-// price against the user's paper portfolio, same as this codebase's
-// existing "simulated broker" behavior. If BrokerConnectionID is supplied,
-// the order routes through that connection's real broker.Broker adapter
-// instead (see placeViaBroker below) -- a genuinely different code path,
-// not a variation on the paper fill: real orders never touch the paper
-// Portfolio/Position/Trade tables, since that ledger's balances would
-// otherwise be corrupted by real cash movements it never priced in.
+// placed from the "Manual trade" screen.
+//
+// Every order placed here now passes through the Risk Engine
+// (risk.ValidateManual) before anything is filled or sent to a broker. That
+// is not a refinement, it is the rule CLAUDE.md states without qualification
+// -- "Every candidate order passes through the Risk Engine before it can
+// reach a broker" -- and this handler previously did not follow it in either
+// direction: the paper path wrote a fill straight to the ledger and the
+// broker path called PlaceOrder directly. The kill switch, the daily/weekly/
+// monthly loss circuit breakers, the position and sector caps and the
+// max-open-positions limit therefore applied to automated orders and to no
+// manual order at all, while the Risk Controls screen told the user the
+// opposite.
+//
+// By default a paper order executes against the user's paper portfolio. If
+// BrokerConnectionID is supplied, the order routes through that connection's
+// real broker.Broker adapter instead (see placeViaBroker) -- a genuinely
+// different code path, not a variation on the paper fill: real orders never
+// touch the paper Portfolio/Position/Trade tables, since that ledger's
+// balances would otherwise be corrupted by real cash movements it never
+// priced in.
 type ManualTradeHandler struct{}
 
 func NewManualTradeHandler() *ManualTradeHandler { return &ManualTradeHandler{} }
@@ -105,6 +141,26 @@ func (h *ManualTradeHandler) Place(c *gin.Context) {
 		return
 	}
 
+	// NSE cash equity trades in whole shares. Rejected here rather than
+	// silently floored, because a manual order's quantity is the user's own
+	// explicit instruction -- quietly changing it would place a different
+	// order than the one they submitted.
+	if req.Qty != risk.RoundBuyQty(req.Qty) {
+		c.JSON(http.StatusBadRequest, gin.H{
+			"error": fmt.Sprintf("Quantity must be a whole number of shares -- NSE cash equity cannot trade %.4f units", req.Qty),
+		})
+		return
+	}
+
+	if req.OrderType == "limit" && (req.LimitPrice == nil || *req.LimitPrice <= 0) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "a limit order needs a limit price"})
+		return
+	}
+	if req.OrderType == "stop" && (req.StopPrice == nil || *req.StopPrice <= 0) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "a stop order needs a stop price"})
+		return
+	}
+
 	idemKey := resolveIdempotencyKey(userID, req.IdempotencyKey)
 
 	if req.BrokerConnectionID != nil && *req.BrokerConnectionID != "" {
@@ -112,62 +168,100 @@ func (h *ManualTradeHandler) Place(c *gin.Context) {
 		return
 	}
 
-	now := time.Now()
-	price := currentPrice(req.Symbol, now)
-	if price <= 0 {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "no market price available for this symbol"})
+	placePaper(c, userID, req, idemKey)
+}
+
+// placePaper executes (or rests) a manual order against the paper portfolio.
+func placePaper(c *gin.Context, userID uuid.UUID, req PlaceManualTradeRequest, idemKey string) {
+	const mode = "paper"
+
+	marketPrice, hasPrice := executionPrice(req.Symbol)
+	if !hasPrice {
+		c.JSON(http.StatusServiceUnavailable, gin.H{
+			"error": "No real market data for this symbol yet -- RuleForge will not fill an order at a simulated price. Try again once the feed has caught up.",
+		})
 		return
 	}
 
 	var portfolio models.Portfolio
-	if err := database.DB.Where("user_id = ? AND mode = ?", userID, "paper").First(&portfolio).Error; err != nil {
+	if err := database.DB.Where("user_id = ? AND mode = ?", userID, mode).First(&portfolio).Error; err != nil {
 		c.JSON(http.StatusNotFound, gin.H{"error": "paper portfolio not found"})
 		return
 	}
 
-	var pos models.Position
-	hasPosition := database.DB.Where("portfolio_id = ? AND symbol = ?", portfolio.ID, req.Symbol).First(&pos).Error == nil
+	positions := loadPositions(portfolio.ID)
+
+	// The price this order would actually transact at.
+	//
+	// A limit price is the WORST price the user will accept, not the price
+	// they get. An immediately-marketable limit buy (limit above the market)
+	// fills at the market, which is better than the limit; only a resting
+	// order that later triggers fills at its limit. Treating the limit as the
+	// execution price meant a buy limit of Rs.9,999 on a stock trading at
+	// Rs.2,306 filled at Rs.9,999 -- charging the user four times the market
+	// price for asking to pay no more than that.
+	execPrice := marketPrice
+	if req.OrderType == "limit" && req.LimitPrice != nil {
+		limit := *req.LimitPrice
+		if req.Side == "buy" && limit < marketPrice {
+			execPrice = limit
+		} else if req.Side == "sell" && limit > marketPrice {
+			execPrice = limit
+		}
+		// Otherwise the market price is at least as good as the limit, so
+		// that's what it transacts at.
+	}
+
+	// Every manual order through the Risk Engine, same gates the automated
+	// path clears -- see this file's type doc comment.
+	decision := risk.ValidateManual(risk.ManualRequest{
+		UserID: userID, Mode: mode,
+		RiskSettings:     loadRiskSettingsFor(userID),
+		Portfolio:        portfolio,
+		CurrentPositions: positions,
+		UniverseCandles:  candlesForRiskCheck(req.Symbol, positions),
+		Symbol:           req.Symbol, Side: req.Side, Qty: req.Qty, Price: execPrice,
+	}, marketdata.NSESymbols)
 
 	order := models.Order{
-		ID:         uuid.New(),
-		UserID:     userID,
-		Mode:       "paper",
-		Symbol:     req.Symbol,
-		Side:       req.Side,
-		OrderType:  req.OrderType,
-		Qty:        req.Qty,
-		LimitPrice: req.LimitPrice,
-		StopPrice:  req.StopPrice,
-		Status:     "pending",
-		// RiskEval is a jsonb column with no DB default -- Go's zero-value
-		// empty string isn't valid JSON, so Create() 500s with "invalid
-		// input syntax for type json" if this is left unset. No risk
-		// evaluation runs on a manual order, hence the empty object rather
-		// than an actual decision payload (contrast engine.go, which always
-		// marshals a real risk.Decision here).
-		RiskEval:       "{}",
+		ID: uuid.New(), UserID: userID, Mode: mode,
+		Symbol: req.Symbol, Side: req.Side, OrderType: req.OrderType, Qty: req.Qty,
+		LimitPrice: req.LimitPrice, StopPrice: req.StopPrice,
+		RiskEval:       riskEvalJSON(&decision),
 		IdempotencyKey: idemKey,
 	}
 
-	if req.Side == "sell" && (!hasPosition || pos.Qty < req.Qty) {
+	if !decision.Approved {
 		order.Status = "rejected"
-		order.Reason = "insufficient position to sell"
+		order.Reason = decision.Reason
 		database.DB.Clauses(clause.OnConflict{DoNothing: true}).Create(&order)
-		c.JSON(http.StatusUnprocessableEntity, gin.H{"error": order.Reason, "order": order})
+		c.JSON(http.StatusUnprocessableEntity, gin.H{"error": decision.Reason, "order": order})
 		return
 	}
 
-	if req.Side == "buy" {
-		cost := req.Qty * price
-		if cost > portfolio.Cash {
-			order.Status = "rejected"
-			order.Reason = "insufficient cash"
-			database.DB.Clauses(clause.OnConflict{DoNothing: true}).Create(&order)
-			c.JSON(http.StatusUnprocessableEntity, gin.H{"error": order.Reason, "order": order})
+	// ---- Resting orders -------------------------------------------------
+	// A limit or stop order whose trigger hasn't been reached does NOT fill.
+	//
+	// This used to be the single most misleading behaviour in the app: the
+	// order type was stored and then completely ignored, so `Status` was set
+	// to "filled" at the CURRENT market price regardless. A paper limit-buy
+	// at Rs.900 with the market at Rs.1,050 filled instantly at Rs.1,050 --
+	// the exact opposite of what a limit order means, and the UI offered all
+	// three types with no caveat.
+	if resting, reason := restingOrder(req, marketPrice); resting {
+		order.Status = "pending"
+		order.Reason = reason
+		expiry := engine.EndOfTradingDay(time.Now())
+		order.ExpiresAt = &expiry
+		if err := database.DB.Clauses(clause.OnConflict{DoNothing: true}).Create(&order).Error; err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to create order"})
 			return
 		}
+		c.JSON(http.StatusCreated, gin.H{"order": order, "resting": true, "message": reason})
+		return
 	}
 
+	// ---- Immediate fill --------------------------------------------------
 	order.Status = "filled"
 	createResult := database.DB.Clauses(clause.OnConflict{DoNothing: true}).Create(&order)
 	if createResult.Error != nil {
@@ -175,57 +269,46 @@ func (h *ManualTradeHandler) Place(c *gin.Context) {
 		return
 	}
 	if createResult.RowsAffected == 0 {
-		// Retried request carrying the same idempotency key as an order
-		// that already filled -- return the original outcome rather than
-		// filling the paper portfolio a second time.
-		if existing, found := findOrderByIdemKey(userID, idemKey); found {
-			var existingTrade models.Trade
-			database.DB.Where("order_id = ?", existing.ID).First(&existingTrade)
-			c.JSON(http.StatusOK, gin.H{
-				"order": existing, "trade": existingTrade, "portfolio": portfolio, "duplicate": true,
-			})
+		// Retried request carrying the same idempotency key as an order that
+		// already filled -- return the original outcome rather than filling
+		// the paper portfolio a second time. If the row genuinely can't be
+		// found (a key collision with a deleted order), fail rather than fill:
+		// an unexplained duplicate fill is worse than a failed retry.
+		existing, found := findOrderByIdemKey(userID, idemKey)
+		if !found {
+			c.JSON(http.StatusConflict, gin.H{"error": "this order could not be recorded; nothing was filled"})
 			return
 		}
+		var existingTrade models.Trade
+		database.DB.Where("order_id = ?", existing.ID).First(&existingTrade)
+		c.JSON(http.StatusOK, gin.H{
+			"order": existing, "trade": existingTrade, "portfolio": portfolio, "duplicate": true,
+		})
+		return
 	}
 
-	var pnl float64
-	if req.Side == "buy" {
-		if hasPosition {
-			newQty := pos.Qty + req.Qty
-			newAvg := (pos.Qty*pos.AvgCost + req.Qty*price) / newQty
-			pos.Qty, pos.AvgCost = newQty, newAvg
-			database.DB.Save(&pos)
-		} else {
-			pos = models.Position{
-				ID: uuid.New(), PortfolioID: portfolio.ID, UserID: userID,
-				Symbol: req.Symbol, Qty: req.Qty, AvgCost: price,
-			}
-			database.DB.Create(&pos)
+	fill, err := ledger.ApplyFill(ledger.Fill{
+		UserID: userID, Mode: mode, Symbol: req.Symbol,
+		Side: req.Side, Qty: req.Qty, Price: execPrice,
+		PriceOf: storedPriceLookup,
+	})
+	if err != nil {
+		database.DB.Model(&models.Order{}).Where("id = ?", order.ID).
+			Updates(map[string]any{"status": "rejected", "reason": err.Error()})
+		status := http.StatusUnprocessableEntity
+		if !errors.Is(err, ledger.ErrInsufficientCash) && !errors.Is(err, ledger.ErrInsufficientPosition) {
+			status = http.StatusInternalServerError
 		}
-		portfolio.Cash -= req.Qty * price
-		portfolio.EquityValue += req.Qty * price
-	} else {
-		pnl = (price - pos.AvgCost) * req.Qty
-		newQty := pos.Qty - req.Qty
-		if newQty <= 0.0001 {
-			database.DB.Delete(&pos)
-		} else {
-			pos.Qty = newQty
-			database.DB.Save(&pos)
-		}
-		portfolio.Cash += req.Qty * price
-		if portfolio.EquityValue-req.Qty*pos.AvgCost > 0 {
-			portfolio.EquityValue -= req.Qty * pos.AvgCost
-		} else {
-			portfolio.EquityValue = 0
-		}
+		c.JSON(status, gin.H{"error": err.Error()})
+		return
 	}
-	database.DB.Save(&portfolio)
 
 	trade := models.Trade{
-		ID: uuid.New(), UserID: userID, OrderID: &order.ID, Mode: "paper",
-		Symbol: req.Symbol, Side: req.Side, Qty: req.Qty, Price: price, PnL: pnl,
-		Explanation: `{"source":"manual","reason":"Manual trade"}`,
+		ID: uuid.New(), UserID: userID, OrderID: &order.ID, Mode: mode,
+		Symbol: req.Symbol, Side: req.Side, Qty: req.Qty,
+		Price: execPrice, IntendedPrice: marketPrice, PriceSource: engine.PriceSourceStoredBar,
+		PnL:         fill.RealizedPnL,
+		Explanation: `{"source":"manual","reason":"Manual order, risk-checked"}`,
 	}
 	database.DB.Create(&trade)
 
@@ -233,9 +316,97 @@ func (h *ManualTradeHandler) Place(c *gin.Context) {
 	if req.Side == "sell" {
 		title = "Sold"
 	}
-	notify.Create(userID, "trade_executed", title+" "+req.Symbol+" (manual order)", "Manual order", "")
+	notify.Create(userID, "trade_executed",
+		fmt.Sprintf("%s %.0f %s @ Rs.%.2f (manual order)", title, req.Qty, req.Symbol, execPrice),
+		"Manual order", "")
 
-	c.JSON(http.StatusCreated, gin.H{"order": order, "trade": trade, "portfolio": portfolio})
+	c.JSON(http.StatusCreated, gin.H{"order": order, "trade": trade, "portfolio": fill.Portfolio})
+}
+
+// restingOrder reports whether this order should sit unfilled awaiting its
+// trigger, and why. A market order never rests. A limit order rests until
+// the market reaches its price; a stop order rests until the market crosses
+// its trigger.
+func restingOrder(req PlaceManualTradeRequest, marketPrice float64) (bool, string) {
+	switch req.OrderType {
+	case "limit":
+		limit := *req.LimitPrice
+		if req.Side == "buy" && marketPrice > limit {
+			return true, fmt.Sprintf("Resting: will buy when %s trades at or below Rs.%.2f (currently Rs.%.2f)", req.Symbol, limit, marketPrice)
+		}
+		if req.Side == "sell" && marketPrice < limit {
+			return true, fmt.Sprintf("Resting: will sell when %s trades at or above Rs.%.2f (currently Rs.%.2f)", req.Symbol, limit, marketPrice)
+		}
+		return false, "" // marketable: fills now, at the limit price
+	case "stop":
+		stop := *req.StopPrice
+		if req.Side == "buy" && marketPrice < stop {
+			return true, fmt.Sprintf("Resting: will buy when %s breaks above Rs.%.2f (currently Rs.%.2f)", req.Symbol, stop, marketPrice)
+		}
+		if req.Side == "sell" && marketPrice > stop {
+			return true, fmt.Sprintf("Resting: will sell when %s falls to Rs.%.2f (currently Rs.%.2f)", req.Symbol, stop, marketPrice)
+		}
+		return false, "" // already triggered: fills now
+	default:
+		return false, ""
+	}
+}
+
+// loadPositions reads a portfolio's open positions keyed by symbol.
+func loadPositions(portfolioID uuid.UUID) map[string]models.Position {
+	var rows []models.Position
+	database.DB.Where("portfolio_id = ?", portfolioID).Find(&rows)
+	out := make(map[string]models.Position, len(rows))
+	for _, p := range rows {
+		out[p.Symbol] = p
+	}
+	return out
+}
+
+// loadRiskSettingsFor mirrors engine.loadRiskSettings for the handler layer.
+func loadRiskSettingsFor(userID uuid.UUID) models.RiskSetting {
+	var rs models.RiskSetting
+	if err := database.DB.Where("user_id = ?", userID).First(&rs).Error; err != nil {
+		return risk.DefaultRiskSetting(userID, risk.ProfileBalanced)
+	}
+	return rs
+}
+
+// candlesForRiskCheck loads the daily bars the Risk Engine's exposure and
+// volatility stages need: the symbol being traded, plus every symbol already
+// held (so held positions can be valued and their sectors totalled).
+func candlesForRiskCheck(symbol string, positions map[string]models.Position) map[string][]marketdata.Candle {
+	wanted := map[string]bool{symbol: true}
+	for held := range positions {
+		wanted[held] = true
+	}
+
+	out := make(map[string][]marketdata.Candle, len(wanted))
+	for sym := range wanted {
+		bars, err := marketfeed.LoadBars(sym, "1day", 300)
+		if err != nil || len(bars) == 0 {
+			continue
+		}
+		candles := make([]marketdata.Candle, 0, len(bars))
+		for _, b := range bars {
+			candles = append(candles, marketdata.Candle{
+				Ts: b.TS.UnixMilli(), Open: b.Open, High: b.High, Low: b.Low, Close: b.Close, Volume: b.Volume,
+			})
+		}
+		out[sym] = candles
+	}
+	return out
+}
+
+// storedPriceLookup values a position from stored bars, for the ledger's
+// mark-to-market pass. Returns 0 when nothing real is stored, which the
+// ledger reads as "hold at cost".
+func storedPriceLookup(symbol string) float64 {
+	price, ok := executionPrice(symbol)
+	if !ok {
+		return 0
+	}
+	return price
 }
 
 // placeViaBroker routes a manual order through a real broker.Broker adapter
@@ -260,37 +431,26 @@ func placeViaBroker(c *gin.Context, userID uuid.UUID, req PlaceManualTradeReques
 		return
 	}
 
+	reject := func(status int, reason string, conn *uuid.UUID, decision *risk.Decision) {
+		order := models.Order{
+			ID: uuid.New(), UserID: userID, Mode: "live", Symbol: req.Symbol, Side: req.Side,
+			OrderType: req.OrderType, Qty: req.Qty, LimitPrice: req.LimitPrice, StopPrice: req.StopPrice,
+			BrokerConnectionID: conn, Status: "rejected", Reason: reason,
+			RiskEval:       riskEvalJSON(decision),
+			IdempotencyKey: idemKey,
+		}
+		database.DB.Clauses(clause.OnConflict{DoNothing: true}).Create(&order)
+		c.JSON(status, gin.H{"error": reason, "order": order})
+	}
+
 	// Real money, real broker -- gated on KYC before anything else here,
 	// same as the idempotency pre-check above. See api/handlers/kyc.go.
 	// Paper orders and simply connecting/viewing a broker are NOT gated:
 	// this is the one place an order actually leaves this app.
 	var profile models.Profile
 	if err := database.DB.Where("id = ?", userID).First(&profile).Error; err != nil || profile.KYCStatus != "verified" {
-		reason := "KYC verification required before placing real orders -- submit your details on the Settings page"
-		order := models.Order{
-			ID: uuid.New(), UserID: userID, Mode: "live", Symbol: req.Symbol, Side: req.Side,
-			OrderType: req.OrderType, Qty: req.Qty, LimitPrice: req.LimitPrice, StopPrice: req.StopPrice,
-			Status: "rejected", Reason: reason, RiskEval: "{}", IdempotencyKey: idemKey,
-		}
-		database.DB.Clauses(clause.OnConflict{DoNothing: true}).Create(&order)
-		c.JSON(http.StatusForbidden, gin.H{"error": reason, "order": order})
-		return
-	}
-
-	// Checked before touching the broker connection at all: a "stop" order
-	// with no trigger level is meaningless, and PlaceOrder itself would
-	// reject it broker-side anyway (see motilaloswal's own StopPrice <= 0
-	// check) -- failing fast here just means a clearer reason and no
-	// wasted session/broker round-trip.
-	if req.OrderType == "stop" && (req.StopPrice == nil || *req.StopPrice <= 0) {
-		reason := "a stop order needs a stop price"
-		order := models.Order{
-			ID: uuid.New(), UserID: userID, Mode: "live", Symbol: req.Symbol, Side: req.Side,
-			OrderType: req.OrderType, Qty: req.Qty, LimitPrice: req.LimitPrice, StopPrice: req.StopPrice,
-			Status: "rejected", Reason: reason, RiskEval: "{}", IdempotencyKey: idemKey,
-		}
-		database.DB.Clauses(clause.OnConflict{DoNothing: true}).Create(&order)
-		c.JSON(http.StatusUnprocessableEntity, gin.H{"error": reason, "order": order})
+		reject(http.StatusForbidden,
+			"KYC verification required before placing real orders -- submit your details on the Settings page", nil, nil)
 		return
 	}
 
@@ -312,17 +472,45 @@ func placeViaBroker(c *gin.Context, userID uuid.UUID, req PlaceManualTradeReques
 		return
 	}
 
+	// ---- Risk Engine, before the order leaves this app -------------------
+	// The live book, not the paper one: a real order is checked against the
+	// positions and cash the BROKER reports, since that is what it will
+	// actually consume. A broker that can't report them fails the order
+	// rather than being waved through -- an unmeasurable account is not a
+	// safe one to place unattended orders into.
+	livePortfolio, livePositions, err := brokerRiskState(c, b, conn)
+	if err != nil {
+		reject(http.StatusBadGateway,
+			"Couldn't read your account from "+brokerDisplayNames[conn.Broker]+" to risk-check this order: "+err.Error(), &conn.ID, nil)
+		return
+	}
+
+	refPrice, hasPrice := executionPrice(req.Symbol)
+	if req.OrderType == "limit" && req.LimitPrice != nil {
+		refPrice, hasPrice = *req.LimitPrice, true
+	}
+	if !hasPrice {
+		reject(http.StatusServiceUnavailable,
+			"No real market price for "+req.Symbol+" right now, so this order can't be risk-checked", &conn.ID, nil)
+		return
+	}
+
+	decision := risk.ValidateManual(risk.ManualRequest{
+		UserID: userID, Mode: "live",
+		RiskSettings:     loadRiskSettingsFor(userID),
+		Portfolio:        livePortfolio,
+		CurrentPositions: livePositions,
+		UniverseCandles:  candlesForRiskCheck(req.Symbol, livePositions),
+		Symbol:           req.Symbol, Side: req.Side, Qty: req.Qty, Price: refPrice,
+	}, marketdata.NSESymbols)
+	if !decision.Approved {
+		reject(http.StatusUnprocessableEntity, decision.Reason, &conn.ID, &decision)
+		return
+	}
+
 	session, err := resolveSession(c, conn)
 	if err != nil {
-		order := models.Order{
-			ID: uuid.New(), UserID: userID, Mode: "live", Symbol: req.Symbol, Side: req.Side,
-			OrderType: req.OrderType, Qty: req.Qty, LimitPrice: req.LimitPrice, StopPrice: req.StopPrice,
-			BrokerConnectionID: &conn.ID, Status: "rejected", Reason: err.Error(),
-			RiskEval:       "{}", // see the paper-fill order literal above for why this can't be omitted
-			IdempotencyKey: idemKey,
-		}
-		database.DB.Clauses(clause.OnConflict{DoNothing: true}).Create(&order)
-		c.JSON(http.StatusUnprocessableEntity, gin.H{"error": err.Error(), "order": order})
+		reject(http.StatusUnprocessableEntity, err.Error(), &conn.ID, &decision)
 		return
 	}
 
@@ -342,20 +530,11 @@ func placeViaBroker(c *gin.Context, userID uuid.UUID, req PlaceManualTradeReques
 
 	result, err := b.PlaceOrder(c.Request.Context(), session, orderReq)
 	if err != nil {
-		order := models.Order{
-			ID: uuid.New(), UserID: userID, Mode: "live", Symbol: req.Symbol, Side: req.Side,
-			OrderType: req.OrderType, Qty: req.Qty, LimitPrice: req.LimitPrice, StopPrice: req.StopPrice,
-			BrokerConnectionID: &conn.ID, Status: "rejected", Reason: brokerErrorMessage(conn, err),
-			RiskEval:       "{}",
-			IdempotencyKey: idemKey,
-		}
-		database.DB.Clauses(clause.OnConflict{DoNothing: true}).Create(&order)
-
 		status := http.StatusBadGateway
 		if errors.Is(err, broker.ErrTradingNotConfigured) || errors.Is(err, broker.ErrNotImplemented) || errors.Is(err, broker.ErrNotConfigured) {
 			status = http.StatusUnprocessableEntity
 		}
-		c.JSON(status, gin.H{"error": order.Reason, "order": order})
+		reject(status, brokerErrorMessage(conn, err), &conn.ID, &decision)
 		return
 	}
 
@@ -364,7 +543,7 @@ func placeViaBroker(c *gin.Context, userID uuid.UUID, req PlaceManualTradeReques
 		OrderType: req.OrderType, Qty: req.Qty, LimitPrice: req.LimitPrice, StopPrice: req.StopPrice,
 		BrokerConnectionID: &conn.ID, BrokerOrderID: result.BrokerOrderID,
 		Status: result.Status, Reason: result.Reason,
-		RiskEval:       "{}",
+		RiskEval:       riskEvalJSON(&decision),
 		IdempotencyKey: idemKey,
 	}
 	database.DB.Clauses(clause.OnConflict{DoNothing: true}).Create(&order)
@@ -373,6 +552,61 @@ func placeViaBroker(c *gin.Context, userID uuid.UUID, req PlaceManualTradeReques
 		req.Side+" "+req.Symbol+" -- broker order "+result.BrokerOrderID, "")
 
 	c.JSON(http.StatusCreated, gin.H{"order": order, "broker_result": result})
+}
+
+// brokerRiskState builds the Portfolio/Positions the Risk Engine needs for a
+// real order, from the broker's own reported state rather than the local
+// paper ledger. Mirrors engine.LiveRuntime.liveState, scoped to a whole
+// connection instead of one automation.
+func brokerRiskState(c *gin.Context, b broker.Broker, conn models.BrokerConnection) (models.Portfolio, map[string]models.Position, error) {
+	session, err := resolveSession(c, conn)
+	if err != nil {
+		return models.Portfolio{}, nil, err
+	}
+	ctx := c.Request.Context()
+
+	positions, err := b.Positions(ctx, session)
+	if err != nil {
+		return models.Portfolio{}, nil, fmt.Errorf("reading positions: %w", err)
+	}
+	balance, err := b.Balance(ctx, session)
+	if err != nil {
+		return models.Portfolio{}, nil, fmt.Errorf("reading balance: %w", err)
+	}
+
+	posMap := make(map[string]models.Position, len(positions))
+	var equity float64
+	for _, p := range positions {
+		if p.Qty == 0 {
+			continue
+		}
+		posMap[p.Symbol] = models.Position{Symbol: p.Symbol, Qty: p.Qty, AvgCost: p.AvgPrice}
+		ltp := p.LTP
+		if ltp <= 0 {
+			ltp = p.AvgPrice
+		}
+		equity += p.Qty * ltp
+	}
+
+	return models.Portfolio{Cash: balance.AvailableCash, EquityValue: equity}, posMap, nil
+}
+
+// riskEvalJSON renders a risk decision for models.Order.RiskEval.
+//
+// Returns "{}" rather than "" for a nil decision: RiskEval is a jsonb column
+// and Postgres rejects an empty string as invalid json (SQLSTATE 22P02).
+// Four call sites in this file hit exactly that before the column gained a
+// default, and the default only covers a field left at its zero value on
+// Create -- an explicitly-set empty string still fails.
+func riskEvalJSON(d *risk.Decision) string {
+	if d == nil {
+		return "{}"
+	}
+	b, err := json.Marshal(d)
+	if err != nil || len(b) == 0 {
+		return "{}"
+	}
+	return string(b)
 }
 
 func brokerErrorMessage(conn models.BrokerConnection, err error) string {

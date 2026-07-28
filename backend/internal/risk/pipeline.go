@@ -72,12 +72,22 @@ func validateReduce(req EvalRequest, price, currentHeld, proposedTotal float64) 
 	stages = append(stages, StageResult{Stage: "kill_switch", Status: "pass", Reason: "Kill switch is not active"})
 
 	reduceNotional := currentHeld - proposedTotal
-	qty := reduceNotional / price
-	if pos, ok := req.CurrentPositions[req.Signal.Symbol]; ok && qty > pos.Qty {
-		qty = pos.Qty
+	held := 0.0
+	if pos, ok := req.CurrentPositions[req.Signal.Symbol]; ok {
+		held = pos.Qty
+	}
+	// Whole shares, capped at the holding -- see RoundSellQty, which also
+	// handles a full exit of a legacy fractional position exactly rather than
+	// flooring dust into a permanently un-exitable remainder.
+	qty := RoundSellQty(reduceNotional/price, held)
+	if qty <= 0 {
+		stages = append(stages, StageResult{Stage: "no_action", Status: "pass",
+			Reason: "Reduction rounds to less than one share"})
+		return auditAndReturn(req, Decision{Approved: true, FinalSide: "", FinalQty: 0,
+			Reason: "No whole share to sell", Stages: stages})
 	}
 	stages = append(stages, StageResult{Stage: "position_sizing", Status: "pass",
-		Reason: fmt.Sprintf("Reducing/exiting position by Rs.%.0f", reduceNotional)})
+		Reason: fmt.Sprintf("Reducing/exiting position by %.0f share(s) (Rs.%.0f)", qty, qty*price)})
 
 	return auditAndReturn(req, Decision{
 		Approved:     true,
@@ -177,6 +187,19 @@ func validateIncrease(req EvalRequest, universe []marketdata.Symbol, price, curr
 		return auditAndReturn(req, Decision{Approved: true, FinalSide: "", FinalQty: 0, Reason: "No meaningful increment to execute", Stages: stages, SizingModel: string(model)})
 	}
 
+	// Whole shares, floored -- NSE cash equity has no fractional quantity, and
+	// flooring (never rounding up) keeps the order inside the headroom Steps
+	// 6-10 just established. Done BEFORE Step 12 so the backstop validates the
+	// notional that will actually be sent, not the pre-rounding intent.
+	finalQty := AffordableQty(incremental, price)
+	if finalQty <= 0 {
+		stages = append(stages, StageResult{Stage: "no_action", Status: "pass",
+			Reason: fmt.Sprintf("Sized increment of Rs.%.0f cannot afford a single share at Rs.%.2f", incremental, price)})
+		return auditAndReturn(req, Decision{Approved: true, FinalSide: "", FinalQty: 0,
+			Reason: "Sized increment is smaller than one share", Stages: stages, SizingModel: string(model)})
+	}
+	incremental = finalQty * price
+
 	// Step 12 -- Final trade validation (post-sizing backstop).
 	validApproved, validReason := ValidateTrade(req, incremental, model)
 	if !validApproved {
@@ -185,7 +208,6 @@ func validateIncrease(req EvalRequest, universe []marketdata.Symbol, price, curr
 	}
 	stages = append(stages, StageResult{Stage: "trade_validation", Status: "pass", Reason: validReason})
 
-	finalQty := incremental / price
 	return auditAndReturn(req, Decision{
 		Approved:     true,
 		FinalSide:    "buy",
@@ -204,7 +226,44 @@ func validateIncrease(req EvalRequest, universe []marketdata.Symbol, price, curr
 // rejections, matching the doc's example notification copy ("Trade rejected
 // because maximum daily loss was exceeded", etc.).
 func auditAndReturn(req EvalRequest, d Decision) Decision {
+	automationID := req.Automation.ID
+	writeRiskEvent(riskEventInput{
+		UserID:       req.Automation.UserID,
+		AutomationID: &automationID,
+		Kind:         "RiskDecision",
+		Symbol:       req.Signal.Symbol,
+		Decision:     d,
+		// One notification per automation/symbol/rule per day. The risk_events
+		// row is still written every single time -- the audit trail stays
+		// complete, this only throttles the notification feed. A rejection
+		// cause is usually a standing condition (a sector at its cap, a cash
+		// floor that hasn't moved), so re-telling the user on every evaluation
+		// buries the one-off rejections that actually warrant reading.
+		DedupeNotificationsPerDay: true,
+	})
+	return d
+}
+
+// riskEventInput is the shared shape behind both the automated
+// (auditAndReturn) and manual (manualAudit) audit paths, so the two cannot
+// drift apart in what they record.
+type riskEventInput struct {
+	UserID                    uuid.UUID
+	AutomationID              *uuid.UUID
+	Kind                      string
+	Symbol                    string
+	Decision                  Decision
+	DedupeNotificationsPerDay bool
+}
+
+// writeRiskEvent implements the research doc's audit-logging requirement:
+// every decision, approved or rejected, is written as a RiskEvent -- "no
+// silent failures" -- and a user-facing notification is generated for
+// rejections.
+func writeRiskEvent(in riskEventInput) {
+	d := in.Decision
 	stagesJSON, _ := json.Marshal(d.Stages)
+
 	decisionStr := "approved"
 	severity := "info"
 	if !d.Approved {
@@ -224,15 +283,18 @@ func auditAndReturn(req EvalRequest, d Decision) Decision {
 
 	// Checked BEFORE the event below is written, so the event this call is
 	// about doesn't count as its own prior occurrence.
-	alreadyReported := !d.Approved && rejectionAlreadyNotifiedToday(req, ruleTriggered)
+	alreadyReported := false
+	if !d.Approved && in.DedupeNotificationsPerDay && in.AutomationID != nil {
+		alreadyReported = rejectionAlreadyNotifiedToday(*in.AutomationID, in.Symbol, ruleTriggered)
+	}
 
 	database.DB.Create(&models.RiskEvent{
 		ID:            uuid.New(),
-		UserID:        req.Automation.UserID,
-		AutomationID:  &req.Automation.ID,
-		Kind:          "RiskDecision",
+		UserID:        in.UserID,
+		AutomationID:  in.AutomationID,
+		Kind:          in.Kind,
 		Severity:      severity,
-		Symbol:        req.Signal.Symbol,
+		Symbol:        in.Symbol,
 		RuleTriggered: ruleTriggered,
 		Threshold:     threshold,
 		Decision:      decisionStr,
@@ -240,28 +302,22 @@ func auditAndReturn(req EvalRequest, d Decision) Decision {
 		Payload:       string(stagesJSON),
 	})
 
-	// One notification per automation/symbol/rule per day. The risk_events
-	// row above is still written every single time -- the audit trail stays
-	// complete, this only stops the notification feed. A rejection cause is
-	// usually a standing condition (a sector at its cap, a cash floor that
-	// hasn't moved), so re-telling the user on every evaluation buries the
-	// one-off rejections that actually warrant reading.
 	if !d.Approved && !alreadyReported {
-		notify.Create(req.Automation.UserID, "trade_rejected",
-			fmt.Sprintf("Trade rejected: %s", req.Signal.Symbol), d.Reason, "")
+		notify.Create(in.UserID, "trade_rejected",
+			fmt.Sprintf("Trade rejected: %s", in.Symbol), d.Reason, "")
 	}
-
-	return d
 }
 
 // rejectionAlreadyNotifiedToday reports whether this automation has already
-// recorded a rejection for the same symbol and rule today.
-func rejectionAlreadyNotifiedToday(req EvalRequest, ruleTriggered string) bool {
-	startOfDay := time.Now().Truncate(24 * time.Hour)
+// recorded a rejection for the same symbol and rule today -- IST calendar
+// today, matching every other period boundary in this package (see
+// drawdown.go). It previously used time.Now().Truncate(24h), which is UTC
+// midnight, i.e. 05:30 IST.
+func rejectionAlreadyNotifiedToday(automationID uuid.UUID, symbol, ruleTriggered string) bool {
 	var count int64
 	err := database.DB.Model(&models.RiskEvent{}).
 		Where("automation_id = ? AND symbol = ? AND rule_triggered = ? AND decision = ? AND created_at >= ?",
-			req.Automation.ID, req.Signal.Symbol, ruleTriggered, "rejected", startOfDay).
+			automationID, symbol, ruleTriggered, "rejected", StartOfTradingDay(time.Now())).
 		Limit(1).Count(&count).Error
 	if err != nil {
 		// Fail open: a failed dedupe read must not swallow a notification

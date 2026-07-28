@@ -5,8 +5,10 @@ export interface User {
   kyc_status: string;
   risk_profile: string;
   role: string;
-  pan?: string;
-  dob?: string;
+  /** Masked for display ("XXXXX1234X"). The real PAN is encrypted at rest and never serialized -- see models.Profile. */
+  pan_mask?: string;
+  /** Whether identity details are on file at all. */
+  kyc_submitted?: boolean;
   kyc_submitted_at?: string | null;
   kyc_reviewed_at?: string | null;
   kyc_reviewer_notes?: string;
@@ -116,8 +118,9 @@ export interface KYCSubmission {
   full_name: string;
   email: string;
   kyc_status: string;
-  pan: string;
-  dob: string;
+  /** Masked. Reviewers confirm a plausible, well-formed submission; they are not handed a bulk export of every user's government ID. */
+  pan_mask: string;
+  kyc_submitted: boolean;
   kyc_submitted_at: string | null;
   kyc_reviewed_at: string | null;
   kyc_reviewer_notes: string;
@@ -128,7 +131,11 @@ export interface Portfolio {
   user_id: string;
   mode: "paper" | "live_sim";
   cash: number;
+  /** Marked to market, refreshed every engine tick -- not the cost basis it used to accumulate. */
   equity_value: number;
+  /** What the open book cost. equity_value - cost_basis is unrealized P&L. */
+  cost_basis: number;
+  version: number;
   updated_at: string;
 }
 
@@ -144,6 +151,8 @@ export interface Position {
   id: string;
   portfolio_id: string;
   user_id: string;
+  /** Which book this position belongs to. Without it paper and live-sim holdings are indistinguishable. */
+  mode: "paper" | "live_sim";
   symbol: string;
   qty: number;
   avg_cost: number;
@@ -269,8 +278,10 @@ export interface Strategy {
   min_capital: number;
   is_public: boolean;
   author_id: string | null;
-  /** Record-keeping only -- see models.Strategy.SEBIRegistrationStatus. Not enforced anywhere yet. */
+  /** One of the gates on live deployment -- see automation.go's Create. */
   sebi_registration_status: string;
+  /** "real" | "simulated_fundamentals". A simulated-fundamentals strategy is paper-only. */
+  data_quality: string;
   created_at: string;
 }
 
@@ -288,7 +299,7 @@ export interface Automation {
   broker_connection_id: string | null;
   mode: "paper" | "live_sim" | "live";
   capital: number;
-  status: "running" | "paused" | "stopped";
+  status: "running" | "paused" | "stopped" | "suspended";
   risk_config: Record<string, unknown>;
   started_at: string;
   last_tick_at: string | null;
@@ -296,6 +307,8 @@ export interface Automation {
   /** Set when the engine has stopped opening NEW positions (exits still run) — today only the insufficient-balance gate. */
   entries_halted_at: string | null;
   entries_halted_reason: string;
+  /** Why the Risk Engine auto-suspended this automation (drawdown breach). Set when status is "suspended". */
+  suspended_reason: string;
   strategies: Strategy;
 }
 
@@ -316,6 +329,8 @@ export interface Order {
   risk_eval: unknown;
   broker_connection_id: string | null;
   broker_order_id: string;
+  /** Day-order expiry for a RESTING simulated limit/stop order. */
+  expires_at: string | null;
   created_at: string;
 }
 
@@ -385,6 +400,10 @@ export interface ManualTradeResult {
   order: Order;
   trade?: Trade;
   portfolio?: Portfolio;
+  /** True when a limit/stop order was accepted but hasn't reached its trigger, so nothing filled. */
+  resting?: boolean;
+  /** Human-readable explanation of what the order is waiting for. */
+  message?: string;
   broker_result?: {
     broker_order_id: string;
     status: string;

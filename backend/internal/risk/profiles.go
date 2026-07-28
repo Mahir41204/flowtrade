@@ -68,6 +68,15 @@ func ApplyRiskConfigOverrides(base *models.RiskSetting, riskConfigJSON string) {
 // used as the concrete default -- still fully user-editable afterward via
 // the existing GetSettings/UpdateSettings handlers. Unknown/empty profile
 // names fall back to Balanced, the doc's own de facto default posture.
+//
+// EVERY field the UpdateSettings request marks `required` must be set to a
+// non-zero value by every branch below. RiskPerTradePct was missed, so
+// GET /api/risk returned a settings object that POST /api/risk then rejected
+// with a validation error -- gin's `required` treats 0 as absent. The Risk
+// Controls screen does exactly that round trip (load, edit one field, save),
+// so its Save button returned 400 for every user who had never saved before.
+// If a required field is added to UpdateRiskSettingsRequest, give it a value
+// here too.
 func DefaultRiskSetting(userID uuid.UUID, profile string) models.RiskSetting {
 	rs := models.RiskSetting{
 		UserID:          userID,
@@ -82,6 +91,7 @@ func DefaultRiskSetting(userID uuid.UUID, profile string) models.RiskSetting {
 		rs.MaxDailyLossPct, rs.MaxWeeklyLossPct, rs.MaxMonthlyLossPct = 1.75, 4, 8
 		rs.AccountAutoSuspendDrawdownPct = 9
 		rs.CorrelationThreshold, rs.MaxCorrelatedPositions = 0.6, 3
+		rs.RiskPerTradePct = 0.5
 	case ProfileAggressive:
 		rs.RiskProfile = ProfileAggressive
 		rs.MaxPositionPct, rs.MaxSectorPct, rs.MaxOpenPositions = 10, 35, 25
@@ -89,6 +99,7 @@ func DefaultRiskSetting(userID uuid.UUID, profile string) models.RiskSetting {
 		rs.MaxDailyLossPct, rs.MaxWeeklyLossPct, rs.MaxMonthlyLossPct = 4.5, 9, 19
 		rs.AccountAutoSuspendDrawdownPct = 19
 		rs.CorrelationThreshold, rs.MaxCorrelatedPositions = 0.8, 4
+		rs.RiskPerTradePct = 2.0
 	case ProfileInstitutional:
 		rs.RiskProfile = ProfileInstitutional
 		rs.MaxPositionPct, rs.MaxSectorPct, rs.MaxOpenPositions = 5, 20, 40
@@ -96,6 +107,7 @@ func DefaultRiskSetting(userID uuid.UUID, profile string) models.RiskSetting {
 		rs.MaxDailyLossPct, rs.MaxWeeklyLossPct, rs.MaxMonthlyLossPct = 3, 6, 12
 		rs.AccountAutoSuspendDrawdownPct = 15
 		rs.CorrelationThreshold, rs.MaxCorrelatedPositions = 0.6, 3
+		rs.RiskPerTradePct = 0.75
 		// Leverage remains false here too: Section 13's governing rule is that
 		// even Institutional's configurable leverage is never silently
 		// enabled -- it requires an explicit, separate Enterprise-tier opt-in
@@ -107,6 +119,7 @@ func DefaultRiskSetting(userID uuid.UUID, profile string) models.RiskSetting {
 		rs.MaxDailyLossPct, rs.MaxWeeklyLossPct, rs.MaxMonthlyLossPct = 4, 8, 16.5
 		rs.AccountAutoSuspendDrawdownPct = 16.5
 		rs.CorrelationThreshold, rs.MaxCorrelatedPositions = 0.75, 3
+		rs.RiskPerTradePct = 1.5
 	case ProfileIncome:
 		rs.RiskProfile = ProfileIncome
 		rs.MaxPositionPct, rs.MaxSectorPct, rs.MaxOpenPositions = 6, 20, 17
@@ -114,6 +127,7 @@ func DefaultRiskSetting(userID uuid.UUID, profile string) models.RiskSetting {
 		rs.MaxDailyLossPct, rs.MaxWeeklyLossPct, rs.MaxMonthlyLossPct = 1.75, 4, 8
 		rs.AccountAutoSuspendDrawdownPct = 9
 		rs.CorrelationThreshold, rs.MaxCorrelatedPositions = 0.6, 3
+		rs.RiskPerTradePct = 0.5
 	case ProfileCapitalPreservation:
 		rs.RiskProfile = ProfileCapitalPreservation
 		rs.MaxPositionPct, rs.MaxSectorPct, rs.MaxOpenPositions = 5, 20, 10
@@ -121,6 +135,7 @@ func DefaultRiskSetting(userID uuid.UUID, profile string) models.RiskSetting {
 		rs.MaxDailyLossPct, rs.MaxWeeklyLossPct, rs.MaxMonthlyLossPct = 1.25, 3, 6
 		rs.AccountAutoSuspendDrawdownPct = 7
 		rs.CorrelationThreshold, rs.MaxCorrelatedPositions = 0.5, 2
+		rs.RiskPerTradePct = 0.25
 	case ProfileSwing:
 		rs.RiskProfile = ProfileSwing
 		rs.MaxPositionPct, rs.MaxSectorPct, rs.MaxOpenPositions = 6, 25, 12
@@ -128,6 +143,7 @@ func DefaultRiskSetting(userID uuid.UUID, profile string) models.RiskSetting {
 		rs.MaxDailyLossPct, rs.MaxWeeklyLossPct, rs.MaxMonthlyLossPct = 2.5, 6, 11
 		rs.AccountAutoSuspendDrawdownPct = 11
 		rs.CorrelationThreshold, rs.MaxCorrelatedPositions = 0.7, 3
+		rs.RiskPerTradePct = 1.25
 	case ProfileMomentum:
 		rs.RiskProfile = ProfileMomentum
 		rs.MaxPositionPct, rs.MaxSectorPct, rs.MaxOpenPositions = 5, 30, 25
@@ -135,6 +151,7 @@ func DefaultRiskSetting(userID uuid.UUID, profile string) models.RiskSetting {
 		rs.MaxDailyLossPct, rs.MaxWeeklyLossPct, rs.MaxMonthlyLossPct = 3.5, 7, 15
 		rs.AccountAutoSuspendDrawdownPct = 15
 		rs.CorrelationThreshold, rs.MaxCorrelatedPositions = 0.75, 3
+		rs.RiskPerTradePct = 1.5
 	case ProfileLongTermInvesting:
 		rs.RiskProfile = ProfileLongTermInvesting
 		rs.MaxPositionPct, rs.MaxSectorPct, rs.MaxOpenPositions = 5, 25, 25
@@ -142,6 +159,7 @@ func DefaultRiskSetting(userID uuid.UUID, profile string) models.RiskSetting {
 		rs.MaxDailyLossPct, rs.MaxWeeklyLossPct, rs.MaxMonthlyLossPct = 1.5, 3.5, 7
 		rs.AccountAutoSuspendDrawdownPct = 10
 		rs.CorrelationThreshold, rs.MaxCorrelatedPositions = 0.6, 3
+		rs.RiskPerTradePct = 0.75
 	default: // Balanced -- the doc's implicit "if in doubt" default posture
 		rs.RiskProfile = ProfileBalanced
 		rs.MaxPositionPct, rs.MaxSectorPct, rs.MaxOpenPositions = 7, 25, 17
@@ -149,6 +167,7 @@ func DefaultRiskSetting(userID uuid.UUID, profile string) models.RiskSetting {
 		rs.MaxDailyLossPct, rs.MaxWeeklyLossPct, rs.MaxMonthlyLossPct = 2.75, 6, 13.5
 		rs.AccountAutoSuspendDrawdownPct = 13.5
 		rs.CorrelationThreshold, rs.MaxCorrelatedPositions = 0.7, 3
+		rs.RiskPerTradePct = 1.0
 	}
 
 	return rs

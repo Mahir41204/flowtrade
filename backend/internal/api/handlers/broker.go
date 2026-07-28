@@ -3,8 +3,10 @@ package handlers
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
+	"ruleforge/internal/audit"
 	"ruleforge/internal/broker"
 	"ruleforge/internal/brokersession"
 	"ruleforge/internal/config"
@@ -314,14 +316,60 @@ func resolveSession(c *gin.Context, conn models.BrokerConnection) (broker.Sessio
 }
 
 func (h *BrokerHandler) Delete(c *gin.Context) {
-	userID, _ := c.Get("user_id")
+	userIDVal, _ := c.Get("user_id")
+	userID := userIDVal.(uuid.UUID)
 	id := c.Param("id")
 
-	if err := database.DB.Where("id = ? AND user_id = ?", id, userID).Delete(&models.BrokerConnection{}).Error; err != nil {
+	connID, err := uuid.Parse(id)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid broker connection id"})
+		return
+	}
+
+	var conn models.BrokerConnection
+	if err := database.DB.Where("id = ? AND user_id = ?", connID, userID).First(&conn).Error; err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "broker connection not found"})
+		return
+	}
+
+	// Refuse while a live automation still routes through it.
+	//
+	// Deleting the connection out from under a running automation used to
+	// leave it in a permanent, silent failure loop: LiveRuntime logged
+	// "broker connection missing" every 60 seconds forever, the automation
+	// kept its "running" badge, and the user was never told their strategy had
+	// stopped being able to trade. Refusing here makes the dependency
+	// visible and forces an explicit decision about the automation first.
+	var blocking []models.Automation
+	database.DB.Preload("Strategy").
+		Where("broker_connection_id = ? AND status IN ?", connID,
+			[]string{models.AutomationRunning, models.AutomationSuspended, models.AutomationPaused}).
+		Find(&blocking)
+	if len(blocking) > 0 {
+		names := make([]string, 0, len(blocking))
+		for _, a := range blocking {
+			names = append(names, a.Strategy.Name)
+		}
+		c.JSON(http.StatusConflict, gin.H{
+			"error": fmt.Sprintf("%d automation(s) still trade through this connection (%s). Stop them first -- disconnecting now would leave them unable to place or close orders.",
+				len(blocking), strings.Join(names, ", ")),
+			"blocking_automations": blocking,
+		})
+		return
+	}
+
+	if err := database.DB.Where("id = ? AND user_id = ?", connID, userID).
+		Delete(&models.BrokerConnection{}).Error; err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to delete broker connection"})
 		return
 	}
-	database.DB.Where("broker_connection_id = ?", id).Delete(&models.BrokerCredential{})
+	database.DB.Where("broker_connection_id = ?", connID).Delete(&models.BrokerCredential{})
+
+	audit.Record(c, audit.Entry{
+		Action: audit.ActionBrokerDisconnect, TargetType: "broker_connection", TargetID: connID.String(),
+		Summary: "disconnected " + brokerDisplayNames[conn.Broker],
+		Before:  map[string]any{"broker": conn.Broker, "auth_mode": conn.AuthMode},
+	})
 
 	c.JSON(http.StatusOK, gin.H{"success": true})
 }
@@ -331,11 +379,14 @@ type ToggleAutoTradingRequest struct {
 	Enabled bool `json:"enabled"`
 }
 
-// ToggleAutoTrading flips whether the (currently nonexistent) autonomous
-// live-trading path is allowed to use this connection. Nothing reads this
-// flag yet -- internal/engine never routes real orders -- this is the
-// user-facing switch for that, requested ahead of automated trading being
-// built, defaulting off.
+// ToggleAutoTrading flips whether the autonomous live-trading runtime may
+// place real orders through this connection.
+//
+// This IS enforced: engine.LiveRuntime checks it before contemplating any
+// order and halts the automation's entries when it's off (see live.go). It
+// previously wasn't -- the flag was written here and read nowhere, so a user
+// switching it off believed they had disarmed unattended real-money trading
+// while the runtime carried on placing orders. Defaults off.
 func (h *BrokerHandler) ToggleAutoTrading(c *gin.Context) {
 	userID, _ := c.Get("user_id")
 	id := c.Param("id")
@@ -369,6 +420,13 @@ type accountResponse struct {
 	Positions         []broker.Position `json:"positions"`
 	Holdings          []broker.Holding  `json:"holdings"`
 	Balance           *broker.Balance   `json:"balance"`
+	// Errors names the sections that failed to load, so a broker call that
+	// errored is reported as unknown rather than as empty. Without this the
+	// handler contradicted this struct's own reason for existing: a failed
+	// Positions() call returned trading_configured=true and an empty array,
+	// which reads as "you hold nothing" -- the exact misreading it was
+	// written to prevent.
+	Errors map[string]string `json:"errors,omitempty"`
 }
 
 // GetAccount returns real positions/holdings/balance from the connected
@@ -397,17 +455,31 @@ func (h *BrokerHandler) GetAccount(c *gin.Context) {
 	}
 
 	ctx := c.Request.Context()
-	resp := accountResponse{TradingConfigured: true, Positions: []broker.Position{}, Holdings: []broker.Holding{}}
+	resp := accountResponse{
+		TradingConfigured: true,
+		Positions:         []broker.Position{},
+		Holdings:          []broker.Holding{},
+		Errors:            map[string]string{},
+	}
 
-	if positions, err := b.Positions(ctx, session); err == nil {
+	if positions, err := b.Positions(ctx, session); err != nil {
+		resp.Errors["positions"] = brokerErrorMessage(conn, err)
+	} else {
 		resp.Positions = positions
 	}
-	if holdings, err := b.Holdings(ctx, session); err == nil {
+	if holdings, err := b.Holdings(ctx, session); err != nil {
+		resp.Errors["holdings"] = brokerErrorMessage(conn, err)
+	} else {
 		resp.Holdings = holdings
 	}
-	if balance, err := b.Balance(ctx, session); err == nil {
+	if balance, err := b.Balance(ctx, session); err != nil {
+		resp.Errors["balance"] = brokerErrorMessage(conn, err)
+	} else {
 		resp.Balance = &balance
 	}
 
+	if len(resp.Errors) == 0 {
+		resp.Errors = nil
+	}
 	c.JSON(http.StatusOK, resp)
 }

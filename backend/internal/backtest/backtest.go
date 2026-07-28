@@ -47,6 +47,14 @@ const dailyBarInterval = "1day"
 // years regardless of how much deeper history had since been backfilled.
 const maxBarsPerSymbol = 10000
 
+// maxReplayDays caps how many trading days one backtest replays. ~15 years
+// spans several full market cycles -- comfortably enough to judge a strategy
+// -- while keeping a synchronous request's CPU cost bounded regardless of how
+// much history DeepBackfill has accumulated. History beyond this still loads
+// (so long-lookback signals see their full window at the start); it just
+// isn't stepped through.
+const maxReplayDays = 15 * 252
+
 // transactionCostBps is a flat round-trip-agnostic cost applied to every
 // buy and sell's notional, standing in for brokerage + STT + slippage.
 // Approximate on purpose (this app has no real cost-model input) --
@@ -135,6 +143,17 @@ func Run(cfg Config) (Result, error) {
 		return Result{}, ErrNoUsableHistory
 	}
 
+	// Bound the replay. DeepBackfill can leave decades of daily history for an
+	// old listing, and the cost here is O(days x universe x strategy work) per
+	// window -- unbounded, on a synchronous request. The most recent
+	// maxReplayDays are also the most decision-relevant; a 1996 regime tells a
+	// prospective deployer very little.
+	truncated := 0
+	if len(days) > maxReplayDays {
+		truncated = len(days) - maxReplayDays
+		days = days[truncated:]
+	}
+
 	// dayCandles[i] is what the strategy would have seen AS OF days[i] --
 	// full history up to and including that day, regardless of which
 	// period (aggregate or a specific window) later replays it. This is
@@ -149,7 +168,10 @@ func Run(cfg Config) (Result, error) {
 		Assumptions: []string{
 			fmt.Sprintf("Fills at same-day close, %.2f%% transaction cost per trade, no slippage model beyond that.", transactionCostBps/100),
 			"Position sizing is TargetWeight × capital directly -- the Risk Engine (position limits, correlation, drawdown caps) is not applied.",
-			fmt.Sprintf("Backtest period is bounded by the %d real daily bars per symbol this app has collected (~%d trading days) -- not a multi-year history.", maxBarsPerSymbol, len(days)),
+			"Quantities are not rounded to whole shares here, unlike live execution -- a real fill is floored to whole shares, so real position sizes are marginally smaller.",
+			fmt.Sprintf("Sharpe is excess return over a %.1f%% assumed annual risk-free rate.", engine.DefaultRiskFreeAnnualPct),
+			replayWindowAssumption(days, truncated),
+			fmt.Sprintf("Ranked over a %d-symbol universe -- the same pool a deployment for this user would get.", len(cfg.Universe)),
 		},
 	}
 
@@ -175,6 +197,19 @@ func Run(cfg Config) (Result, error) {
 	}
 
 	return result, nil
+}
+
+// replayWindowAssumption describes the period actually stepped through, and
+// says so explicitly when older history was left out -- a silently truncated
+// window would read as "this is all the history there is".
+func replayWindowAssumption(days []time.Time, truncated int) string {
+	base := fmt.Sprintf("Replayed over %d trading days of stored daily bars (%s to %s).",
+		len(days), days[0].Format("2 Jan 2006"), days[len(days)-1].Format("2 Jan 2006"))
+	if truncated > 0 {
+		base += fmt.Sprintf(" %d earlier trading days of available history were not replayed (capped at the most recent %d).",
+			truncated, maxReplayDays)
+	}
+	return base
 }
 
 // loadUniverse loads every NSE symbol's and asset class's full stored

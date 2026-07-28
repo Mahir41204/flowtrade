@@ -2,7 +2,7 @@ package handlers
 
 import (
 	"net/http"
-	"net/url"
+	"ruleforge/internal/alerts"
 	"ruleforge/internal/database"
 	"ruleforge/internal/models"
 
@@ -30,8 +30,10 @@ func (h *AlertPreferencesHandler) GetAlertPreferences(c *gin.Context) {
 }
 
 type UpdateAlertPreferencesRequest struct {
-	EmailEnabled   bool   `json:"email_enabled"`
-	EmailAddress   string `json:"email_address"`
+	EmailEnabled bool `json:"email_enabled"`
+	// EmailAddress had no validation at all, so any string was accepted and
+	// then handed to the SMTP layer on every notification.
+	EmailAddress   string `json:"email_address" binding:"omitempty,email"`
 	WebhookEnabled bool   `json:"webhook_enabled"`
 	WebhookURL     string `json:"webhook_url"`
 }
@@ -46,9 +48,12 @@ func (h *AlertPreferencesHandler) UpdateAlertPreferences(c *gin.Context) {
 	}
 
 	if req.WebhookEnabled {
-		u, err := url.Parse(req.WebhookURL)
-		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "webhook_url must be a valid http:// or https:// URL"})
+		// Full SSRF vetting, not just a scheme check -- see
+		// alerts.ValidateWebhookURL. Validating here gives the user an
+		// immediate, specific error; delivery re-validates because DNS can
+		// change afterwards.
+		if _, err := alerts.ValidateWebhookURL(req.WebhookURL); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "webhook_url " + err.Error()})
 			return
 		}
 	}

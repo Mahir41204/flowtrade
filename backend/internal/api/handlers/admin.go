@@ -1,15 +1,19 @@
 package handlers
 
 import (
+	"fmt"
 	"net/http"
+	"ruleforge/internal/audit"
 	"ruleforge/internal/config"
 	"ruleforge/internal/database"
 	"ruleforge/internal/models"
+	"ruleforge/internal/notify"
 	"ruleforge/internal/risk"
 	"runtime"
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
 )
 
 type AdminHandler struct{}
@@ -122,15 +126,50 @@ func (h *AdminHandler) GetSystemStats(c *gin.Context) {
 	})
 }
 
+// HaltAutomations pauses every running automation across every user -- the
+// platform-wide emergency stop.
+//
+// Now audited. This is the single most consequential button in the admin
+// panel (it stops trading for every customer at once) and it previously left
+// no record whatsoever of who pressed it or when.
 func (h *AdminHandler) HaltAutomations(c *gin.Context) {
-	if err := database.DB.Model(&models.Automation{}).
-		Where("status = ?", "running").
-		Update("status", "paused").Error; err != nil {
+	var affected []models.Automation
+	database.DB.Select("id", "user_id").
+		Where("status IN ?", []string{models.AutomationRunning, models.AutomationSuspended}).
+		Find(&affected)
+
+	res := database.DB.Model(&models.Automation{}).
+		Where("status IN ?", []string{models.AutomationRunning, models.AutomationSuspended}).
+		Updates(map[string]any{
+			"status":           models.AutomationPaused,
+			"suspended_reason": "",
+		})
+	if res.Error != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to halt automations"})
 		return
 	}
 
-	c.JSON(http.StatusOK, gin.H{"success": true})
+	audit.Record(c, audit.Entry{
+		Action: audit.ActionAdminHaltAutomations, TargetType: "automation", TargetID: "all",
+		Summary: fmt.Sprintf("platform-wide halt: %d automation(s) paused", res.RowsAffected),
+		After:   map[string]any{"paused_count": res.RowsAffected},
+	})
+
+	// Tell the affected users. A platform-wide halt stops their strategies
+	// through no action of their own; discovering that from a silently grey
+	// status badge is not acceptable.
+	notified := map[uuid.UUID]bool{}
+	for _, a := range affected {
+		if notified[a.UserID] {
+			continue
+		}
+		notified[a.UserID] = true
+		notify.Create(a.UserID, "automation_paused",
+			"Your automations have been paused by RuleForge",
+			"A platform-wide pause was applied by an administrator. Your positions are untouched. You can resume your automations from the Automations page once the notice is lifted.", "")
+	}
+
+	c.JSON(http.StatusOK, gin.H{"success": true, "paused": res.RowsAffected})
 }
 
 type UpdateSEBIStatusRequest struct {
@@ -155,11 +194,22 @@ func (h *AdminHandler) UpdateSEBIStatus(c *gin.Context) {
 		return
 	}
 
+	previous := strategy.SEBIRegistrationStatus
 	strategy.SEBIRegistrationStatus = req.Status
 	if err := database.DB.Save(&strategy).Error; err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to update SEBI status"})
 		return
 	}
+
+	// Marking a strategy "registered" is one of the gates that lets it trade
+	// real money (see automation.go's Create). Who flipped it, and when, has
+	// to be on the record.
+	audit.Record(c, audit.Entry{
+		Action: audit.ActionAdminSEBIStatus, TargetType: "strategy", TargetID: strategy.ID.String(),
+		Summary: fmt.Sprintf("%s: SEBI status %s -> %s", strategy.Name, previous, req.Status),
+		Before:  map[string]any{"sebi_registration_status": previous},
+		After:   map[string]any{"sebi_registration_status": req.Status},
+	})
 
 	c.JSON(http.StatusOK, strategy)
 }
@@ -190,11 +240,19 @@ func (h *AdminHandler) UpdateMinCapital(c *gin.Context) {
 		return
 	}
 
+	previous := strategy.MinCapital
 	strategy.MinCapital = req.MinCapital
 	if err := database.DB.Save(&strategy).Error; err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to update minimum capital"})
 		return
 	}
+
+	audit.Record(c, audit.Entry{
+		Action: audit.ActionAdminMinCapital, TargetType: "strategy", TargetID: strategy.ID.String(),
+		Summary: fmt.Sprintf("%s: minimum capital Rs.%.0f -> Rs.%.0f", strategy.Name, previous, req.MinCapital),
+		Before:  map[string]any{"min_capital": previous},
+		After:   map[string]any{"min_capital": req.MinCapital},
+	})
 
 	c.JSON(http.StatusOK, strategy)
 }
