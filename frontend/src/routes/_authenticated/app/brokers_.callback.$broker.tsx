@@ -23,10 +23,11 @@ export const Route = createFileRoute("/_authenticated/app/brokers_/callback/$bro
 // arrives here via the Cloudflare relay in cloudflare/mo-callback-relay,
 // which forwards MO's query parameters through unchanged.
 //
-// This relies on the user's session already sitting in localStorage from
-// before they navigated away (see frontend/src/lib/api/http.ts's tokenStore;
-// the _authenticated layout's beforeLoad reads it on load) -- the broker's
-// redirect carries nothing of ours in it.
+// This relies on the httpOnly refresh cookie set at login still being valid
+// (see frontend/src/lib/api/http.ts's tokenStore/bootstrapAuth; the
+// _authenticated layout's beforeLoad silently exchanges it for a fresh
+// access token on load, since the external redirect wipes the in-memory
+// one) -- the broker's redirect carries nothing of ours in it.
 function HostedLoginCallback() {
   const { broker } = Route.useParams();
   const navigate = useNavigate();

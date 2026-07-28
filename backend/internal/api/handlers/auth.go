@@ -6,6 +6,7 @@ import (
 	"ruleforge/internal/api/middleware"
 	"ruleforge/internal/audit"
 	"ruleforge/internal/auth"
+	"ruleforge/internal/config"
 	"ruleforge/internal/database"
 	"ruleforge/internal/models"
 	"strings"
@@ -17,6 +18,52 @@ import (
 )
 
 type AuthHandler struct{}
+
+// refreshCookieName/refreshCookiePath scope the refresh token cookie tightly:
+// only the two endpoints that ever need to read it receive it on every
+// request, rather than it riding along on every single API call the way a
+// site-wide cookie would.
+const (
+	refreshCookieName = "rf_refresh"
+	refreshCookiePath = "/api/auth"
+)
+
+// setRefreshCookie is the other half of moving the refresh token out of
+// localStorage (see frontend/src/lib/api/http.ts). It never touches
+// JavaScript: httpOnly means an XSS payload can read neither this cookie nor
+// -- since the access token now lives only in an in-memory JS variable, never
+// persisted -- anything long-lived at all. Secure is gated on Environment
+// rather than always-on so local http development still works.
+//
+// SameSite=None (only reachable in production, where Secure is also true --
+// browsers reject None without Secure) rather than Lax/Strict: the frontend
+// and this API are not guaranteed to share a registrable domain, and a
+// same-site-only cookie would silently stop being sent the moment they don't.
+// This is safe without a separate CSRF token because the cookie only
+// authenticates POST /api/auth/refresh and /api/auth/logout -- a
+// cross-site request forged against either can mint or revoke tokens for the
+// legitimate user, but CORS (a strict origin allow-list, see middleware.CORS)
+// stops the forging site from ever reading the response, so nothing of value
+// crosses the trust boundary.
+func setRefreshCookie(c *gin.Context, token string) {
+	isProd := strings.EqualFold(config.AppConfig.Environment, "production")
+	sameSite := http.SameSiteLaxMode
+	if isProd {
+		sameSite = http.SameSiteNoneMode
+	}
+	c.SetSameSite(sameSite)
+	c.SetCookie(refreshCookieName, token, int(auth.RefreshTokenTTL.Seconds()), refreshCookiePath, "", isProd, true)
+}
+
+func clearRefreshCookie(c *gin.Context) {
+	isProd := strings.EqualFold(config.AppConfig.Environment, "production")
+	sameSite := http.SameSiteLaxMode
+	if isProd {
+		sameSite = http.SameSiteNoneMode
+	}
+	c.SetSameSite(sameSite)
+	c.SetCookie(refreshCookieName, "", -1, refreshCookiePath, "", isProd, true)
+}
 
 type RegisterRequest struct {
 	Email    string `json:"email" binding:"required,email"`
@@ -110,9 +157,9 @@ func (h *AuthHandler) Register(c *gin.Context) {
 		return
 	}
 
+	setRefreshCookie(c, refresh)
 	c.JSON(http.StatusCreated, gin.H{
-		"access_token":  access,
-		"refresh_token": refresh,
+		"access_token": access,
 		"user": gin.H{
 			"id":    user.ID,
 			"email": user.Email,
@@ -155,9 +202,9 @@ func (h *AuthHandler) Login(c *gin.Context) {
 		return
 	}
 
+	setRefreshCookie(c, refresh)
 	c.JSON(http.StatusOK, gin.H{
-		"access_token":  access,
-		"refresh_token": refresh,
+		"access_token": access,
 		"user": gin.H{
 			"id":    user.ID,
 			"email": user.Email,
@@ -166,23 +213,21 @@ func (h *AuthHandler) Login(c *gin.Context) {
 	})
 }
 
-type RefreshRequest struct {
-	RefreshToken string `json:"refresh_token" binding:"required"`
-}
-
-// Refresh exchanges a valid, unexpired refresh token for a new access/refresh
-// pair. It re-reads the user's role from the database rather than trusting
-// the role embedded in the refresh token, so a role change (e.g. an admin
-// demoting a user) takes effect on the next refresh instead of only once the
-// old refresh token's full 7-day lifetime has elapsed.
+// Refresh exchanges a valid, unexpired refresh token -- read from the
+// httpOnly rf_refresh cookie, never from the request body (see
+// setRefreshCookie) -- for a new access/refresh pair. It re-reads the user's
+// role from the database rather than trusting the role embedded in the
+// refresh token, so a role change (e.g. an admin demoting a user) takes
+// effect on the next refresh instead of only once the old refresh token's
+// full 7-day lifetime has elapsed.
 func (h *AuthHandler) Refresh(c *gin.Context) {
-	var req RefreshRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+	refreshToken, err := c.Cookie(refreshCookieName)
+	if err != nil || refreshToken == "" {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "no refresh session -- please log in again"})
 		return
 	}
 
-	claims, err := auth.ValidateRefreshToken(req.RefreshToken)
+	claims, err := auth.ValidateRefreshToken(refreshToken)
 	if err != nil {
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "invalid or expired refresh token"})
 		return
@@ -213,9 +258,11 @@ func (h *AuthHandler) Refresh(c *gin.Context) {
 		return
 	}
 
+	// Rotated, not reused -- a fresh refresh token on every exchange, same as
+	// the old body-based flow did.
+	setRefreshCookie(c, refresh)
 	c.JSON(http.StatusOK, gin.H{
-		"access_token":  access,
-		"refresh_token": refresh,
+		"access_token": access,
 	})
 }
 
@@ -258,6 +305,7 @@ func (h *AuthHandler) Logout(c *gin.Context) {
 	// Drop the cached version so the revocation bites now on this instance
 	// rather than after the cache TTL.
 	middleware.InvalidateTokenVersionCache(userID)
+	clearRefreshCookie(c)
 
 	audit.Record(c, audit.Entry{
 		Action: audit.ActionAuthLogoutAll, TargetType: "user", TargetID: userID.String(),

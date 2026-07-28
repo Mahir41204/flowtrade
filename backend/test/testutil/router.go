@@ -28,6 +28,16 @@ func NewRouter() *gin.Engine {
 // status code and raw headers.
 func DoJSON(t *testing.T, r *gin.Engine, method, path string, body any, bearer string, out any) *httptest.ResponseRecorder {
 	t.Helper()
+	return DoJSONWithCookies(t, r, method, path, body, bearer, nil, out)
+}
+
+// DoJSONWithCookies is DoJSON plus request cookies -- for exercising
+// /api/auth/refresh and /api/auth/logout, which read the refresh token from
+// an httpOnly cookie rather than the request body (see
+// handlers.setRefreshCookie). Extract the cookie to send from a prior
+// response with CookieFrom.
+func DoJSONWithCookies(t *testing.T, r *gin.Engine, method, path string, body any, bearer string, cookies []*http.Cookie, out any) *httptest.ResponseRecorder {
+	t.Helper()
 
 	var reader *bytes.Reader
 	if body != nil {
@@ -45,6 +55,9 @@ func DoJSON(t *testing.T, r *gin.Engine, method, path string, body any, bearer s
 	if bearer != "" {
 		req.Header.Set("Authorization", "Bearer "+bearer)
 	}
+	for _, ck := range cookies {
+		req.AddCookie(ck)
+	}
 
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, req)
@@ -56,6 +69,20 @@ func DoJSON(t *testing.T, r *gin.Engine, method, path string, body any, bearer s
 	}
 
 	return w
+}
+
+// CookieFrom finds a named cookie in a response recorder's Set-Cookie
+// headers, e.g. the rf_refresh cookie set by login/register/refresh. Fails
+// the test if the cookie isn't present -- every call site expects it to be.
+func CookieFrom(t *testing.T, w *httptest.ResponseRecorder, name string) *http.Cookie {
+	t.Helper()
+	for _, ck := range w.Result().Cookies() {
+		if ck.Name == name {
+			return ck
+		}
+	}
+	t.Fatalf("response has no %q cookie (Set-Cookie headers: %v)", name, w.Result().Header["Set-Cookie"])
+	return nil
 }
 
 // RegisterAndLogin creates a fresh user via the real /api/auth/register

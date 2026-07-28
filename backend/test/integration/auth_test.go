@@ -13,9 +13,8 @@ func TestRegisterLoginRefreshFlow(t *testing.T) {
 
 	// Register.
 	var registerResp struct {
-		AccessToken  string `json:"access_token"`
-		RefreshToken string `json:"refresh_token"`
-		User         struct {
+		AccessToken string `json:"access_token"`
+		User        struct {
 			ID    string `json:"id"`
 			Email string `json:"email"`
 			Role  string `json:"role"`
@@ -29,6 +28,15 @@ func TestRegisterLoginRefreshFlow(t *testing.T) {
 
 	if w.Code != http.StatusCreated {
 		t.Fatalf("register: status = %d, want 201, body: %s", w.Code, w.Body.String())
+	}
+	// The refresh token never appears in the JSON body -- only as an
+	// httpOnly cookie (see handlers.setRefreshCookie).
+	if registerResp.AccessToken == "" {
+		t.Fatal("register did not return an access token")
+	}
+	refreshCookie := testutil.CookieFrom(t, w, "rf_refresh")
+	if !refreshCookie.HttpOnly {
+		t.Error("rf_refresh cookie is not HttpOnly")
 	}
 	if registerResp.User.Email != "alice@example.com" {
 		t.Errorf("register: email = %q, want alice@example.com", registerResp.User.Email)
@@ -111,19 +119,22 @@ func TestRegisterLoginRefreshFlow(t *testing.T) {
 		t.Errorf("unknown-email login error = %q, wrong-password login error = %q -- these must match", unknownEmailResp.Error, loginFailResp.Error)
 	}
 
-	// Refresh exchanges the refresh token for a new pair.
+	// Refresh exchanges the refresh cookie for a new pair.
 	var refreshResp struct {
-		AccessToken  string `json:"access_token"`
-		RefreshToken string `json:"refresh_token"`
+		AccessToken string `json:"access_token"`
 	}
-	wRefresh := testutil.DoJSON(t, r, http.MethodPost, "/api/auth/refresh", map[string]string{
-		"refresh_token": registerResp.RefreshToken,
-	}, "", &refreshResp)
+	wRefresh := testutil.DoJSONWithCookies(t, r, http.MethodPost, "/api/auth/refresh", nil, "",
+		[]*http.Cookie{refreshCookie}, &refreshResp)
 	if wRefresh.Code != http.StatusOK {
 		t.Fatalf("refresh: status = %d, want 200, body: %s", wRefresh.Code, wRefresh.Body.String())
 	}
 	if refreshResp.AccessToken == "" {
 		t.Error("refresh did not return a new access token")
+	}
+	// Rotated: refresh must issue a new cookie, not reuse the one it was handed.
+	rotatedCookie := testutil.CookieFrom(t, wRefresh, "rf_refresh")
+	if rotatedCookie.Value == refreshCookie.Value {
+		t.Error("refresh did not rotate the refresh token cookie")
 	}
 
 	// The new access token from refresh must also work.
@@ -132,10 +143,17 @@ func TestRegisterLoginRefreshFlow(t *testing.T) {
 		t.Errorf("/api/me with refreshed access token: status = %d, want 200", wMe2.Code)
 	}
 
-	// The ORIGINAL access token must NOT work as a refresh token.
-	wBadRefresh := testutil.DoJSON(t, r, http.MethodPost, "/api/auth/refresh", map[string]string{
-		"refresh_token": registerResp.AccessToken,
-	}, "", nil)
+	// Refresh with no cookie at all must be rejected.
+	wNoCookie := testutil.DoJSON(t, r, http.MethodPost, "/api/auth/refresh", nil, "", nil)
+	if wNoCookie.Code != http.StatusUnauthorized {
+		t.Errorf("refresh with no cookie: status = %d, want 401", wNoCookie.Code)
+	}
+
+	// The access token must NOT work as a refresh token, even smuggled in
+	// as a cookie value.
+	badCookie := &http.Cookie{Name: "rf_refresh", Value: registerResp.AccessToken}
+	wBadRefresh := testutil.DoJSONWithCookies(t, r, http.MethodPost, "/api/auth/refresh", nil, "",
+		[]*http.Cookie{badCookie}, nil)
 	if wBadRefresh.Code != http.StatusUnauthorized {
 		t.Errorf("using an access token as a refresh token: status = %d, want 401", wBadRefresh.Code)
 	}

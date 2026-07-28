@@ -1,29 +1,26 @@
-const ACCESS_TOKEN_KEY = "rf_access_token";
-const REFRESH_TOKEN_KEY = "rf_refresh_token";
-
 export function getApiBaseUrl(): string {
   return import.meta.env.VITE_API_BASE_URL || "http://localhost:3000";
 }
 
+// The access token lives ONLY in this module-level variable -- never
+// localStorage, never a cookie JS can read. It disappears on every full page
+// reload by design; bootstrapAuth() below repopulates it from the refresh
+// token, which the backend now holds as an httpOnly cookie (see
+// backend/internal/api/handlers/auth.go's setRefreshCookie) that JavaScript
+// can't read, write, or exfiltrate via XSS the way the old localStorage
+// refresh token could be.
+let accessToken: string | null = null;
+
 export const tokenStore = {
   getAccess(): string | null {
-    if (typeof window === "undefined") return null;
-    return localStorage.getItem(ACCESS_TOKEN_KEY);
+    return accessToken;
   },
-  getRefresh(): string | null {
-    if (typeof window === "undefined") return null;
-    return localStorage.getItem(REFRESH_TOKEN_KEY);
-  },
-  set(access: string, refresh: string) {
-    if (typeof window === "undefined") return;
-    localStorage.setItem(ACCESS_TOKEN_KEY, access);
-    localStorage.setItem(REFRESH_TOKEN_KEY, refresh);
+  setAccess(token: string) {
+    accessToken = token;
     window.dispatchEvent(new Event("rf-auth-change"));
   },
   clear() {
-    if (typeof window === "undefined") return;
-    localStorage.removeItem(ACCESS_TOKEN_KEY);
-    localStorage.removeItem(REFRESH_TOKEN_KEY);
+    accessToken = null;
     window.dispatchEvent(new Event("rf-auth-change"));
   },
 };
@@ -46,20 +43,19 @@ async function tryRefresh(): Promise<boolean> {
   if (refreshInFlight) return refreshInFlight;
 
   refreshInFlight = (async () => {
-    const refreshToken = tokenStore.getRefresh();
-    if (!refreshToken) return false;
     try {
+      // credentials: "include" is what actually sends the httpOnly rf_refresh
+      // cookie -- there is no token to put in this request's body anymore.
       const res = await fetch(`${getApiBaseUrl()}/api/auth/refresh`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ refresh_token: refreshToken }),
+        credentials: "include",
       });
       if (!res.ok) {
         tokenStore.clear();
         return false;
       }
-      const data = (await res.json()) as { access_token: string; refresh_token: string };
-      tokenStore.set(data.access_token, data.refresh_token);
+      const data = (await res.json()) as { access_token: string };
+      tokenStore.setAccess(data.access_token);
       return true;
     } catch {
       return false;
@@ -71,6 +67,31 @@ async function tryRefresh(): Promise<boolean> {
   } finally {
     refreshInFlight = null;
   }
+}
+
+/**
+ * Repopulates the in-memory access token from the refresh cookie. Call once
+ * on app boot (and on any fresh page load, e.g. after an external redirect
+ * back from a broker's hosted login) before deciding whether the user is
+ * signed in -- see routes/_authenticated/route.tsx's beforeLoad. A missing
+ * or expired cookie simply resolves false; that's "not signed in", not an
+ * error.
+ *
+ * Memoized for the page's lifetime, success or failure: TanStack Router can
+ * invoke a route's beforeLoad more than once for a single navigation (e.g.
+ * while resolving a redirect it just threw), and without this the "signed
+ * out" case fired a burst of duplicate /api/auth/refresh calls -- each a
+ * legitimate 401, but enough of them to trip the 10/min auth rate limit and
+ * lock out the login the user was on their way to retry. The cookie's
+ * validity can't change mid-page-load, so one attempt is all this ever needs;
+ * a genuinely new attempt (after logging in, or on the next full page load)
+ * gets a fresh module instance of this promise.
+ */
+let bootstrapPromise: Promise<boolean> | null = null;
+export function bootstrapAuth(): Promise<boolean> {
+  if (accessToken) return Promise.resolve(true);
+  if (!bootstrapPromise) bootstrapPromise = tryRefresh();
+  return bootstrapPromise;
 }
 
 interface RequestOptions {
@@ -109,13 +130,21 @@ export async function apiRequest<T>(path: string, options: RequestOptions = {}):
     return fetch(buildUrl(path, query), {
       method,
       headers,
+      // Required for the browser to send/store the httpOnly rf_refresh
+      // cookie at all on a cross-origin request (the frontend and this API
+      // are not guaranteed to share an origin) -- without it, fetch's
+      // default "same-origin" credentials mode silently drops both an
+      // outgoing cookie and an incoming Set-Cookie whenever they differ.
+      // Harmless on every other request: those don't carry or set a cookie
+      // either way, they're bearer-token authenticated.
+      credentials: "include",
       body: body !== undefined ? JSON.stringify(body) : undefined,
     });
   }
 
   let res = await doFetch();
 
-  if (res.status === 401 && !anonymous && tokenStore.getRefresh()) {
+  if (res.status === 401 && !anonymous) {
     const refreshed = await tryRefresh();
     if (refreshed) res = await doFetch();
   }

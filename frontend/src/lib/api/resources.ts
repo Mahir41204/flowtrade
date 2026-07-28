@@ -81,28 +81,26 @@ export const authApi = {
   async register(email: string, password: string, fullName?: string) {
     const data = await apiRequest<{
       access_token: string;
-      refresh_token: string;
       user: { id: string; email: string; role: string };
     }>("/api/auth/register", {
       method: "POST",
       body: { email, password, full_name: fullName },
       anonymous: true,
     });
-    tokenStore.set(data.access_token, data.refresh_token);
+    tokenStore.setAccess(data.access_token);
     return data.user;
   },
 
   async login(email: string, password: string) {
     const data = await apiRequest<{
       access_token: string;
-      refresh_token: string;
       user: { id: string; email: string; role: string };
     }>("/api/auth/login", {
       method: "POST",
       body: { email, password },
       anonymous: true,
     });
-    tokenStore.set(data.access_token, data.refresh_token);
+    tokenStore.setAccess(data.access_token);
     return data.user;
   },
 
@@ -166,9 +164,11 @@ export const userApi = {
 
 export const reportsApi = {
   list: () => apiRequest<ReportFile[]>("/api/reports"),
-  // A plain <a href> can't carry the bearer token this API needs (no
-  // cookie-based auth -- see tokenStore), so downloading means fetching
-  // with the token attached and handing the browser a Blob URL ourselves.
+  // A plain <a href> can't carry the bearer token this API needs (the
+  // access token lives in memory, not a cookie -- see tokenStore; only the
+  // refresh token is a cookie, and it's scoped to /api/auth so it wouldn't
+  // reach this endpoint anyway), so downloading means fetching with the
+  // token attached and handing the browser a Blob URL ourselves.
   async download(id: string, filename: string) {
     const res = await fetch(`${getApiBaseUrl()}/api/reports/${id}`, {
       headers: { Authorization: `Bearer ${tokenStore.getAccess() ?? ""}` },
