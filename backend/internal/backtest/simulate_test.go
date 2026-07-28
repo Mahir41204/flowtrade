@@ -1,0 +1,293 @@
+package backtest
+
+import (
+	"math"
+	"testing"
+	"time"
+
+	"ruleforge/internal/engine"
+	"ruleforge/internal/marketdata"
+)
+
+const testEpsilon = 1e-6
+
+func almostEqual(a, b float64) bool {
+	d := a - b
+	if d < 0 {
+		d = -d
+	}
+	return d < testEpsilon
+}
+
+// day constructs the i-th synthetic trading day (no monotonic component, so
+// it compares equal by value -- used both as the `days` slice entries and
+// as fakeStrategy's lookup key, since ctx.Now is passed through unchanged).
+func day(i int) time.Time {
+	return time.Date(2024, 1, 1+i, 0, 0, 0, 0, time.UTC)
+}
+
+// candle is a minimal flat-OHLC candle at a given close, timestamped to day i.
+func candle(i int, close float64) marketdata.Candle {
+	return marketdata.Candle{Ts: day(i).UnixMilli(), Open: close, High: close, Low: close, Close: close}
+}
+
+// fakeStrategy returns exactly the targets scripted for each day, keyed by
+// day index -- gives full, deterministic control over what simulate() does
+// on each tick, independent of any real strategy's logic. days must be the
+// SAME slice passed to simulate(), so every tick's ctx.Now resolves to a
+// known index -- an unscripted day correctly returns no targets, rather
+// than silently defaulting to index 0's targets (a real bug this test
+// helper had on its first pass: a plain map[time.Time]int lookup returns
+// the zero value, 0, for a day with no entry, which looks identical to "day
+// 0's own targets" instead of "nothing scripted for this day").
+func fakeStrategy(days []time.Time, targetsByDay map[int][]engine.TargetPosition) engine.StrategyFunc {
+	dayIndex := map[time.Time]int{}
+	for i, d := range days {
+		dayIndex[d] = i
+	}
+	return func(ctx engine.StrategyContext) engine.StrategyResult {
+		idx, ok := dayIndex[ctx.Now]
+		if !ok {
+			return engine.StrategyResult{}
+		}
+		return engine.StrategyResult{Targets: targetsByDay[idx]}
+	}
+}
+
+func TestSimulateOpensAndTracksAPosition(t *testing.T) {
+	days := []time.Time{day(0), day(1), day(2)}
+	dayCandles := []map[string][]marketdata.Candle{
+		{"TESTCO": {candle(0, 100)}},
+		{"TESTCO": {candle(0, 100), candle(1, 110)}},
+		{"TESTCO": {candle(0, 100), candle(1, 110), candle(2, 121)}},
+	}
+	strat := fakeStrategy(days, map[int][]engine.TargetPosition{
+		0: {{Symbol: "TESTCO", TargetWeight: 1.0}},
+		// Days 1-2: no targets at all -- the position carries forward
+		// unchanged and equity is marked to the new close.
+	})
+
+	result := simulate(strat, nil, nil, dayCandles, days, 0, 3, 10000)
+
+	if result.TotalTrades != 1 {
+		t.Fatalf("TotalTrades = %d, want 1 (a single opening buy)", result.TotalTrades)
+	}
+	// A 100%-of-capital target plus a 0.1% transaction cost can't be fully
+	// afforded at face value -- simulate() must scale down to what cash
+	// actually covers (see its own comment on this), not skip the buy
+	// entirely.
+	if result.EndingEquity <= result.StartingEquity {
+		t.Errorf("EndingEquity (%v) did not grow above StartingEquity (%v) despite the price rising 100->121",
+			result.EndingEquity, result.StartingEquity)
+	}
+	// With price rising from 100 to 121 (+21%) and ~99.9% of capital
+	// deployed, ending equity should track close to a 21% gain, not near
+	// zero (which is what "the buy silently failed" would look like).
+	if result.EndingEquity < result.StartingEquity*1.15 {
+		t.Errorf("EndingEquity = %v, want roughly a 21%% gain on %v (~%v) -- the position doesn't look fully opened",
+			result.EndingEquity, result.StartingEquity, result.StartingEquity*1.21)
+	}
+}
+
+func TestSimulateSellsBeforeBuysInTheSameTick(t *testing.T) {
+	// Day 0: buy 100% into A. Day 1: switch entirely from A to B in the
+	// SAME tick (both a sell A and a buy B target). If buys were processed
+	// before the sell freed up cash, B's buy would be capped to near-zero
+	// leftover cash -- see simulate()'s own comment on why sells go first.
+	days := []time.Time{day(0), day(1)}
+	dayCandles := []map[string][]marketdata.Candle{
+		{"A": {candle(0, 100)}, "B": {candle(0, 50)}},
+		{"A": {candle(0, 100), candle(1, 100)}, "B": {candle(0, 50), candle(1, 50)}},
+	}
+	strat := fakeStrategy(days, map[int][]engine.TargetPosition{
+		0: {{Symbol: "A", TargetWeight: 1.0}},
+		1: {{Symbol: "A", TargetWeight: 0}, {Symbol: "B", TargetWeight: 1.0}},
+	})
+
+	result := simulate(strat, nil, nil, dayCandles, days, 0, 2, 10000)
+
+	// Two trades on day 0 (the opening buy) + two on day 1 (sell A, buy B).
+	if result.TotalTrades != 3 {
+		t.Fatalf("TotalTrades = %d, want 3 (open A, close A, open B)", result.TotalTrades)
+	}
+	// B's buy must have used the cash A's sale freed up THAT SAME TICK --
+	// ending equity should be close to what was there before the switch
+	// (prices didn't move), not collapsed to near-zero from a starved buy.
+	if result.EndingEquity < result.StartingEquity*0.95 {
+		t.Errorf("EndingEquity = %v after switching A->B at unchanged prices, want close to StartingEquity (%v) -- "+
+			"looks like B's buy was starved of cash A's sale should have freed up in the same tick",
+			result.EndingEquity, result.StartingEquity)
+	}
+}
+
+func TestSimulateClosesAPositionAndRecordsPnL(t *testing.T) {
+	days := []time.Time{day(0), day(1)}
+	dayCandles := []map[string][]marketdata.Candle{
+		{"TESTCO": {candle(0, 100)}},
+		{"TESTCO": {candle(0, 100), candle(1, 150)}}, // +50% before exit
+	}
+	strat := fakeStrategy(days, map[int][]engine.TargetPosition{
+		0: {{Symbol: "TESTCO", TargetWeight: 1.0}},
+		1: {{Symbol: "TESTCO", TargetWeight: 0}}, // sell everything
+	})
+
+	result := simulate(strat, nil, nil, dayCandles, days, 0, 2, 10000)
+
+	if result.TotalTrades != 2 {
+		t.Fatalf("TotalTrades = %d, want 2 (open, close)", result.TotalTrades)
+	}
+	if result.WinRatePct != 100 {
+		t.Errorf("WinRatePct = %v, want 100 -- the position was closed at a higher price than it was opened", result.WinRatePct)
+	}
+	// Selling at 150 what was bought at ~100 should leave more cash than we
+	// started with, net of the ~0.2% round-trip transaction cost.
+	if result.EndingEquity <= result.StartingEquity {
+		t.Errorf("EndingEquity (%v) <= StartingEquity (%v) after a 50%% favorable move", result.EndingEquity, result.StartingEquity)
+	}
+}
+
+func TestSimulateSkipsARebalanceBelowMinNotional(t *testing.T) {
+	// A target weight producing a delta worth (much) less than $1 must be
+	// skipped entirely -- no trade, no cash movement -- rather than
+	// recording a trade for float-rounding noise.
+	days := []time.Time{day(0)}
+	dayCandles := []map[string][]marketdata.Candle{
+		{"TESTCO": {candle(0, 100)}},
+	}
+	strat := fakeStrategy(days, map[int][]engine.TargetPosition{
+		0: {{Symbol: "TESTCO", TargetWeight: 0.00001}}, // a few cents of notional on 10000 capital
+	})
+
+	result := simulate(strat, nil, nil, dayCandles, days, 0, 1, 10000)
+
+	if result.TotalTrades != 0 {
+		t.Errorf("TotalTrades = %d, want 0 -- a sub-minNotional target should be skipped, not traded", result.TotalTrades)
+	}
+	if !almostEqual(result.EndingEquity, result.StartingEquity) {
+		t.Errorf("EndingEquity = %v, want unchanged from StartingEquity %v (no trade should have moved cash)",
+			result.EndingEquity, result.StartingEquity)
+	}
+}
+
+func TestSummarizeComputesWinRateAndTotalTrades(t *testing.T) {
+	start := day(0)
+	end := day(10)
+	equity := []float64{10000, 10500, 11000, 10800, 11500}
+	trades := []Trade{
+		{Symbol: "A", Side: "buy", Qty: 10, Price: 100},
+		{Symbol: "A", Side: "sell", Qty: 10, Price: 110, PnL: 100, HoldDays: 3},
+		{Symbol: "B", Side: "buy", Qty: 5, Price: 200},
+		{Symbol: "B", Side: "sell", Qty: 5, Price: 190, PnL: -50, HoldDays: 2},
+	}
+
+	r := summarize(start, end, 10000, equity, trades)
+
+	if r.TotalTrades != 4 {
+		t.Errorf("TotalTrades = %d, want 4", r.TotalTrades)
+	}
+	// 2 sells (the only trades WinRate/AvgHoldDays count), 1 win.
+	if !almostEqual(r.WinRatePct, 50) {
+		t.Errorf("WinRatePct = %v, want 50 (1 win out of 2 closed trades)", r.WinRatePct)
+	}
+	if !almostEqual(r.AvgHoldDays, 2.5) {
+		t.Errorf("AvgHoldDays = %v, want 2.5 (average of 3 and 2)", r.AvgHoldDays)
+	}
+	if r.EndingEquity != 11500 {
+		t.Errorf("EndingEquity = %v, want 11500 (last equity curve point)", r.EndingEquity)
+	}
+}
+
+func TestSummarizeMaxDrawdown(t *testing.T) {
+	start, end := day(0), day(10)
+	// Peaks at 12000, troughs at 9000 -- a 25% drawdown -- then partially
+	// recovers. MaxDrawdown must report the worst peak-to-trough seen, not
+	// just the final state.
+	equity := []float64{10000, 12000, 9000, 10000, 11000}
+
+	r := summarize(start, end, 10000, equity, nil)
+
+	wantDD := (12000.0 - 9000.0) / 12000.0 * 100
+	if !almostEqual(r.MaxDrawdownPct, wantDD) {
+		t.Errorf("MaxDrawdownPct = %v, want %v", r.MaxDrawdownPct, wantDD)
+	}
+}
+
+func TestSummarizeHandlesEmptyEquity(t *testing.T) {
+	r := summarize(day(0), day(1), 10000, nil, nil)
+	if r.EndingEquity != 10000 {
+		t.Errorf("EndingEquity = %v, want the starting capital unchanged when there's no equity curve at all", r.EndingEquity)
+	}
+	if r.Sharpe != 0 || r.MaxDrawdownPct != 0 {
+		t.Errorf("Sharpe/MaxDrawdownPct = %v/%v, want 0/0 on empty input, not NaN or a panic", r.Sharpe, r.MaxDrawdownPct)
+	}
+}
+
+func TestSummarizeFlatEquitySharpeIsZeroNotNaN(t *testing.T) {
+	// Zero volatility (a perfectly flat equity curve) must not divide by
+	// zero -- Sharpe should come back 0, not NaN, so a caller comparing it
+	// against a threshold doesn't get undefined behavior.
+	equity := []float64{10000, 10000, 10000, 10000}
+	r := summarize(day(0), day(10), 10000, equity, nil)
+	if math.IsNaN(r.Sharpe) {
+		t.Error("Sharpe is NaN on a flat equity curve, want 0")
+	}
+	if r.Sharpe != 0 {
+		t.Errorf("Sharpe = %v, want 0 on a flat (zero-volatility) equity curve", r.Sharpe)
+	}
+}
+
+func TestSummarizeSharpeSubtractsRiskFreeRate(t *testing.T) {
+	// A strategy whose return exactly equals the risk-free rate has zero
+	// EXCESS return -- Sharpe should be at or below zero, not positive, and
+	// this is the specific regression the doc comment on riskFreeAnnualRate
+	// describes (Sharpe used to omit this term entirely).
+	start := day(0)
+	end := start.AddDate(1, 0, 0) // exactly one year
+	riskFreeGrowth := 1 + riskFreeAnnualRate
+	equity := make([]float64, 252)
+	dailyRate := math.Pow(riskFreeGrowth, 1.0/252)
+	e := 10000.0
+	for i := range equity {
+		e *= dailyRate
+		equity[i] = e
+	}
+	r := summarize(start, end, 10000, equity, nil)
+	if r.Sharpe > 0.01 {
+		t.Errorf("Sharpe = %v for a strategy returning exactly the risk-free rate, want ~0 (excess return should be ~0)", r.Sharpe)
+	}
+}
+
+func TestTradingDaysDeduplicatesAndSorts(t *testing.T) {
+	universe := map[string][]marketdata.Candle{
+		"A": {candle(0, 1), candle(2, 1), candle(1, 1)}, // out of order on purpose
+		"B": {candle(1, 1), candle(3, 1)},               // day 3 only appears via B
+	}
+	days := tradingDays(universe)
+	if len(days) != 4 {
+		t.Fatalf("tradingDays returned %d days, want 4 (0,1,2,3 deduplicated across both symbols)", len(days))
+	}
+	for i := 1; i < len(days); i++ {
+		if !days[i].After(days[i-1]) {
+			t.Errorf("days not strictly ascending at index %d: %v then %v", i, days[i-1], days[i])
+		}
+	}
+}
+
+func TestSnapshotPerDayIsAsOfHistoryOnly(t *testing.T) {
+	universe := map[string][]marketdata.Candle{
+		"A": {candle(0, 100), candle(1, 101), candle(2, 102)},
+	}
+	days := []time.Time{day(0), day(1), day(2)}
+	snaps := snapshotPerDay(universe, days)
+
+	if len(snaps[0]["A"]) != 1 {
+		t.Errorf("snapshot for day 0 has %d bars, want 1 (only day 0's own bar, nothing from the future)", len(snaps[0]["A"]))
+	}
+	if len(snaps[2]["A"]) != 3 {
+		t.Errorf("snapshot for day 2 has %d bars, want 3 (full history up to and including day 2)", len(snaps[2]["A"]))
+	}
+	// The day-0 snapshot must not have "seen" day 1 or 2's close.
+	if snaps[0]["A"][len(snaps[0]["A"])-1].Close != 100 {
+		t.Errorf("day 0's snapshot's last close = %v, want 100 (must not leak future bars)", snaps[0]["A"][len(snaps[0]["A"])-1].Close)
+	}
+}
