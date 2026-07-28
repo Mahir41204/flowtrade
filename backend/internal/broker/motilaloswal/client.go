@@ -52,6 +52,13 @@ type Config struct {
 	AppKey      string
 	AppSecret   string
 	Environment string // "uat" (default) or "production"
+	// ClientIP/ClientDeviceID populate the ClientLocalIp/ClientPublicIp/
+	// MacAddress headers (see commonHeaders). Empty in any deployment that
+	// hasn't configured MO_CLIENT_IP/MO_CLIENT_DEVICE_ID -- config.go
+	// refuses to start in production without them, but leaves UAT to run
+	// on the honest placeholder these fall back to.
+	ClientIP       string
+	ClientDeviceID string
 }
 
 // Client is the Motilal Oswal HTTP client. It holds no per-user state --
@@ -105,12 +112,21 @@ type moEnvelope struct {
 }
 
 // commonHeaders builds the header set documented as required on every call.
-// session may be nil (the login call itself has no session yet). Several
-// values below (client IP, MAC address) are best-effort placeholders for a
-// server-side integration rather than a literal end-user device -- flagged
+// session may be nil (the login call itself has no session yet). Client
+// IP/device identity come from config.AppConfig.MOClientIP/MOClientDeviceID
+// (see this package's Config.ClientIP/ClientDeviceID doc comment) -- flagged
 // in docs/motilal-oswal-openapi-reference.md as thin on enforcement
 // specifics; adjust here first if MO's server starts rejecting these.
 func (c *Client) commonHeaders(session *broker.Session) http.Header {
+	clientIP := c.cfg.ClientIP
+	if clientIP == "" {
+		clientIP = "127.0.0.1"
+	}
+	deviceID := c.cfg.ClientDeviceID
+	if deviceID == "" {
+		deviceID = "00:00:00:00:00:00"
+	}
+
 	h := http.Header{}
 	h.Set("Accept", "application/json")
 	h.Set("Content-Type", "application/json")
@@ -121,9 +137,9 @@ func (c *Client) commonHeaders(session *broker.Session) http.Header {
 	h.Set("User-Agent", "MOSL/V.1.1.0")
 	h.Set("ApiKey", c.cfg.AppKey)
 	h.Set("apisecretkey", c.cfg.AppSecret)
-	h.Set("ClientLocalIp", "127.0.0.1")
-	h.Set("ClientPublicIp", "127.0.0.1")
-	h.Set("MacAddress", "00:00:00:00:00:00")
+	h.Set("ClientLocalIp", clientIP)
+	h.Set("ClientPublicIp", clientIP)
+	h.Set("MacAddress", deviceID)
 	h.Set("SourceId", "WEB")
 	h.Set("vendorinfo", "RuleForge")
 	h.Set("osname", "Linux")

@@ -111,6 +111,40 @@ func TestLoadConfigProduction_ValidConfig_Survives(t *testing.T) {
 	}
 }
 
+func TestLoadConfigProduction_MotilalWithoutClientIdentity_ExitsNonZero(t *testing.T) {
+	code, _ := runConfigScenario(t, map[string]string{
+		"RF_TEST_SCENARIO":    "motilal_prod_missing_client_identity",
+		"ENVIRONMENT":         "production",
+		"JWT_SECRET":          "a-perfectly-fine-32-plus-character-secret-value",
+		"DATABASE_URL":        "postgres://user:pass@db:5432/ruleforge",
+		"MOTILAL_APP_KEY":     "some-app-key",
+		"MOTILAL_APP_SECRET":  "some-app-secret",
+		"MOTILAL_ENVIRONMENT": "production",
+		// MO_CLIENT_IP / MO_CLIENT_DEVICE_ID deliberately absent.
+	})
+	if code == 0 {
+		t.Fatal("LoadConfig must exit non-zero when MOTILAL_ENVIRONMENT=production and MO_CLIENT_IP/MO_CLIENT_DEVICE_ID are unset -- " +
+			"it must never silently send a fake client identity to a real-money exchange connection")
+	}
+}
+
+func TestLoadConfigProduction_MotilalWithClientIdentity_Survives(t *testing.T) {
+	code, stdout := runConfigScenario(t, map[string]string{
+		"RF_TEST_SCENARIO":    "motilal_prod_with_client_identity",
+		"ENVIRONMENT":         "production",
+		"JWT_SECRET":          "a-perfectly-fine-32-plus-character-secret-value",
+		"DATABASE_URL":        "postgres://user:pass@db:5432/ruleforge",
+		"MOTILAL_APP_KEY":     "some-app-key",
+		"MOTILAL_APP_SECRET":  "some-app-secret",
+		"MOTILAL_ENVIRONMENT": "production",
+		"MO_CLIENT_IP":        "203.0.113.10",
+		"MO_CLIENT_DEVICE_ID": "ruleforge-prod-1",
+	})
+	if code != 0 {
+		t.Fatalf("LoadConfig should survive in production with MO_CLIENT_IP/MO_CLIENT_DEVICE_ID set, got exit code %d, output:\n%s", code, stdout)
+	}
+}
+
 func TestLoadConfigDevelopment_MissingSecrets_SurvivesWithDefaults(t *testing.T) {
 	code, stdout := runConfigScenario(t, map[string]string{
 		"RF_TEST_SCENARIO": "dev_defaults",

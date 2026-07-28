@@ -54,6 +54,18 @@ type Config struct {
 	// production trades a real account's real money and should be a
 	// deliberate choice, not a default.
 	MotilalEnvironment string `mapstructure:"MOTILAL_ENVIRONMENT"`
+	// MOClientIP/MOClientDeviceID fill the ClientLocalIp/ClientPublicIp/
+	// MacAddress headers MO's API requires on every call (see
+	// motilaloswal.Client.commonHeaders). These are an audit-trail
+	// identifier for the exchange's algo-order-flow rules, not a literal
+	// hardware lookup -- MOClientDeviceID doesn't need to be a real NIC MAC,
+	// just a stable identifier for this deployment (generate one with
+	// `uuidgen` or similar and keep it fixed). Left unset, the adapter falls
+	// back to an honest 127.0.0.1/00:00:... placeholder that's fine for UAT
+	// but must never reach production silently -- see the production-only
+	// startup check in LoadConfig.
+	MOClientIP       string `mapstructure:"MO_CLIENT_IP"`
+	MOClientDeviceID string `mapstructure:"MO_CLIENT_DEVICE_ID"`
 
 	// MarketFeedEnabled turns the background bar collector on/off (see
 	// internal/marketfeed). Defaults on -- charts read from the bars it
@@ -148,13 +160,32 @@ func LoadConfig() {
 	viper.SetDefault("STATIC_IP_CONFIRMED", false)
 	viper.SetDefault("SMTP_PORT", 587)
 
-	// JWT_SECRET and DATABASE_URL have no default, so unlike the keys above,
-	// AutomaticEnv alone won't make Unmarshal see them -- viper only
-	// unmarshals keys it already knows about (from a default, a config file
-	// entry, or an explicit bind). Without this, a real env var goes
-	// unnoticed and AppConfig.JWTSecret/DatabaseURL come back empty.
-	_ = viper.BindEnv("JWT_SECRET")
-	_ = viper.BindEnv("DATABASE_URL")
+	// Every key below has no meaningful default, so unlike the SetDefault
+	// keys above, AutomaticEnv alone won't make Unmarshal see them -- viper
+	// only unmarshals keys it already knows about (from a default, a config
+	// file entry, or an explicit bind). Without this, a real env var goes
+	// unnoticed and the corresponding AppConfig field comes back empty --
+	// invisibly, since nothing here errors, it just silently doesn't take
+	// effect. This is exactly the deployment style .env.example itself
+	// documents as the production path ("set these as real environment
+	// variables ... don't ship a .env file"), so it has to work with no
+	// .env file present at all, not just alongside one.
+	//
+	// A regression here was caught by test/unit/config_test.go's
+	// MO_CLIENT_IP scenario running with no .env file: MOTILAL_APP_KEY was
+	// silently read as empty even though the env var was set, which masked
+	// the production client-identity check below entirely.
+	for _, key := range []string{
+		"JWT_SECRET", "DATABASE_URL",
+		"TWELVE_DATA_API_KEY",
+		"MOTILAL_APP_KEY", "MOTILAL_APP_SECRET", "MOTILAL_ENVIRONMENT",
+		"MO_CLIENT_IP", "MO_CLIENT_DEVICE_ID",
+		"CREDENTIAL_ENCRYPTION_KEY",
+		"SMTP_HOST", "SMTP_USERNAME", "SMTP_PASSWORD", "SMTP_FROM",
+		"PUBLIC_APP_URL",
+	} {
+		_ = viper.BindEnv(key)
+	}
 
 	if err := viper.ReadInConfig(); err != nil {
 		zap.L().Warn("No .env file found, relying on environment variables")
@@ -186,6 +217,24 @@ func LoadConfig() {
 	if AppConfig.MotilalAppKey != "" && AppConfig.CredentialEncryptionKey == "" {
 		zap.L().Warn("MOTILAL_APP_KEY is set but CREDENTIAL_ENCRYPTION_KEY is not -- " +
 			"users won't be able to connect a Motilal Oswal account until it's set (see internal/crypto).")
+	}
+
+	// A production MO integration must carry real client-identity headers,
+	// not the 127.0.0.1/00:00:... placeholder every request would otherwise
+	// silently send to the exchange (see motilaloswal.Client.commonHeaders).
+	// UAT gets only a warning: the sandbox tolerates the placeholder, and
+	// that's exactly the environment for setting these up before the
+	// switch to production ever happens.
+	motilalInProd := AppConfig.MotilalAppKey != "" && strings.EqualFold(AppConfig.MotilalEnvironment, "production")
+	if motilalInProd && (AppConfig.MOClientIP == "" || AppConfig.MOClientDeviceID == "") {
+		zap.L().Fatal("MOTILAL_ENVIRONMENT is production but MO_CLIENT_IP/MO_CLIENT_DEVICE_ID are not set. " +
+			"Refusing to start rather than send a fake client identity to a real-money exchange connection " +
+			"(see internal/config/config.go's doc comment on MOClientIP).")
+	}
+	if AppConfig.MotilalAppKey != "" && !motilalInProd && (AppConfig.MOClientIP == "" || AppConfig.MOClientDeviceID == "") {
+		zap.L().Warn("MO_CLIENT_IP/MO_CLIENT_DEVICE_ID are not set -- Motilal Oswal requests carry a " +
+			"placeholder client identity (127.0.0.1 / 00:00:...). Fine for UAT, but this must be set " +
+			"before MOTILAL_ENVIRONMENT switches to production.")
 	}
 
 	if AppConfig.PublicAppURL == "" {
