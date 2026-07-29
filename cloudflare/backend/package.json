@@ -1,0 +1,12 @@
+{
+  "name": "flowtrade-backend-worker",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Cloudflare Worker + Container entrypoint that runs the actual Go backend (backend/Dockerfile) as an always-on Container instance, routed at api.flowtrade.wystone.tech.",
+  "dependencies": {
+    "@cloudflare/containers": "^0.1.0"
+  },
+  "devDependencies": {
+    "wrangler": "^4.115.0"
+  }
+}

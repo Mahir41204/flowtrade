@@ -1,0 +1,46 @@
+{
+  "name": "flowtrade-backend",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-07-29",
+  "compatibility_flags": ["nodejs_compat"],
+
+  // Builds ../../backend/Dockerfile with ../../backend as the build
+  // context (the directory containing the Dockerfile) -- needed so
+  // `COPY . .` inside it actually sees the Go source, not this directory.
+  "containers": [
+    {
+      "class_name": "FlowTradeBackend",
+      "image": "../../backend/Dockerfile",
+      "instance_type": "lite",
+      // Pinned to 1 -- see src/index.ts's doc comment on why this app is
+      // single-instance by construction (in-process rate limits/caches,
+      // background schedulers that must not double-fire).
+      "max_instances": 1
+    }
+  ],
+  "durable_objects": {
+    "bindings": [{ "name": "BACKEND_CONTAINER", "class_name": "FlowTradeBackend" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["FlowTradeBackend"] }],
+
+  // Custom Domain -- same pattern as cloudflare/mo-callback-relay's
+  // wrangler.toml, since wystone.tech's zone already lives in this account.
+  "routes": [{ "pattern": "api.flowtrade.wystone.tech", "custom_domain": true }],
+
+  // Keep-alive ping (see src/index.ts's scheduled handler) -- 1 minute is
+  // Cloudflare Cron Triggers' finest granularity, comfortably inside the
+  // container's 5-minute sleepAfter window.
+  "triggers": { "crons": ["* * * * *"] },
+
+  // Non-secret config -- DATABASE_URL/JWT_SECRET/CREDENTIAL_ENCRYPTION_KEY
+  // are set via `wrangler secret put` instead (see deploy notes), and
+  // reach the container the same way these do (through envVars in
+  // src/index.ts, which reads everything off `env`).
+  "vars": {
+    "PORT": "3000",
+    "ENVIRONMENT": "production",
+    "CORS_ALLOWED_ORIGINS": "https://flowtrade.wystone.tech",
+    "PUBLIC_APP_URL": "https://flowtrade.wystone.tech",
+    "STATIC_IP_CONFIRMED": "false"
+  }
+}
