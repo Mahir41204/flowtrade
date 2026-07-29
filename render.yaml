@@ -3,9 +3,16 @@
 # path this session, before pivoting to Render). See RUNBOOK.md's
 # "Production" section for the full deploy story and what's still pending.
 #
-# To use: connect this repo in the Render dashboard ("New +" -> "Blueprint"),
-# point it at this file. Render will prompt for every envVar marked
-# `sync: false` below during setup -- paste the values from
+# This file is a reference/template -- the actual live service
+# (srv-d9l49hdg1s2s7382uhng, https://flowtrade-backend.onrender.com) was
+# created directly via Render's API rather than a Blueprint sync, so
+# changes here don't automatically apply to it; treat this as what a
+# from-scratch setup should look like, and RUNBOOK.md / the live
+# dashboard as the source of truth for the actual deployed config.
+#
+# To use fresh: connect this repo in the Render dashboard ("New +" ->
+# "Blueprint"), point it at this file. Render will prompt for every
+# envVar marked `sync: false` below during setup -- paste the values from
 # backend/.env.production (gitignored, never commit it, never paste its
 # values into this file).
 services:
@@ -29,14 +36,19 @@ services:
         value: https://flowtrade.wystone.tech
       - key: STATIC_IP_CONFIRMED
         value: "false"
-      - key: MOTILAL_ENVIRONMENT
-        value: production
       - key: EARLY_ACCESS_MODE
         value: "true"
       - key: EARLY_ACCESS_OWNER_EMAIL
         value: pmahir2004@gmail.com
-      # Everything below is sensitive or still undecided -- paste in the
-      # Render dashboard during Blueprint setup, never here.
+      # Everything below is sensitive, or Motilal Oswal broker config left
+      # unset ON PURPOSE -- see RUNBOOK.md's "Motilal Oswal" section. The
+      # live service currently has NONE of the MOTILAL_*/MO_CLIENT_* vars
+      # set at all (not even commented-out placeholders), so
+      # MOTILAL_ENVIRONMENT defaults to "uat" and the app boots fine with
+      # live broker trading off. Only set these together, deliberately,
+      # once the MO_CLIENT_IP question (static outbound IP) is resolved --
+      # setting MOTILAL_ENVIRONMENT=production without a real MO_CLIENT_IP
+      # makes the app refuse to boot at all.
       - key: DATABASE_URL
         sync: false
       - key: JWT_SECRET
@@ -47,10 +59,9 @@ services:
         sync: false
       - key: MOTILAL_APP_SECRET
         sync: false
+      - key: MOTILAL_ENVIRONMENT
+        sync: false
       - key: MO_CLIENT_DEVICE_ID
         sync: false
-      # Still unresolved as of this Blueprint's creation -- see RUNBOOK.md.
-      # The app refuses to boot with MOTILAL_ENVIRONMENT=production and
-      # this unset.
       - key: MO_CLIENT_IP
         sync: false
