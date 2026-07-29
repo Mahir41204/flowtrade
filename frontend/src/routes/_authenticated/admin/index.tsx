@@ -5,7 +5,7 @@ import { adminApi, strategiesApi } from "@/lib/api/resources";
 import { ApiError } from "@/lib/api/http";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
 import { Button } from "@/components/ui/button";
-import { ArrowLeft, ShieldOff } from "lucide-react";
+import { ArrowLeft, ShieldOff, ShieldCheck } from "lucide-react";
 import { inr, relTime } from "@/lib/format";
 import { toast } from "sonner";
 
@@ -102,6 +102,16 @@ function Admin() {
     }
   }
 
+  async function resumeAll() {
+    try {
+      const res = await adminApi.resumeAutomations();
+      qc.invalidateQueries();
+      toast.success(`${res.resumed} automation(s) resumed`);
+    } catch (err) {
+      toast.error(err instanceof ApiError ? err.message : "Failed to resume automations");
+    }
+  }
+
   if (!isAdmin) {
     return (
       <div className="mx-auto max-w-md p-10 text-center">
@@ -131,6 +141,9 @@ function Admin() {
             <h1 className="mt-1 text-2xl font-semibold tracking-tight">System overview</h1>
           </div>
           <div className="flex items-center gap-2">
+            <Button variant="outline" size="sm" onClick={resumeAll}>
+              <ShieldCheck className="mr-1 h-3.5 w-3.5" /> Resume all (from halt)
+            </Button>
             <Button variant="destructive" size="sm" onClick={haltAll}>
               <ShieldOff className="mr-1 h-3.5 w-3.5" /> Emergency halt (all users)
             </Button>

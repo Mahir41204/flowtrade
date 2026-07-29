@@ -466,6 +466,13 @@ function ManualTrade() {
                     <span className="text-muted-foreground">Notional</span>
                     <span className="num">{inr(notional)}</span>
                   </div>
+                  {type === "market" && (
+                    <p className="text-[11px] text-muted-foreground">
+                      Fills against RuleForge's latest stored price (updated every few minutes
+                      during market hours), not the live quote shown above -- the two can differ
+                      slightly.
+                    </p>
+                  )}
                   <Button
                     onClick={place}
                     disabled={placing}

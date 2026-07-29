@@ -138,11 +138,13 @@ func (h *AdminHandler) HaltAutomations(c *gin.Context) {
 		Where("status IN ?", []string{models.AutomationRunning, models.AutomationSuspended}).
 		Find(&affected)
 
+	now := time.Now()
 	res := database.DB.Model(&models.Automation{}).
 		Where("status IN ?", []string{models.AutomationRunning, models.AutomationSuspended}).
 		Updates(map[string]any{
-			"status":           models.AutomationPaused,
-			"suspended_reason": "",
+			"status":             models.AutomationPaused,
+			"suspended_reason":   "",
+			"halted_by_admin_at": now,
 		})
 	if res.Error != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to halt automations"})
@@ -170,6 +172,49 @@ func (h *AdminHandler) HaltAutomations(c *gin.Context) {
 	}
 
 	c.JSON(http.StatusOK, gin.H{"success": true, "paused": res.RowsAffected})
+}
+
+// ResumeAutomations reverses a platform-wide halt: every automation this
+// admin group's own HaltAutomations paused (marked via HaltedByAdminAt), and
+// only those -- an automation a user paused themselves is left exactly as
+// they left it. Before this there was no bulk undo at all: halting 500
+// automations meant resuming them one at a time, on each affected user's own
+// Automations page, with no admin-side way to lift the halt in bulk.
+func (h *AdminHandler) ResumeAutomations(c *gin.Context) {
+	var affected []models.Automation
+	database.DB.Select("id", "user_id").
+		Where("status = ? AND halted_by_admin_at IS NOT NULL", models.AutomationPaused).
+		Find(&affected)
+
+	res := database.DB.Model(&models.Automation{}).
+		Where("status = ? AND halted_by_admin_at IS NOT NULL", models.AutomationPaused).
+		Updates(map[string]any{
+			"status":             models.AutomationRunning,
+			"halted_by_admin_at": nil,
+		})
+	if res.Error != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to resume automations"})
+		return
+	}
+
+	audit.Record(c, audit.Entry{
+		Action: audit.ActionAdminResumeAutomations, TargetType: "automation", TargetID: "all",
+		Summary: fmt.Sprintf("platform-wide halt lifted: %d automation(s) resumed", res.RowsAffected),
+		After:   map[string]any{"resumed_count": res.RowsAffected},
+	})
+
+	notified := map[uuid.UUID]bool{}
+	for _, a := range affected {
+		if notified[a.UserID] {
+			continue
+		}
+		notified[a.UserID] = true
+		notify.Create(a.UserID, "automation_resumed",
+			"Your automations have been resumed",
+			"The platform-wide pause has been lifted by an administrator. Your automations are evaluating again.", "")
+	}
+
+	c.JSON(http.StatusOK, gin.H{"success": true, "resumed": res.RowsAffected})
 }
 
 type UpdateSEBIStatusRequest struct {

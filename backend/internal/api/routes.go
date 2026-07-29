@@ -216,6 +216,7 @@ func SetupRoutes(r *gin.Engine) {
 				adminGroup.GET("/risk-events", adminHandler.GetRiskEvents)
 				adminGroup.GET("/system-stats", adminHandler.GetSystemStats)
 				adminGroup.POST("/halt-automations", adminHandler.HaltAutomations)
+				adminGroup.POST("/resume-automations", adminHandler.ResumeAutomations)
 				adminGroup.GET("/kyc", kycHandler.ListKYCSubmissions)
 				adminGroup.POST("/kyc/:userId/decision", kycHandler.ReviewKYC)
 				adminGroup.PATCH("/strategies/:id/sebi-status", adminHandler.UpdateSEBIStatus)

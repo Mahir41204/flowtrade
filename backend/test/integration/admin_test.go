@@ -2,7 +2,10 @@ package integration
 
 import (
 	"net/http"
+	"sort"
 	"testing"
+
+	"github.com/gin-gonic/gin"
 
 	"ruleforge/internal/database"
 	"ruleforge/internal/models"
@@ -16,6 +19,55 @@ func promoteToAdmin(t *testing.T, userID string) {
 		Update("role", "admin").Error; err != nil {
 		t.Fatalf("failed to promote test user to admin: %v", err)
 	}
+}
+
+// adminTokenFor registers a fresh user, enrolls MFA (mandatory for the admin
+// group -- middleware.RequireMFAEnrolled), promotes them to admin, and logs
+// in again to get an access token whose embedded role claim actually says
+// "admin" (a token minted before the promotion still says "user" -- see
+// AuthHandler.Refresh's doc comment on why the role is only re-read on
+// refresh/re-login, not on every request).
+func adminTokenFor(t *testing.T, r *gin.Engine, email string) string {
+	t.Helper()
+	testutil.RequireCredentialEncryptionKey(t)
+
+	tokenBeforePromotion, userID := testutil.RegisterAndLogin(t, r, email, "correct-horse-battery-staple")
+
+	var enrollResp struct {
+		Secret string `json:"secret"`
+	}
+	wEnroll := testutil.DoJSON(t, r, http.MethodPost, "/api/user/mfa/enroll", nil, tokenBeforePromotion, &enrollResp)
+	if wEnroll.Code != http.StatusOK {
+		t.Fatalf("mfa/enroll: status = %d, want 200, body: %s", wEnroll.Code, wEnroll.Body.String())
+	}
+	wConfirm := testutil.DoJSON(t, r, http.MethodPost, "/api/user/mfa/confirm",
+		map[string]string{"code": testutil.CurrentTOTPCode(t, enrollResp.Secret)}, tokenBeforePromotion, nil)
+	if wConfirm.Code != http.StatusOK {
+		t.Fatalf("mfa/confirm: status = %d, want 200", wConfirm.Code)
+	}
+
+	promoteToAdmin(t, userID)
+
+	var loginResp struct {
+		MFAPendingToken string `json:"mfa_pending_token"`
+	}
+	wLogin := testutil.DoJSON(t, r, http.MethodPost, "/api/auth/login", map[string]string{
+		"email": email, "password": "correct-horse-battery-staple",
+	}, "", &loginResp)
+	if wLogin.Code != http.StatusOK {
+		t.Fatalf("re-login after promotion: status = %d, want 200", wLogin.Code)
+	}
+	var mfaResp struct {
+		AccessToken string `json:"access_token"`
+	}
+	wMFA := testutil.DoJSON(t, r, http.MethodPost, "/api/auth/mfa/verify", map[string]string{
+		"mfa_pending_token": loginResp.MFAPendingToken,
+		"code":              testutil.CurrentTOTPCode(t, enrollResp.Secret),
+	}, "", &mfaResp)
+	if wMFA.Code != http.StatusOK {
+		t.Fatalf("mfa/verify after promotion: status = %d, want 200, body: %s", wMFA.Code, wMFA.Body.String())
+	}
+	return mfaResp.AccessToken
 }
 
 func TestAdminEndpointsRequireAdminRole(t *testing.T) {
@@ -39,56 +91,9 @@ func TestAdminEndpointsRequireAdminRole(t *testing.T) {
 
 func TestAdminAutomationsSeesAllUsers(t *testing.T) {
 	testutil.RequireDB(t)
-	testutil.RequireCredentialEncryptionKey(t) // MFA enrollment below needs it
 	r := testutil.NewRouter()
-	tokenBeforePromotion, userIDAdmin := testutil.RegisterAndLogin(t, r, "admin-sees-all@example.com", "correct-horse-battery-staple")
+	tokenAdmin := adminTokenFor(t, r, "admin-sees-all@example.com")
 	tokenOther, _ := testutil.RegisterAndLogin(t, r, "admin-sees-all-other@example.com", "correct-horse-battery-staple")
-
-	// Admin routes require MFA (middleware.RequireMFAEnrolled) -- enroll
-	// while this is still an ordinary user token (enroll/confirm only need
-	// JWTAuth, not the admin role).
-	var enrollResp struct {
-		Secret string `json:"secret"`
-	}
-	wEnroll := testutil.DoJSON(t, r, http.MethodPost, "/api/user/mfa/enroll", nil, tokenBeforePromotion, &enrollResp)
-	if wEnroll.Code != http.StatusOK {
-		t.Fatalf("mfa/enroll: status = %d, want 200, body: %s", wEnroll.Code, wEnroll.Body.String())
-	}
-	wConfirm := testutil.DoJSON(t, r, http.MethodPost, "/api/user/mfa/confirm",
-		map[string]string{"code": testutil.CurrentTOTPCode(t, enrollResp.Secret)}, tokenBeforePromotion, nil)
-	if wConfirm.Code != http.StatusOK {
-		t.Fatalf("mfa/confirm: status = %d, want 200", wConfirm.Code)
-	}
-
-	promoteToAdmin(t, userIDAdmin)
-
-	// The role a request is authorized against is the one baked into its
-	// access token at mint time (middleware.JWTAuth reads claims.Role, not a
-	// live DB lookup -- only /api/auth/refresh re-reads it, see
-	// AuthHandler.Refresh's doc comment). The token from RegisterAndLogin
-	// above was minted before the promotion, so it still says "user"; log in
-	// again to get one that reflects the new role. MFA is now enabled on
-	// this account, so login returns a challenge rather than a session.
-	var loginResp struct {
-		MFAPendingToken string `json:"mfa_pending_token"`
-	}
-	wLogin := testutil.DoJSON(t, r, http.MethodPost, "/api/auth/login", map[string]string{
-		"email": "admin-sees-all@example.com", "password": "correct-horse-battery-staple",
-	}, "", &loginResp)
-	if wLogin.Code != http.StatusOK {
-		t.Fatalf("re-login after promotion: status = %d, want 200", wLogin.Code)
-	}
-	var mfaResp struct {
-		AccessToken string `json:"access_token"`
-	}
-	wMFA := testutil.DoJSON(t, r, http.MethodPost, "/api/auth/mfa/verify", map[string]string{
-		"mfa_pending_token": loginResp.MFAPendingToken,
-		"code":              testutil.CurrentTOTPCode(t, enrollResp.Secret),
-	}, "", &mfaResp)
-	if wMFA.Code != http.StatusOK {
-		t.Fatalf("mfa/verify after promotion: status = %d, want 200, body: %s", wMFA.Code, wMFA.Body.String())
-	}
-	tokenAdmin := mfaResp.AccessToken
 
 	var strategies []struct {
 		ID         string  `json:"id"`
@@ -132,6 +137,100 @@ func TestAdminAutomationsSeesAllUsers(t *testing.T) {
 	}
 	if !found || len(adminAutomations) == 0 {
 		t.Error("admin automations list did not include the other user's automation")
+	}
+}
+
+// TestResumeAutomationsOnlyTouchesWhatItHalted is the regression test for
+// the point of HaltedByAdminAt existing at all: a platform-wide "resume
+// all" must never resume an automation the user paused themselves.
+func TestResumeAutomationsOnlyTouchesWhatItHalted(t *testing.T) {
+	testutil.RequireDB(t)
+	r := testutil.NewRouter()
+	tokenAdmin := adminTokenFor(t, r, "admin-resume-all@example.com")
+	tokenUser, _ := testutil.RegisterAndLogin(t, r, "resume-all-user@example.com", "correct-horse-battery-staple")
+
+	var strategies []struct {
+		ID         string  `json:"id"`
+		MinCapital float64 `json:"min_capital"`
+	}
+	wStrat := testutil.DoJSON(t, r, http.MethodGet, "/api/strategies", nil, tokenUser, &strategies)
+	if wStrat.Code != http.StatusOK || len(strategies) < 2 {
+		t.Fatalf("expected at least two seeded strategies, status=%d body=%s", wStrat.Code, wStrat.Body.String())
+	}
+	// Sort cheapest-first and take the two lowest-min-capital strategies --
+	// both automations deploy in "paper" mode (live_sim/live have their own
+	// gates, e.g. the 14-day paper track record, not what this test is
+	// about), and paper automations for the same user share one portfolio
+	// regardless of strategy, so two different strategies avoid needing to
+	// juggle modes at all.
+	sort.Slice(strategies, func(i, j int) bool { return strategies[i].MinCapital < strategies[j].MinCapital })
+
+	deploy := func(strategyID string, minCapital float64) string {
+		var resp struct {
+			ID string `json:"id"`
+		}
+		w := testutil.DoJSON(t, r, http.MethodPost, "/api/automations", map[string]any{
+			"strategy_id": strategyID, "mode": "paper", "capital": minCapital,
+		}, tokenUser, &resp)
+		if w.Code != http.StatusCreated {
+			t.Fatalf("deploy: status = %d, want 201, body: %s", w.Code, w.Body.String())
+		}
+		return resp.ID
+	}
+	willBeHalted := deploy(strategies[0].ID, strategies[0].MinCapital)
+	willBePausedByUser := deploy(strategies[1].ID, strategies[1].MinCapital)
+
+	// The user pauses one themselves, deliberately, before any admin action.
+	wPause := testutil.DoJSON(t, r, http.MethodPatch, "/api/automations/"+willBePausedByUser+"/status",
+		map[string]string{"status": "paused"}, tokenUser, nil)
+	if wPause.Code != http.StatusOK {
+		t.Fatalf("user pause: status = %d, want 200, body: %s", wPause.Code, wPause.Body.String())
+	}
+
+	wHalt := testutil.DoJSON(t, r, http.MethodPost, "/api/admin/halt-automations", nil, tokenAdmin, nil)
+	if wHalt.Code != http.StatusOK {
+		t.Fatalf("halt-automations: status = %d, want 200, body: %s", wHalt.Code, wHalt.Body.String())
+	}
+
+	var afterHalt []struct {
+		ID     string `json:"id"`
+		Status string `json:"status"`
+	}
+	testutil.DoJSON(t, r, http.MethodGet, "/api/automations", nil, tokenUser, &afterHalt)
+	for _, a := range afterHalt {
+		if a.Status != "paused" {
+			t.Errorf("after halt-automations: automation %s status = %q, want paused", a.ID, a.Status)
+		}
+	}
+
+	var resumeResp struct {
+		Resumed int `json:"resumed"`
+	}
+	wResume := testutil.DoJSON(t, r, http.MethodPost, "/api/admin/resume-automations", nil, tokenAdmin, &resumeResp)
+	if wResume.Code != http.StatusOK {
+		t.Fatalf("resume-automations: status = %d, want 200, body: %s", wResume.Code, wResume.Body.String())
+	}
+	if resumeResp.Resumed != 1 {
+		t.Errorf("resume-automations resumed = %d, want exactly 1 (only the halted one, not the user-paused one)", resumeResp.Resumed)
+	}
+
+	var afterResume []struct {
+		ID     string `json:"id"`
+		Status string `json:"status"`
+	}
+	testutil.DoJSON(t, r, http.MethodGet, "/api/automations", nil, tokenUser, &afterResume)
+	for _, a := range afterResume {
+		switch a.ID {
+		case willBeHalted:
+			if a.Status != "running" {
+				t.Errorf("the platform-halted automation status = %q after resume-all, want running", a.Status)
+			}
+		case willBePausedByUser:
+			if a.Status != "paused" {
+				t.Errorf("the user-paused automation status = %q after resume-all, want still paused -- "+
+					"resume-all must never touch an automation the user paused themselves", a.Status)
+			}
+		}
 	}
 }
 

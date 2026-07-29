@@ -324,6 +324,13 @@ func (h *AutomationHandler) UpdateStatus(c *gin.Context) {
 	if req.Status == models.AutomationRunning {
 		updates["suspended_reason"] = ""
 	}
+	// This is always a deliberate, user-initiated status change (scoped to
+	// the owner above) -- clear the platform-halt marker regardless of
+	// which status they're changing to, so it never lingers stale once the
+	// user has taken their own action on this automation (see
+	// AdminHandler.ResumeAutomations, which only ever touches automations
+	// still carrying this marker).
+	updates["halted_by_admin_at"] = nil
 	if err := database.DB.Model(&models.Automation{}).Where("id = ?", auto.ID).Updates(updates).Error; err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to update status"})
 		return

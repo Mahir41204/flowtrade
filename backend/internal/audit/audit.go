@@ -31,20 +31,21 @@ import (
 // dashboards, so they're defined once here rather than typed as literals at
 // each call site.
 const (
-	ActionAdminHaltAutomations = "admin.automations.halt_all"
-	ActionAdminSEBIStatus      = "admin.strategy.sebi_status"
-	ActionAdminMinCapital      = "admin.strategy.min_capital"
-	ActionAdminKYCReview       = "admin.kyc.review"
-	ActionRiskSettingsUpdate   = "risk.settings.update"
-	ActionAutomationCapital    = "automation.capital.update"
-	ActionAutomationDelete     = "automation.delete"
-	ActionAutomationStatus     = "automation.status.update"
-	ActionBrokerDisconnect     = "broker.disconnect"
-	ActionAuthLogoutAll        = "auth.logout_all_sessions"
-	ActionAuthEmailVerified    = "auth.email.verified"
-	ActionAuthPasswordReset    = "auth.password.reset"
-	ActionAuthMFAEnabled       = "auth.mfa.enabled"
-	ActionAuthMFADisabled      = "auth.mfa.disabled"
+	ActionAdminHaltAutomations   = "admin.automations.halt_all"
+	ActionAdminResumeAutomations = "admin.automations.resume_all"
+	ActionAdminSEBIStatus        = "admin.strategy.sebi_status"
+	ActionAdminMinCapital        = "admin.strategy.min_capital"
+	ActionAdminKYCReview         = "admin.kyc.review"
+	ActionRiskSettingsUpdate     = "risk.settings.update"
+	ActionAutomationCapital      = "automation.capital.update"
+	ActionAutomationDelete       = "automation.delete"
+	ActionAutomationStatus       = "automation.status.update"
+	ActionBrokerDisconnect       = "broker.disconnect"
+	ActionAuthLogoutAll          = "auth.logout_all_sessions"
+	ActionAuthEmailVerified      = "auth.email.verified"
+	ActionAuthPasswordReset      = "auth.password.reset"
+	ActionAuthMFAEnabled         = "auth.mfa.enabled"
+	ActionAuthMFADisabled        = "auth.mfa.disabled"
 )
 
 // Entry is the caller-facing shape. Before/After take arbitrary values and

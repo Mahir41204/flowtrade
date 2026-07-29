@@ -358,6 +358,16 @@ type Automation struct {
 	// with no explanation and no way to resume it.
 	SuspendedReason string `gorm:"type:text" json:"suspended_reason"`
 
+	// HaltedByAdminAt marks that this automation's current "paused" status
+	// came from AdminHandler.HaltAutomations (the platform-wide emergency
+	// stop), not from the user pausing it themselves. Without this
+	// distinction, a "resume all" action to pair with halt-all would have
+	// no way to avoid also resuming automations a user deliberately paused
+	// on their own -- see AdminHandler.ResumeAutomations. Cleared whenever
+	// the automation's status changes away from "paused" for any reason
+	// (see AutomationHandler.UpdateStatus), so it never lingers stale.
+	HaltedByAdminAt *time.Time `json:"halted_by_admin_at"`
+
 	Strategy Strategy `gorm:"foreignKey:StrategyID" json:"strategies"` // Eager load
 }
 

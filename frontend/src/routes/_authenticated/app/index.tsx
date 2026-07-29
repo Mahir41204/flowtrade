@@ -18,6 +18,7 @@ import { AreaChart, Area, ResponsiveContainer, PieChart, Pie, Cell, Tooltip } fr
 import { LivePriceSpark } from "@/components/rf/charts";
 import { ArrowRight, Bot, ShieldCheck, TrendingUp, Star } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { cn } from "@/lib/utils";
 
 export const Route = createFileRoute("/_authenticated/app/")({
   component: Dashboard,
@@ -384,9 +385,23 @@ function Dashboard() {
                     to="/app/watchlist"
                     className="p-4 transition-colors hover:bg-surface-2"
                   >
-                    <div className="flex items-center gap-1.5">
-                      <Star className="h-3 w-3 fill-primary text-primary" />
-                      <p className="text-sm font-medium">{w.symbol}</p>
+                    <div className="flex items-center justify-between gap-1.5">
+                      <div className="flex items-center gap-1.5">
+                        <Star className="h-3 w-3 fill-primary text-primary" />
+                        <p className="text-sm font-medium">{w.symbol}</p>
+                      </div>
+                      {q && (
+                        <span
+                          className={cn(
+                            "rounded-full px-1.5 py-0.5 text-[10px]",
+                            q.source === "live"
+                              ? "bg-success/10 text-success"
+                              : "bg-muted text-muted-foreground",
+                          )}
+                        >
+                          {q.source === "live" ? "Live" : "Sim"}
+                        </span>
+                      )}
                     </div>
                     <p className="num mt-1 text-lg font-semibold">
                       {q ? `₹${q.price.toFixed(2)}` : "—"}

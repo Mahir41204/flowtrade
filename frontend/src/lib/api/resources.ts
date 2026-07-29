@@ -495,6 +495,9 @@ export const adminApi = {
     }),
   haltAutomations: () =>
     apiRequest<{ success: boolean }>("/api/admin/halt-automations", { method: "POST" }),
+  /** Pairs with haltAutomations -- resumes only what the platform-wide halt paused, never an automation a user paused themselves. */
+  resumeAutomations: () =>
+    apiRequest<{ success: boolean; resumed: number }>("/api/admin/resume-automations", { method: "POST" }),
 };
 
 export const marketApi = {
