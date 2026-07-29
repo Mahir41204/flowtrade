@@ -36,11 +36,66 @@ Metrics (Prometheus text format): `curl http://localhost:3000/metrics`.
 
 ### Production
 
-The backend is a single Go binary/container (`backend/Dockerfile`) — start
-it, point it at a reachable Postgres via `DATABASE_URL`, and it migrates
-its own schema on boot (`models.Migrate`, then `database.Backfill()` for
-any new columns that need populating on existing rows). There is no
-separate migration step to run by hand.
+**Current status:** frontend is live at https://flowtrade.wystone.tech
+(Cloudflare Worker + Custom Domain). Backend is built and configured but
+**not yet deployed** — Cloudflare Containers (what it deploys as) requires
+the Workers Paid plan, and this account is still on Free. Until that's
+upgraded, `https://api.flowtrade.wystone.tech` (already reserved in
+`cloudflare/backend/wrangler.jsonc`'s routes) won't resolve, and the live
+site's login/trading features won't work — the marketing/legal pages will,
+since those are fully static.
+
+To finish the backend deploy once the account is on Workers Paid
+(https://dash.cloudflare.com/?to=/:account/workers/plans, ~$5/mo covers a
+`lite` container instance running continuously — see the cost breakdown
+in this session's own reasoning, no other config changes needed):
+
+```bash
+cd cloudflare/backend
+npx wrangler deploy
+```
+
+Secrets (`DATABASE_URL`, `JWT_SECRET`, `CREDENTIAL_ENCRYPTION_KEY`) are
+already set on the `flowtrade-backend` Worker via `wrangler secret bulk`.
+A local copy of record lives at `backend/.env.production` (gitignored —
+never commit it). It points at a Supabase Postgres project via the
+**Supavisor pooler** (`aws-1-ap-northeast-2.pooler.supabase.com:5432`),
+not the direct `db.<ref>.supabase.co` host — that one is IPv6-only and
+won't resolve from most IPv4-only environments, Cloudflare included.
+
+Deliberately **not** configured yet, so a fresh deploy can't place a real
+broker order or send real email until someone decides to turn those on:
+- `MOTILAL_APP_KEY`/`MOTILAL_APP_SECRET`/`MOTILAL_ENVIRONMENT`/
+  `MO_CLIENT_IP`/`MO_CLIENT_DEVICE_ID` — real Motilal Oswal credentials
+  already exist in the *local dev* `backend/.env` (with
+  `MOTILAL_ENVIRONMENT=production`, i.e. real money). Don't copy those
+  into the production secrets without deciding that on purpose — every
+  visitor who connects a broker and enables live trading on the public
+  site would be placing real orders through them.
+- `SMTP_*` — unset means verification/password-reset emails silently
+  no-op, and unlike dev there's no `dev_link` fallback in production (see
+  `auth.go`'s `devLinkForResponse`). New user registration is blocked at
+  the verify-email step until this is set and the Worker is redeployed
+  (`wrangler secret put SMTP_HOST`, etc., then `wrangler deploy` again).
+
+Redeploying after a code change:
+```bash
+# Frontend
+cd frontend && VITE_API_BASE_URL=https://api.flowtrade.wystone.tech npm run build && npx wrangler deploy
+
+# Backend (once Workers Paid is active)
+cd cloudflare/backend && npx wrangler deploy
+```
+
+---
+
+For any other Go-binary/container host (Render, Fly, AWS, bare
+`docker run`, etc.) instead of Cloudflare Containers: it's a single Go
+binary/container (`backend/Dockerfile`) — start it, point it at a
+reachable Postgres via `DATABASE_URL`, and it migrates its own schema on
+boot (`models.Migrate`, then `database.Backfill()` for any new columns
+that need populating on existing rows). There is no separate migration
+step to run by hand.
 
 Graceful shutdown: the process traps `SIGTERM`/`SIGINT`, stops accepting
 new HTTP connections, waits up to 30s for in-flight requests to finish,
