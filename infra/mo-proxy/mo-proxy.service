@@ -1,0 +1,19 @@
+[Unit]
+Description=mo-proxy -- scoped HTTP CONNECT relay for Motilal Oswal API calls
+After=network.target
+
+[Service]
+Type=simple
+EnvironmentFile=/etc/mo-proxy.env
+ExecStart=/opt/mo-proxy/mo-proxy-linux-amd64
+Restart=on-failure
+RestartSec=5
+User=mo-proxy
+Group=mo-proxy
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

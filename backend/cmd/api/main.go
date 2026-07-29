@@ -76,6 +76,7 @@ func main() {
 		Environment:    config.AppConfig.MotilalEnvironment,
 		ClientIP:       config.AppConfig.MOClientIP,
 		ClientDeviceID: config.AppConfig.MOClientDeviceID,
+		ProxyURL:       config.AppConfig.MotilalProxyURL,
 	}))
 
 	// 5. Start the simulation engine now that the database is ready.

@@ -66,6 +66,14 @@ type Config struct {
 	// startup check in LoadConfig.
 	MOClientIP       string `mapstructure:"MO_CLIENT_IP"`
 	MOClientDeviceID string `mapstructure:"MO_CLIENT_DEVICE_ID"`
+	// MotilalProxyURL, if set, routes MO API traffic through an HTTP CONNECT
+	// proxy instead of dialing openapi.motilaloswal.com directly -- see
+	// motilaloswal.Config.ProxyURL's doc comment for why this exists
+	// (giving a host with no static outbound IP a fixed source address for
+	// MO_CLIENT_IP to actually describe correctly). Format:
+	// "http://user:token@host:port". Optional -- empty means dial direct,
+	// unchanged from before this existed.
+	MotilalProxyURL string `mapstructure:"MOTILAL_PROXY_URL"`
 
 	// MarketFeedEnabled turns the background bar collector on/off (see
 	// internal/marketfeed). Defaults on -- charts read from the bars it
@@ -194,7 +202,7 @@ func LoadConfig() {
 		"JWT_SECRET", "DATABASE_URL",
 		"TWELVE_DATA_API_KEY",
 		"MOTILAL_APP_KEY", "MOTILAL_APP_SECRET", "MOTILAL_ENVIRONMENT",
-		"MO_CLIENT_IP", "MO_CLIENT_DEVICE_ID",
+		"MO_CLIENT_IP", "MO_CLIENT_DEVICE_ID", "MOTILAL_PROXY_URL",
 		"CREDENTIAL_ENCRYPTION_KEY",
 		"SMTP_HOST", "SMTP_USERNAME", "SMTP_PASSWORD", "SMTP_FROM",
 		"PUBLIC_APP_URL",

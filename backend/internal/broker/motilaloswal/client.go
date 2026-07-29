@@ -33,6 +33,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -59,6 +60,17 @@ type Config struct {
 	// on the honest placeholder these fall back to.
 	ClientIP       string
 	ClientDeviceID string
+	// ProxyURL, if set, routes every request this client makes through an
+	// HTTP CONNECT proxy instead of dialing openapi.motilaloswal.com
+	// directly -- e.g. "http://user:token@1.2.3.4:8443". This exists
+	// specifically so a deployment on a host with no static outbound IP
+	// (Cloudflare Containers, Render's free/default tier) can still present
+	// a fixed, MO_CLIENT_IP-matching source address: MO's own API traffic
+	// alone routes through a small dedicated relay with a real static IP,
+	// while every other outbound call this app makes (Supabase, Yahoo
+	// Finance) stays direct. Empty means dial MO directly, same as before
+	// this field existed.
+	ProxyURL string
 }
 
 // Client is the Motilal Oswal HTTP client. It holds no per-user state --
@@ -86,10 +98,23 @@ func New(cfg Config) *Client {
 	if strings.EqualFold(cfg.Environment, "production") {
 		baseURL = baseURLProduction
 	}
+	httpClient := &http.Client{Timeout: 15 * time.Second}
+	if cfg.ProxyURL != "" {
+		proxyURL, err := url.Parse(cfg.ProxyURL)
+		if err != nil {
+			// Same posture as the MO_CLIENT_IP fail-fast this pairs with --
+			// a malformed proxy URL silently falling back to a direct
+			// connection would defeat the whole reason ProxyURL was set in
+			// the first place (presenting a specific, allowlisted IP to
+			// MO), so this is loud rather than a warning.
+			zap.L().Fatal("motilaloswal: MOTILAL_PROXY_URL is set but not a valid URL", zap.Error(err))
+		}
+		httpClient.Transport = &http.Transport{Proxy: http.ProxyURL(proxyURL)}
+	}
 	return &Client{
 		cfg:        cfg,
 		baseURL:    baseURL,
-		httpClient: &http.Client{Timeout: 15 * time.Second},
+		httpClient: httpClient,
 		scripBy:    make(map[string]scripEntry),
 	}
 }

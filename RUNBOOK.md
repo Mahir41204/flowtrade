@@ -72,22 +72,24 @@ won't resolve from most IPv4-only environments (confirmed against this
 session's own sandboxed environment). Migrations + all 22 strategies
 already ran successfully against it.
 
-**Motilal Oswal — injected, still can't boot**: at the user's explicit
-request, real production `MOTILAL_APP_KEY`/`MOTILAL_APP_SECRET`/
-`MOTILAL_ENVIRONMENT=production` are in `backend/.env.production` (and
-already set as Cloudflare Worker secrets/vars) and `MO_CLIENT_DEVICE_ID`
-was freshly generated (safe — it's an arbitrary stable identifier per
-`config.go`'s doc comment, not tied to real hardware). **`MO_CLIENT_IP` is
-still blank** — the app hard-refuses to boot with
-`MOTILAL_ENVIRONMENT=production` and this unset (a real-money safety
-check). Neither hosting path has an out-of-the-box static outbound IP:
-Cloudflare Containers doesn't document one at all; Render's free/default
-tier uses shared per-region IP ranges, with a real fixed IP only via its
-paid "dedicated outbound IPs" add-on. Needs a decision: treat this field
-as non-network-enforced metadata and use a labeled placeholder, get
-Render's dedicated-IP add-on, or confirm a specific IP already registered
-with MO some other way — see this session's own back-and-forth with the
-user for the options as presented.
+**Motilal Oswal — live, via a dedicated static-IP relay.** Real production
+`MOTILAL_APP_KEY`/`MOTILAL_APP_SECRET`/`MOTILAL_ENVIRONMENT=production`,
+`MO_CLIENT_DEVICE_ID` (freshly generated — arbitrary stable identifier,
+not tied to real hardware), and `MO_CLIENT_IP=3.111.160.237` are all set
+on the Render service. Since Render's free/default tier has no static
+outbound IP of its own, MO API traffic specifically (not the rest of the
+app) is routed through **`infra/mo-proxy/`** — a ~150-line scoped HTTP
+CONNECT proxy running as a systemd service on a dedicated AWS Lightsail
+"Nano" instance (`ruleforge-mo-api`, `ap-south-1`/Mumbai) that already
+existed with a static IP attached (created 2026-07-23, predates this
+deploy effort). The proxy only relays to MO's two documented API hosts
+(`openapi.motilaloswal.com`/`openapi.motilaloswaluat.com`) and requires a
+shared-secret `Proxy-Authorization` header — verified directly (allowed
+host tunnels through, disallowed host gets 403, bad auth gets 407) before
+wiring it in. `MOTILAL_PROXY_URL` (backend env var) points the Go
+client's HTTP transport at it; see `motilaloswal.Config.ProxyURL`'s doc
+comment and `infra/mo-proxy/README.md` for the full deploy/redeploy
+steps and firewall setup. `STATIC_IP_CONFIRMED=true` now, accurately.
 
 - `SMTP_*` — unset means verification/password-reset emails silently
   no-op, and unlike dev there's no `dev_link` fallback in production (see
