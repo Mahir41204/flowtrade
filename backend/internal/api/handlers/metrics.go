@@ -1,0 +1,76 @@
+package handlers
+
+import (
+	"fmt"
+	"net/http"
+	"runtime"
+	"strings"
+	"time"
+
+	"ruleforge/internal/database"
+	"ruleforge/internal/models"
+	"ruleforge/internal/risk"
+
+	"github.com/gin-gonic/gin"
+)
+
+// Metrics exposes a Prometheus text-exposition-format scrape endpoint over
+// the same operational data GetSystemStats already computes for the admin
+// System tab (see that handler's doc comment in admin.go for why every
+// field here is a real measurement, not a placeholder) -- this just adds a
+// scrapeable format alongside the existing JSON one, it doesn't add new
+// data collection.
+//
+// Deliberately unauthenticated, like /health: Prometheus scrape configs
+// don't carry this app's bearer tokens by default, and adding scrape-token
+// auth is out of scope for a Phase 0 single-instance deployment. Because
+// this reveals order volume and DB pool occupancy, restrict network access
+// to this path (reverse proxy allowlist or firewall rule limiting it to the
+// scrape network) in any deployment reachable from outside a trusted
+// network -- see RUNBOOK.md.
+func Metrics(c *gin.Context) {
+	var pendingOrders int64
+	var rejected24h int64
+	since := time.Now().Add(-24 * time.Hour)
+	database.DB.Model(&models.Order{}).Where("status = ?", "pending").Count(&pendingOrders)
+	database.DB.Model(&models.Order{}).Where("status = ? AND created_at >= ?", "rejected", since).Count(&rejected24h)
+
+	var mem runtime.MemStats
+	runtime.ReadMemStats(&mem)
+
+	var dbOpen, dbIdle int
+	if sqlDB, err := database.DB.DB(); err == nil && sqlDB != nil {
+		stats := sqlDB.Stats()
+		dbOpen, dbIdle = stats.OpenConnections, stats.Idle
+	}
+
+	marketOpenBool, _ := risk.IsMarketOpen(time.Now())
+	marketOpen := 0
+	if marketOpenBool {
+		marketOpen = 1
+	}
+
+	var b strings.Builder
+	metric := func(name, help, typ string, value float64) {
+		fmt.Fprintf(&b, "# HELP %s %s\n# TYPE %s %s\n%s %v\n", name, help, name, typ, name, value)
+	}
+
+	metric("ruleforge_uptime_seconds", "Seconds since this process started.", "counter",
+		time.Since(processStartedAt).Seconds())
+	metric("ruleforge_memory_alloc_bytes", "Currently allocated heap memory.", "gauge",
+		float64(mem.Alloc))
+	metric("ruleforge_goroutines", "Current number of goroutines.", "gauge",
+		float64(runtime.NumGoroutine()))
+	metric("ruleforge_db_open_connections", "Open DB pool connections.", "gauge",
+		float64(dbOpen))
+	metric("ruleforge_db_idle_connections", "Idle DB pool connections.", "gauge",
+		float64(dbIdle))
+	metric("ruleforge_orders_pending", "Orders currently in pending status.", "gauge",
+		float64(pendingOrders))
+	metric("ruleforge_orders_rejected_24h", "Orders rejected in the last 24 hours.", "gauge",
+		float64(rejected24h))
+	metric("ruleforge_market_open", "Whether the NSE cash session is open right now (1) or not (0).", "gauge",
+		float64(marketOpen))
+
+	c.Data(http.StatusOK, "text/plain; version=0.0.4; charset=utf-8", []byte(b.String()))
+}

@@ -12,6 +12,9 @@ func SetupRoutes(r *gin.Engine) {
 	r.GET("/health", func(c *gin.Context) {
 		c.JSON(200, gin.H{"status": "ok", "runtime": false})
 	})
+	// Prometheus scrape endpoint -- see handlers.Metrics's doc comment for
+	// why this is unauthenticated and what to restrict at the network level.
+	r.GET("/metrics", handlers.Metrics)
 
 	apiGroup := r.Group("/api")
 	{

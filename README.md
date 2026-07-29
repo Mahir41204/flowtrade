@@ -203,3 +203,11 @@ variable). The frontend and backend each have their own -- see
 - Adding a new package to either side: `npm install <pkg> --workspace
   frontend` for the frontend, or `cd backend && go get <pkg>` for the
   backend.
+
+## Operations
+
+See [`RUNBOOK.md`](RUNBOOK.md) for start/stop commands, required
+environment variables, backup/restore, the health and `/metrics`
+endpoints, and an incident checklist (kill switch, platform-wide halt,
+reconciliation drift). CI (`.github/workflows/ci.yml`) runs backend
+build/vet/test and frontend typecheck/test/build on every push and PR.
