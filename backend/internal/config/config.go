@@ -127,6 +127,20 @@ type Config struct {
 	// confirming this before deploying live is on the operator. Defaults
 	// false; set explicitly once actually confirmed.
 	StaticIPConfirmed bool `mapstructure:"STATIC_IP_CONFIRMED"`
+
+	// EarlyAccessMode restricts Register/Login to a single owner email plus
+	// anyone already holding the "admin" role -- everyone else gets a
+	// friendly "still in development" response instead of a real account or
+	// session (see handlers.AuthHandler's earlyAccessGate). Their email is
+	// still recorded (models.WaitlistSignup) so there's something to follow
+	// up with once real signups open. Defaults off: existing tests and local
+	// dev register arbitrary emails and must keep working unless this is
+	// explicitly turned on for a specific deployment.
+	EarlyAccessMode bool `mapstructure:"EARLY_ACCESS_MODE"`
+	// EarlyAccessOwnerEmail is the one non-admin address allowed through
+	// while EarlyAccessMode is on. Compared case-insensitively against the
+	// same normalized form Register/Login already use (auth.NormalizeEmail).
+	EarlyAccessOwnerEmail string `mapstructure:"EARLY_ACCESS_OWNER_EMAIL"`
 }
 
 var AppConfig Config
@@ -159,6 +173,7 @@ func LoadConfig() {
 	viper.SetDefault("MARKET_FEED_INTRADAY_INTERVAL", "5min")
 	viper.SetDefault("STATIC_IP_CONFIRMED", false)
 	viper.SetDefault("SMTP_PORT", 587)
+	viper.SetDefault("EARLY_ACCESS_MODE", false)
 
 	// Every key below has no meaningful default, so unlike the SetDefault
 	// keys above, AutomaticEnv alone won't make Unmarshal see them -- viper
@@ -183,6 +198,7 @@ func LoadConfig() {
 		"CREDENTIAL_ENCRYPTION_KEY",
 		"SMTP_HOST", "SMTP_USERNAME", "SMTP_PASSWORD", "SMTP_FROM",
 		"PUBLIC_APP_URL",
+		"EARLY_ACCESS_OWNER_EMAIL",
 	} {
 		_ = viper.BindEnv(key)
 	}
@@ -257,5 +273,16 @@ func LoadConfig() {
 		zap.L().Warn("DATABASE_URL is not set -- using the default local docker-compose Postgres. " +
 			"Set DATABASE_URL in .env to point at a different database.")
 		AppConfig.DatabaseURL = "postgres://flowtrade:flowtrade_dev_only@postgres:5432/flowtrade?sslmode=disable"
+	}
+
+	AppConfig.EarlyAccessOwnerEmail = strings.ToLower(strings.TrimSpace(AppConfig.EarlyAccessOwnerEmail))
+	if AppConfig.EarlyAccessMode {
+		if AppConfig.EarlyAccessOwnerEmail == "" {
+			zap.L().Warn("EARLY_ACCESS_MODE is on but EARLY_ACCESS_OWNER_EMAIL is not set -- " +
+				"only accounts already holding the admin role will be able to log in.")
+		} else {
+			zap.L().Info("EARLY_ACCESS_MODE is on -- Register/Login are restricted to the owner email and admins",
+				zap.String("owner_email", AppConfig.EarlyAccessOwnerEmail))
+		}
 	}
 }

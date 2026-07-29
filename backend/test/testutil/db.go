@@ -142,6 +142,22 @@ func RequireCredentialEncryptionKey(t *testing.T) {
 	t.Cleanup(func() { config.AppConfig.CredentialEncryptionKey = prev })
 }
 
+// EnableEarlyAccess turns on config.AppConfig.EarlyAccessMode with the given
+// owner email for the duration of one test, restoring both to their prior
+// values on cleanup so this can't leak into an unrelated test that expects
+// arbitrary emails to register/login freely.
+func EnableEarlyAccess(t *testing.T, ownerEmail string) {
+	t.Helper()
+	prevMode := config.AppConfig.EarlyAccessMode
+	prevEmail := config.AppConfig.EarlyAccessOwnerEmail
+	config.AppConfig.EarlyAccessMode = true
+	config.AppConfig.EarlyAccessOwnerEmail = ownerEmail
+	t.Cleanup(func() {
+		config.AppConfig.EarlyAccessMode = prevMode
+		config.AppConfig.EarlyAccessOwnerEmail = prevEmail
+	})
+}
+
 // CurrentTOTPCode computes the current 6-digit TOTP code for a base32
 // secret, for tests that need to complete an MFA challenge without a real
 // authenticator app.
@@ -175,6 +191,7 @@ var tablesInDependencyOrder = []string{
 	"user_roles",
 	"profiles",
 	"users",
+	"waitlist_signups",
 }
 
 // TruncateAll clears every table this test suite touches. Using TRUNCATE

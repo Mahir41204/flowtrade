@@ -18,6 +18,7 @@ import (
 	"github.com/google/uuid"
 	"go.uber.org/zap"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 type AuthHandler struct{}
@@ -136,6 +137,58 @@ func roleFor(userID uuid.UUID) string {
 	return role.Role
 }
 
+// earlyAccessAllowed reports whether email/role may use Register/Login while
+// config.AppConfig.EarlyAccessMode is on. Always true when the gate itself
+// is off. role is irrelevant for Register (a brand-new account has none
+// yet) -- callers there pass "".
+func earlyAccessAllowed(email, role string) bool {
+	if !config.AppConfig.EarlyAccessMode {
+		return true
+	}
+	if config.AppConfig.EarlyAccessOwnerEmail != "" && email == config.AppConfig.EarlyAccessOwnerEmail {
+		return true
+	}
+	return role == "admin"
+}
+
+// recordWaitlistSignup upserts a WaitlistSignup row -- one row per email
+// regardless of how many times they try, bumping AttemptCount/LastAttemptAt
+// on repeats rather than growing the table unbounded. Best-effort: a failure
+// here must never be the reason a blocked caller doesn't get the friendly
+// response, so callers ignore the error (logged, not surfaced).
+func recordWaitlistSignup(email, source string) {
+	now := time.Now()
+	err := database.DB.Clauses(clause.OnConflict{
+		Columns: []clause.Column{{Name: "email"}},
+		DoUpdates: clause.Assignments(map[string]any{
+			// Table-qualified: Postgres's ON CONFLICT DO UPDATE SET sees
+			// both the existing row and the proposed (excluded) row in
+			// scope, so an unqualified "attempt_count" is ambiguous --
+			// verified directly against Postgres (ERROR: column reference
+			// "attempt_count" is ambiguous) before landing on this form.
+			"attempt_count":   gorm.Expr("waitlist_signups.attempt_count + 1"),
+			"last_attempt_at": now,
+		}),
+	}).Create(&models.WaitlistSignup{
+		ID: uuid.New(), Email: email, Source: source, AttemptCount: 1,
+		CreatedAt: now, LastAttemptAt: now,
+	}).Error
+	if err != nil {
+		zap.L().Warn("Failed to record waitlist signup", zap.Error(err))
+	}
+}
+
+// earlyAccessResponse is the message shown to anyone the gate blocks --
+// deliberately warm rather than a bare 403, since these are exactly the
+// people the product wants back once real signups open.
+func earlyAccessResponse() gin.H {
+	return gin.H{
+		"error": "FlowTrade is still in development. We'd love to have you as one of our first customers -- " +
+			"we've noted your interest and will be in touch when signups open.",
+		"code": "early_access_only",
+	}
+}
+
 // devLinkForResponse surfaces an emailed link directly in the API response,
 // but ONLY outside production (same isProd gate as the dev JWT-secret
 // fallback below). Local development and the integration test suite have no
@@ -162,16 +215,25 @@ func (h *AuthHandler) Register(c *gin.Context) {
 		return
 	}
 
+	// Normalized before both the insert and every later lookup, so casing
+	// can't produce duplicate accounts on one address -- see auth.NormalizeEmail.
+	email := auth.NormalizeEmail(req.Email)
+
+	// Gate checked before any real work (password hashing, DB writes) --
+	// a brand-new registration has no role yet, so only the configured
+	// owner email can pass here; see earlyAccessAllowed's doc comment.
+	if !earlyAccessAllowed(email, "") {
+		recordWaitlistSignup(email, "register")
+		c.JSON(http.StatusForbidden, earlyAccessResponse())
+		return
+	}
+
 	hash, err := auth.HashPassword(req.Password)
 	if err != nil {
 		zap.L().Error("Failed to hash password", zap.Error(err))
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "internal server error"})
 		return
 	}
-
-	// Normalized before both the insert and every later lookup, so casing
-	// can't produce duplicate accounts on one address -- see auth.NormalizeEmail.
-	email := auth.NormalizeEmail(req.Email)
 
 	rawVerifyToken, verifyHash, err := auth.GenerateOpaqueToken()
 	if err != nil {
@@ -278,6 +340,16 @@ func (h *AuthHandler) Login(c *gin.Context) {
 
 	if !auth.CheckPassword(req.Password, user.PasswordHash) {
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "invalid credentials"})
+		return
+	}
+
+	// Same reasoning as the email-verification check just below: only
+	// checked once the password is known-correct, so a wrong-password
+	// attempt on a non-allowed account still gets a plain "invalid
+	// credentials" rather than confirming the account exists at all.
+	if !earlyAccessAllowed(user.Email, roleFor(user.ID)) {
+		recordWaitlistSignup(user.Email, "login")
+		c.JSON(http.StatusForbidden, earlyAccessResponse())
 		return
 	}
 

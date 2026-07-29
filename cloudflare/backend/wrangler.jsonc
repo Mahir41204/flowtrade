@@ -32,15 +32,25 @@
   // container's 5-minute sleepAfter window.
   "triggers": { "crons": ["* * * * *"] },
 
-  // Non-secret config -- DATABASE_URL/JWT_SECRET/CREDENTIAL_ENCRYPTION_KEY
-  // are set via `wrangler secret put` instead (see deploy notes), and
-  // reach the container the same way these do (through envVars in
-  // src/index.ts, which reads everything off `env`).
+  // Non-secret config -- DATABASE_URL/JWT_SECRET/CREDENTIAL_ENCRYPTION_KEY/
+  // MOTILAL_APP_KEY/MOTILAL_APP_SECRET are set via `wrangler secret put`
+  // instead (see RUNBOOK.md), and reach the container the same way these
+  // do (through envVars in src/index.ts, which reads everything off `env`).
+  //
+  // MO_CLIENT_IP is deliberately absent -- the Go app refuses to boot with
+  // MOTILAL_ENVIRONMENT=production and this unset (internal/config/
+  // config.go's motilalInProd check), and Cloudflare Containers has no
+  // documented static/predictable outbound IP to put here truthfully. Add
+  // it once there's a real answer (see RUNBOOK.md).
   "vars": {
     "PORT": "3000",
     "ENVIRONMENT": "production",
     "CORS_ALLOWED_ORIGINS": "https://flowtrade.wystone.tech",
     "PUBLIC_APP_URL": "https://flowtrade.wystone.tech",
-    "STATIC_IP_CONFIRMED": "false"
+    "STATIC_IP_CONFIRMED": "false",
+    "MOTILAL_ENVIRONMENT": "production",
+    "MO_CLIENT_DEVICE_ID": "a2381cdd4ba4f8c474ed7c52f1751fc2",
+    "EARLY_ACCESS_MODE": "true",
+    "EARLY_ACCESS_OWNER_EMAIL": "pmahir2004@gmail.com"
   }
 }

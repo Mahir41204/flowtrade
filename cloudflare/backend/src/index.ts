@@ -29,10 +29,12 @@ export class FlowTradeBackend extends Container {
 
   // Worker vars (wrangler.jsonc `vars`) and secrets (`wrangler secret put`)
   // both land on `env` -- this is how they reach the Go process's actual
-  // environment inside the container. Anything not listed here (MOTILAL_*,
-  // SMTP_*) is simply absent from the container's env, which the Go app
-  // already handles gracefully (broker/email features no-op or stay
-  // disabled rather than erroring -- see backend/internal/config/config.go).
+  // environment inside the container. Anything not listed here (SMTP_*,
+  // MO_CLIENT_IP) is simply absent from the container's env, which the Go
+  // app already handles gracefully (email features no-op; MO_CLIENT_IP
+  // unset + MOTILAL_ENVIRONMENT=production makes the app refuse to boot on
+  // purpose -- see backend/internal/config/config.go's motilalInProd check
+  // and RUNBOOK.md).
   envVars = {
     PORT: env.PORT,
     ENVIRONMENT: env.ENVIRONMENT,
@@ -42,6 +44,12 @@ export class FlowTradeBackend extends Container {
     DATABASE_URL: env.DATABASE_URL,
     JWT_SECRET: env.JWT_SECRET,
     CREDENTIAL_ENCRYPTION_KEY: env.CREDENTIAL_ENCRYPTION_KEY,
+    MOTILAL_APP_KEY: env.MOTILAL_APP_KEY,
+    MOTILAL_APP_SECRET: env.MOTILAL_APP_SECRET,
+    MOTILAL_ENVIRONMENT: env.MOTILAL_ENVIRONMENT,
+    MO_CLIENT_DEVICE_ID: env.MO_CLIENT_DEVICE_ID,
+    EARLY_ACCESS_MODE: env.EARLY_ACCESS_MODE,
+    EARLY_ACCESS_OWNER_EMAIL: env.EARLY_ACCESS_OWNER_EMAIL,
   };
 
   override onStart() {

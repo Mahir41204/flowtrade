@@ -78,6 +78,19 @@ broker order or send real email until someone decides to turn those on:
   the verify-email step until this is set and the Worker is redeployed
   (`wrangler secret put SMTP_HOST`, etc., then `wrangler deploy` again).
 
+**Early access gate**: `EARLY_ACCESS_MODE=true` + `EARLY_ACCESS_OWNER_EMAIL`
+restrict `Register`/`Login` to that one email plus any account already
+holding the `admin` role — everyone else gets a friendly "still in
+development, we'd love to have you as an early customer" response (no real
+account, no session) and their email lands in the `waitlist_signups` table
+(`Source` is `"register"` or `"login"`, `AttemptCount`/`LastAttemptAt` track
+repeats via upsert rather than growing unbounded). Query the waitlist
+directly against Supabase — there's no admin UI for it yet. Turn the gate
+off by unsetting `EARLY_ACCESS_MODE` (or setting it to `false`) and
+redeploying; nothing about it is one-way. See
+`internal/config/config.go`'s `EarlyAccessMode` doc comment and
+`handlers.AuthHandler`'s `earlyAccessAllowed`/`recordWaitlistSignup`.
+
 Redeploying after a code change:
 ```bash
 # Frontend

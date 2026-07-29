@@ -770,6 +770,24 @@ type WatchlistItem struct {
 	CreatedAt time.Time `gorm:"default:now();not null" json:"created_at"`
 }
 
+// WaitlistSignup records interest from anyone who hit the Register/Login
+// early-access gate (see config.Config.EarlyAccessMode and
+// handlers.AuthHandler's earlyAccessGate) while the app is restricted to a
+// single owner email plus admins. Append-only by convention -- there's no
+// UpdatedAt and nothing ever updates or deletes a row -- but not a genuine
+// financial/audit record in CLAUDE.md's sense, so a duplicate signup just
+// overwrites LastAttemptAt via upsert rather than growing a new row per
+// attempt.
+type WaitlistSignup struct {
+	ID    uuid.UUID `gorm:"type:uuid;primaryKey;default:gen_random_uuid()" json:"id"`
+	Email string    `gorm:"type:text;uniqueIndex;not null" json:"email"`
+	// Source is "register" or "login" -- which gate they hit.
+	Source        string    `gorm:"type:text;not null" json:"source"`
+	AttemptCount  int       `gorm:"not null;default:1" json:"attempt_count"`
+	CreatedAt     time.Time `gorm:"default:now();not null" json:"created_at"`
+	LastAttemptAt time.Time `gorm:"default:now();not null" json:"last_attempt_at"`
+}
+
 // Migrate will auto migrate all tables
 func Migrate(db *gorm.DB) error {
 	return db.AutoMigrate(
@@ -799,5 +817,6 @@ func Migrate(db *gorm.DB) error {
 		&BacktestRun{},
 		&BacktestWindowResult{},
 		&AuditLog{},
+		&WaitlistSignup{},
 	)
 }

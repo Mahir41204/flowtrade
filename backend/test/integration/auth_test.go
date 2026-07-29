@@ -5,6 +5,8 @@ import (
 	"net/url"
 	"testing"
 
+	"flowtrade/internal/database"
+	"flowtrade/internal/models"
 	"flowtrade/test/testutil"
 
 	"github.com/gin-gonic/gin"
@@ -487,5 +489,140 @@ func TestProtectedRouteRejectsGarbageToken(t *testing.T) {
 	w := testutil.DoJSON(t, r, http.MethodGet, "/api/me", nil, "not-a-real-token", nil)
 	if w.Code != http.StatusUnauthorized {
 		t.Errorf("status = %d, want 401 with a garbage bearer token", w.Code)
+	}
+}
+
+// Split into three focused tests rather than one long one for the same
+// reason TestRegisterAndVerifyFlow/TestLoginFlow/TestRefreshFlow are split
+// (see their own doc history) -- each testutil.NewRouter() call gets its own
+// independent rate limiter instance, so keeping each test's auth-group call
+// count well under the 10/minute limit (see routes.go) means splitting by
+// scenario, not cramming everything behind one router.
+
+// TestEarlyAccessGateBlocksNewRegistration covers a brand-new, non-owner
+// registration attempt while config.EarlyAccessMode is on: no real account
+// is created, and the email lands in waitlist_signups instead.
+func TestEarlyAccessGateBlocksNewRegistration(t *testing.T) {
+	testutil.RequireDB(t)
+	r := testutil.NewRouter()
+	testutil.EnableEarlyAccess(t, "owner-new-reg@example.com")
+
+	var blockedResp struct {
+		Error string `json:"error"`
+		Code  string `json:"code"`
+	}
+	w := testutil.DoJSON(t, r, http.MethodPost, "/api/auth/register", map[string]string{
+		"email": "hopeful@example.com", "password": "correct-horse-battery-staple",
+	}, "", &blockedResp)
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("register(non-owner) with early access on: status = %d, want 403, body: %s", w.Code, w.Body.String())
+	}
+	if blockedResp.Code != "early_access_only" {
+		t.Errorf("register(non-owner) code = %q, want early_access_only", blockedResp.Code)
+	}
+
+	var blockedUser models.User
+	if err := database.DB.Where("email = ?", "hopeful@example.com").First(&blockedUser).Error; err == nil {
+		t.Error("register(non-owner) with early access on must not create a real account")
+	}
+
+	var signup models.WaitlistSignup
+	if err := database.DB.Where("email = ?", "hopeful@example.com").First(&signup).Error; err != nil {
+		t.Fatalf("expected a waitlist_signups row for the blocked register attempt, got error: %v", err)
+	}
+	if signup.Source != "register" {
+		t.Errorf("waitlist signup source = %q, want register", signup.Source)
+	}
+	if signup.AttemptCount != 1 {
+		t.Errorf("waitlist signup attempt_count = %d, want 1", signup.AttemptCount)
+	}
+}
+
+// TestEarlyAccessGateBlocksExistingAccountLogin covers a non-owner account
+// that already existed before the gate was turned on: it must still be
+// blocked at Login (not grandfathered in), and repeated attempts update the
+// same waitlist_signups row's attempt_count rather than duplicating it.
+func TestEarlyAccessGateBlocksExistingAccountLogin(t *testing.T) {
+	testutil.RequireDB(t)
+	r := testutil.NewRouter()
+
+	// Created before the gate goes on -- otherwise Register itself would be
+	// the thing blocked, not what this test is about.
+	registerAndVerify(t, r, "existing-outsider@example.com", "correct-horse-battery-staple")
+	testutil.EnableEarlyAccess(t, "owner-existing-login@example.com")
+
+	var blockedResp struct {
+		Error string `json:"error"`
+		Code  string `json:"code"`
+	}
+	w := testutil.DoJSON(t, r, http.MethodPost, "/api/auth/login", map[string]string{
+		"email": "existing-outsider@example.com", "password": "correct-horse-battery-staple",
+	}, "", &blockedResp)
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("login(existing non-owner) with early access on: status = %d, want 403, body: %s", w.Code, w.Body.String())
+	}
+	if blockedResp.Code != "early_access_only" {
+		t.Errorf("login(existing non-owner) code = %q, want early_access_only", blockedResp.Code)
+	}
+
+	var signup models.WaitlistSignup
+	if err := database.DB.Where("email = ?", "existing-outsider@example.com").First(&signup).Error; err != nil {
+		t.Fatalf("expected a waitlist_signups row for the blocked login attempt, got error: %v", err)
+	}
+	if signup.Source != "login" {
+		t.Errorf("waitlist signup source = %q, want login", signup.Source)
+	}
+
+	// A second blocked attempt updates the existing row rather than erroring
+	// or creating a duplicate.
+	testutil.DoJSON(t, r, http.MethodPost, "/api/auth/login", map[string]string{
+		"email": "existing-outsider@example.com", "password": "correct-horse-battery-staple",
+	}, "", nil)
+	var afterSecondAttempt models.WaitlistSignup
+	if err := database.DB.Where("email = ?", "existing-outsider@example.com").First(&afterSecondAttempt).Error; err != nil {
+		t.Fatalf("waitlist signup lookup after second attempt: %v", err)
+	}
+	if afterSecondAttempt.AttemptCount != 2 {
+		t.Errorf("attempt_count after 2 blocked attempts = %d, want 2", afterSecondAttempt.AttemptCount)
+	}
+}
+
+// TestEarlyAccessGateAllowsOwnerAndAdmin covers the two identities the gate
+// exists to let through: the configured owner email, and any admin --
+// admin setup happens before the gate goes on for the same reason as in
+// TestEarlyAccessGateBlocksExistingAccountLogin.
+func TestEarlyAccessGateAllowsOwnerAndAdmin(t *testing.T) {
+	testutil.RequireDB(t)
+	r := testutil.NewRouter()
+
+	adminTokenFor(t, r, "admin-early-access@example.com")
+	testutil.EnableEarlyAccess(t, "owner-allow@example.com")
+
+	// The owner registers and verifies normally -- the gate must not block
+	// the one address it exists to let through.
+	registerAndVerify(t, r, "owner-allow@example.com", "correct-horse-battery-staple")
+
+	wOwnerLogin := testutil.DoJSON(t, r, http.MethodPost, "/api/auth/login", map[string]string{
+		"email": "owner-allow@example.com", "password": "correct-horse-battery-staple",
+	}, "", nil)
+	if wOwnerLogin.Code != http.StatusOK {
+		t.Errorf("owner login with early access on: status = %d, want 200, body: %s", wOwnerLogin.Code, wOwnerLogin.Body.String())
+	}
+
+	// An admin (any admin, not just the owner email) also gets through the
+	// gate -- proceeding to the normal MFA challenge (adminTokenFor already
+	// enrolled MFA on this account) rather than being blocked at 403.
+	var adminLoginResp struct {
+		Code string `json:"code"`
+	}
+	wAdminLogin := testutil.DoJSON(t, r, http.MethodPost, "/api/auth/login", map[string]string{
+		"email": "admin-early-access@example.com", "password": "correct-horse-battery-staple",
+	}, "", &adminLoginResp)
+	if wAdminLogin.Code != http.StatusOK {
+		t.Errorf("admin login with early access on: status = %d, want 200 (proceeding to MFA challenge), body: %s",
+			wAdminLogin.Code, wAdminLogin.Body.String())
+	}
+	if adminLoginResp.Code == "early_access_only" {
+		t.Error("admin login with early access on was blocked by the gate -- admins must always pass")
 	}
 }
