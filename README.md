@@ -173,7 +173,12 @@ host you use, set at minimum:
 | `CORS_ALLOWED_ORIGINS`   | Your deployed frontend's origin, e.g. `https://ruleforge.pages.dev` |
 | `PORT`                   | Usually set automatically by the platform                          |
 | `MOTILAL_APP_KEY` / `MOTILAL_APP_SECRET` | Optional -- enables the Motilal Oswal broker integration. From your MO developer portal, not a per-user credential |
-| `CREDENTIAL_ENCRYPTION_KEY` | Required before anyone can connect Motilal Oswal (encrypts stored session/credential data). `openssl rand -base64 32` |
+| `CREDENTIAL_ENCRYPTION_KEY` | Required before anyone can connect Motilal Oswal or enroll MFA (encrypts stored session/credential data). `openssl rand -base64 32` |
+| `PUBLIC_APP_URL`         | The links inside verification/password-reset emails point here. Defaults to the first `CORS_ALLOWED_ORIGINS` entry if unset |
+| `MO_CLIENT_IP` / `MO_CLIENT_DEVICE_ID` | Required (hard fail-fast) once `MOTILAL_ENVIRONMENT=production` -- refuses to send a real-money order with a placeholder identity |
+
+See [`RUNBOOK.md`](RUNBOOK.md) for the complete environment variable
+reference, including what happens when each optional one is left unset.
 
 Live market data (watchlist, charts, and the strategy/risk engines) comes
 from Yahoo Finance with no API key required -- `TWELVE_DATA_API_KEY` is a
