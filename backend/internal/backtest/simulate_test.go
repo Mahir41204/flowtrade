@@ -5,8 +5,8 @@ import (
 	"testing"
 	"time"
 
-	"ruleforge/internal/engine"
-	"ruleforge/internal/marketdata"
+	"flowtrade/internal/engine"
+	"flowtrade/internal/marketdata"
 )
 
 const testEpsilon = 1e-6

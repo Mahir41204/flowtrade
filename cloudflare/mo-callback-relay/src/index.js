@@ -7,7 +7,7 @@
 // that requirement without deploying the actual backend (which would also
 // need a reachable database, and a Primary IP matching whatever host it ran
 // on): it receives MO's redirect at mo-relay.wystone.tech, then immediately
-// issues a second redirect back down to the RuleForge frontend running
+// issues a second redirect back down to the FlowTrade frontend running
 // locally, carrying MO's query parameters through unchanged. The frontend's
 // existing callback route (frontend/src/routes/_authenticated/app/
 // brokers.callback.$broker.tsx) does the real work from there, using the

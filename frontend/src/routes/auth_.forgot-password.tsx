@@ -41,7 +41,7 @@ function ForgotPasswordPage() {
           <div className="grid h-8 w-8 place-items-center rounded-md gradient-primary text-primary-foreground">
             <Layers className="h-4 w-4" />
           </div>
-          <span className="text-lg font-semibold">RuleForge</span>
+          <span className="text-lg font-semibold">FlowTrade</span>
         </Link>
 
         {sent ? (

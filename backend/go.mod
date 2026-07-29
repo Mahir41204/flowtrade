@@ -1,4 +1,4 @@
-module ruleforge
+module flowtrade
 
 go 1.25.0
 

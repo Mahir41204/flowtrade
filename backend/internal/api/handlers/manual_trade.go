@@ -3,17 +3,17 @@ package handlers
 import (
 	"encoding/json"
 	"errors"
+	"flowtrade/internal/broker"
+	"flowtrade/internal/database"
+	"flowtrade/internal/engine"
+	"flowtrade/internal/ledger"
+	"flowtrade/internal/marketdata"
+	"flowtrade/internal/marketfeed"
+	"flowtrade/internal/models"
+	"flowtrade/internal/notify"
+	"flowtrade/internal/risk"
 	"fmt"
 	"net/http"
-	"ruleforge/internal/broker"
-	"ruleforge/internal/database"
-	"ruleforge/internal/engine"
-	"ruleforge/internal/ledger"
-	"ruleforge/internal/marketdata"
-	"ruleforge/internal/marketfeed"
-	"ruleforge/internal/models"
-	"ruleforge/internal/notify"
-	"ruleforge/internal/risk"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -178,7 +178,7 @@ func placePaper(c *gin.Context, userID uuid.UUID, req PlaceManualTradeRequest, i
 	marketPrice, hasPrice := executionPrice(req.Symbol)
 	if !hasPrice {
 		c.JSON(http.StatusServiceUnavailable, gin.H{
-			"error": "No real market data for this symbol yet -- RuleForge will not fill an order at a simulated price. Try again once the feed has caught up.",
+			"error": "No real market data for this symbol yet -- FlowTrade will not fill an order at a simulated price. Try again once the feed has caught up.",
 		})
 		return
 	}

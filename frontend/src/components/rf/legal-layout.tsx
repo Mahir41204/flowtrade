@@ -19,7 +19,7 @@ export function LegalLayout({
             <div className="grid h-8 w-8 place-items-center rounded-md gradient-primary text-primary-foreground">
               <Layers className="h-4 w-4" />
             </div>
-            <span className="text-lg font-semibold tracking-tight">RuleForge</span>
+            <span className="text-lg font-semibold tracking-tight">FlowTrade</span>
           </Link>
           <nav className="flex items-center gap-4 text-sm text-muted-foreground">
             <Link to="/legal/terms" className="hover:text-foreground">
@@ -37,10 +37,10 @@ export function LegalLayout({
 
       <main className="mx-auto max-w-3xl px-6 py-12">
         <div className="mb-8 rounded-md border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-sm text-amber-600 dark:text-amber-400">
-          <strong>Draft document — not investment, legal, or tax advice.</strong> RuleForge is a
+          <strong>Draft document — not investment, legal, or tax advice.</strong> FlowTrade is a
           simulated MVP for demonstration only and is not currently registered with SEBI or any
           other regulator. This document is provided for transparency about how the platform
-          works and will be reviewed by qualified professionals before RuleForge is used with
+          works and will be reviewed by qualified professionals before FlowTrade is used with
           real users or real money.
         </div>
 
@@ -54,7 +54,7 @@ export function LegalLayout({
 
       <footer className="border-t border-border py-10">
         <div className="mx-auto flex max-w-3xl items-center justify-between px-6 text-xs text-muted-foreground">
-          <span>© 2026 RuleForge · Simulated MVP</span>
+          <span>© 2026 FlowTrade · Simulated MVP</span>
           <p>Not investment advice. For demonstration only.</p>
         </div>
       </footer>

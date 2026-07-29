@@ -5,8 +5,8 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"ruleforge/internal/api/middleware"
-	"ruleforge/internal/config"
+	"flowtrade/internal/api/middleware"
+	"flowtrade/internal/config"
 
 	"github.com/gin-gonic/gin"
 )
@@ -27,21 +27,21 @@ func corsRouter() *gin.Engine {
 }
 
 func TestCORSAllowsAConfiguredOrigin(t *testing.T) {
-	withCORSOrigins(t, "https://app.ruleforge.example,http://localhost:8080")
+	withCORSOrigins(t, "https://app.flowtrade.example,http://localhost:8080")
 	r := corsRouter()
 
 	req := httptest.NewRequest(http.MethodGet, "/thing", nil)
-	req.Header.Set("Origin", "https://app.ruleforge.example")
+	req.Header.Set("Origin", "https://app.flowtrade.example")
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, req)
 
-	if got := w.Header().Get("Access-Control-Allow-Origin"); got != "https://app.ruleforge.example" {
+	if got := w.Header().Get("Access-Control-Allow-Origin"); got != "https://app.flowtrade.example" {
 		t.Errorf("Access-Control-Allow-Origin = %q, want the requesting origin echoed back", got)
 	}
 }
 
 func TestCORSDoesNotAllowAnUnlistedOrigin(t *testing.T) {
-	withCORSOrigins(t, "https://app.ruleforge.example")
+	withCORSOrigins(t, "https://app.flowtrade.example")
 	r := corsRouter()
 
 	req := httptest.NewRequest(http.MethodGet, "/thing", nil)
@@ -63,7 +63,7 @@ func TestCORSDoesNotAllowAnUnlistedOrigin(t *testing.T) {
 }
 
 func TestCORSNeverUsesAWildcard(t *testing.T) {
-	withCORSOrigins(t, "https://app.ruleforge.example")
+	withCORSOrigins(t, "https://app.flowtrade.example")
 	r := corsRouter()
 
 	req := httptest.NewRequest(http.MethodGet, "/thing", nil)
@@ -77,11 +77,11 @@ func TestCORSNeverUsesAWildcard(t *testing.T) {
 }
 
 func TestCORSHandlesPreflightRequests(t *testing.T) {
-	withCORSOrigins(t, "https://app.ruleforge.example")
+	withCORSOrigins(t, "https://app.flowtrade.example")
 	r := corsRouter()
 
 	req := httptest.NewRequest(http.MethodOptions, "/thing", nil)
-	req.Header.Set("Origin", "https://app.ruleforge.example")
+	req.Header.Set("Origin", "https://app.flowtrade.example")
 	req.Header.Set("Access-Control-Request-Method", "POST")
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, req)
@@ -89,7 +89,7 @@ func TestCORSHandlesPreflightRequests(t *testing.T) {
 	if w.Code != http.StatusNoContent {
 		t.Errorf("preflight status = %d, want 204", w.Code)
 	}
-	if got := w.Header().Get("Access-Control-Allow-Origin"); got != "https://app.ruleforge.example" {
+	if got := w.Header().Get("Access-Control-Allow-Origin"); got != "https://app.flowtrade.example" {
 		t.Errorf("preflight Access-Control-Allow-Origin = %q, want the requesting origin", got)
 	}
 }

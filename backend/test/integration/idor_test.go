@@ -4,8 +4,8 @@ import (
 	"net/http"
 	"testing"
 
-	"ruleforge/internal/models"
-	"ruleforge/test/testutil"
+	"flowtrade/internal/models"
+	"flowtrade/test/testutil"
 
 	"github.com/google/uuid"
 )

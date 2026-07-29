@@ -19,8 +19,8 @@ package audit
 
 import (
 	"encoding/json"
-	"ruleforge/internal/database"
-	"ruleforge/internal/models"
+	"flowtrade/internal/database"
+	"flowtrade/internal/models"
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"

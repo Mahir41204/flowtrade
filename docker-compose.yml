@@ -1,19 +1,19 @@
-name: ruleforge
+name: flowtrade
 
 services:
   postgres:
     image: postgres:17-alpine
     restart: unless-stopped
     environment:
-      POSTGRES_USER: ruleforge
-      POSTGRES_PASSWORD: ruleforge_dev_only
-      POSTGRES_DB: ruleforge
+      POSTGRES_USER: flowtrade
+      POSTGRES_PASSWORD: flowtrade_dev_only
+      POSTGRES_DB: flowtrade
     ports:
       - "5433:5432"
     volumes:
-      - ruleforge_postgres_data:/var/lib/postgresql/data
+      - flowtrade_postgres_data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ruleforge -d ruleforge"]
+      test: ["CMD-SHELL", "pg_isready -U flowtrade -d flowtrade"]
       interval: 5s
       timeout: 5s
       retries: 10
@@ -29,7 +29,7 @@ services:
     environment:
       PORT: "3000"
       ENVIRONMENT: development
-      DATABASE_URL: postgres://ruleforge:ruleforge_dev_only@postgres:5432/ruleforge?sslmode=disable
+      DATABASE_URL: postgres://flowtrade:flowtrade_dev_only@postgres:5432/flowtrade?sslmode=disable
       # Override with your own value (e.g. via a .env file next to this
       # compose file, or `docker compose run -e JWT_SECRET=...`) -- this one
       # is committed and public, which is fine for local-only use but never
@@ -56,4 +56,4 @@ services:
       - "3000:3000"
 
 volumes:
-  ruleforge_postgres_data:
+  flowtrade_postgres_data:

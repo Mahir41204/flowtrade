@@ -1,8 +1,8 @@
 {
-  "name": "ruleforge",
+  "name": "flowtrade",
   "private": true,
   "version": "0.1.0",
-  "description": "RuleForge monorepo -- frontend (TanStack Start, Cloudflare) + backend (Go, containerized).",
+  "description": "FlowTrade monorepo -- frontend (TanStack Start, Cloudflare) + backend (Go, containerized).",
   "workspaces": [
     "frontend"
   ],

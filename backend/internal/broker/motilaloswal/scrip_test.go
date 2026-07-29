@@ -14,7 +14,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"ruleforge/internal/broker"
+	"flowtrade/internal/broker"
 )
 
 const scripMasterFixture = `{"status":"SUCCESS","message":"","errorcode":"","data":[

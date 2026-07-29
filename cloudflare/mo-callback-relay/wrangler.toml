@@ -9,7 +9,7 @@ routes = [
   { pattern = "mo-relay.wystone.tech", custom_domain = true }
 ]
 
-# Where to bounce the browser back to -- the actual RuleForge frontend,
+# Where to bounce the browser back to -- the actual FlowTrade frontend,
 # still running entirely on your own machine. Change this (and redeploy) if
 # the local dev port ever changes, or once a real deployed frontend exists.
 [vars]

@@ -5,8 +5,8 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"ruleforge/internal/api/middleware"
-	"ruleforge/internal/auth"
+	"flowtrade/internal/api/middleware"
+	"flowtrade/internal/auth"
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"

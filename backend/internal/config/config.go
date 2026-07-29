@@ -13,7 +13,7 @@ type Config struct {
 	JWTSecret   string `mapstructure:"JWT_SECRET"`
 	Environment string `mapstructure:"ENVIRONMENT"`
 	// Comma-separated list of origins allowed to make cross-origin requests
-	// (e.g. "https://app.ruleforge.example,http://localhost:8080").
+	// (e.g. "https://app.flowtrade.example,http://localhost:8080").
 	CORSAllowedOrigins string `mapstructure:"CORS_ALLOWED_ORIGINS"`
 	// PublicAppURL is the frontend's own origin, used only to build links
 	// this API emails out (email verification, password reset) -- it never
@@ -256,6 +256,6 @@ func LoadConfig() {
 		}
 		zap.L().Warn("DATABASE_URL is not set -- using the default local docker-compose Postgres. " +
 			"Set DATABASE_URL in .env to point at a different database.")
-		AppConfig.DatabaseURL = "postgres://ruleforge:ruleforge_dev_only@postgres:5432/ruleforge?sslmode=disable"
+		AppConfig.DatabaseURL = "postgres://flowtrade:flowtrade_dev_only@postgres:5432/flowtrade?sslmode=disable"
 	}
 }

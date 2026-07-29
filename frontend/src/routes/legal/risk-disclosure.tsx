@@ -11,7 +11,7 @@ function RiskDisclosurePage() {
       <p className="rounded-md border border-border bg-muted/30 p-4 font-medium text-foreground/90">
         Algorithmic and automated trading carries substantial risk of loss and is not suitable for
         every investor. You should not deploy capital you cannot afford to lose. Nothing in this
-        document, or anywhere on RuleForge, is investment advice or a recommendation to trade any
+        document, or anywhere on FlowTrade, is investment advice or a recommendation to trade any
         particular security or strategy.
       </p>
 
@@ -19,7 +19,7 @@ function RiskDisclosurePage() {
         <ul className="list-disc space-y-2 pl-5">
           <li>
             <span className="font-medium text-foreground/80">Strategies can lose money, including
-            all deployed capital.</span> Every strategy on RuleForge is a rules-based algorithm,
+            all deployed capital.</span> Every strategy on FlowTrade is a rules-based algorithm,
             not a guarantee. Market conditions a strategy was designed or tested under can change;
             a strategy that performed well historically can perform poorly or lose money going
             forward.
@@ -39,7 +39,7 @@ function RiskDisclosurePage() {
           </li>
           <li>
             <span className="font-medium text-foreground/80">Technology and connectivity
-            risk.</span> Order placement depends on RuleForge's infrastructure, your broker's
+            risk.</span> Order placement depends on FlowTrade's infrastructure, your broker's
             systems, and the exchange being reachable and functioning correctly. Outages, latency,
             or third-party failures can cause missed exits, delayed fills, or other outcomes
             different from what a strategy's rules intended.
@@ -47,7 +47,7 @@ function RiskDisclosurePage() {
         </ul>
       </LegalSection>
 
-      <LegalSection heading="2. Risks specific to how RuleForge is built">
+      <LegalSection heading="2. Risks specific to how FlowTrade is built">
         <p className="text-xs uppercase tracking-wide text-muted-foreground/80">
           These are not generic disclaimers — they describe actual, specific design choices in this
           platform that affect the risk you take on.
@@ -55,7 +55,7 @@ function RiskDisclosurePage() {
         <ul className="list-disc space-y-3 pl-5">
           <li>
             <span className="font-medium text-foreground/80">Stop-losses are software-evaluated,
-            not broker-resting orders.</span> RuleForge's engine evaluates exit conditions on a
+            not broker-resting orders.</span> FlowTrade's engine evaluates exit conditions on a
             periodic cycle during market hours (at most every 60 seconds) rather than placing a
             stop-order that rests on the exchange's order book. Between evaluation cycles, and
             during any period the engine or your connectivity is degraded, price can move past your
@@ -89,9 +89,9 @@ function RiskDisclosurePage() {
           </li>
           <li>
             <span className="font-medium text-foreground/80">You must monitor your own broker
-            account.</span> In live mode, RuleForge reads your positions and cash balance directly
+            account.</span> In live mode, FlowTrade reads your positions and cash balance directly
             from your broker on each engine cycle rather than assuming a locally-tracked balance is
-            correct. If your broker account is also used for manual trading outside RuleForge, or
+            correct. If your broker account is also used for manual trading outside FlowTrade, or
             another tool trades on it, that activity affects the capital and risk limits your
             automations are working against.
           </li>
@@ -108,10 +108,10 @@ function RiskDisclosurePage() {
 
       <LegalSection heading="3. Regulatory status">
         <p>
-          RuleForge is a software platform, not a stockbroker, Research Analyst, or Investment
+          FlowTrade is a software platform, not a stockbroker, Research Analyst, or Investment
           Adviser. <em>SEBI algorithmic trading framework self-attestation/registration status to
           be finalized and stated here accurately before this document is used with real users.</em>{" "}
-          Trading through RuleForge does not substitute for your own broker's terms, margin rules,
+          Trading through FlowTrade does not substitute for your own broker's terms, margin rules,
           and exchange-mandated risk disclosures, which continue to apply in full.
         </p>
       </LegalSection>

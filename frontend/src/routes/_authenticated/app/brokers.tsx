@@ -339,7 +339,7 @@ function MotilalConnectForm({
       <p className="text-xs text-muted-foreground">
         Sent once to log in, then stored encrypted so re-auth after the daily 6 AM token expiry
         happens automatically -- no reconnect prompt. Most people should use the default hosted
-        login instead: it never sends your password to RuleForge.
+        login instead: it never sends your password to FlowTrade.
       </p>
       <div className="grid gap-3 sm:grid-cols-2">
         <div>

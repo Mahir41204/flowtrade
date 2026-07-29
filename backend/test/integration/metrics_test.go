@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"ruleforge/test/testutil"
+	"flowtrade/test/testutil"
 )
 
 // TestMetricsIsUnauthenticatedAndPrometheusFormatted is the regression test
@@ -30,12 +30,12 @@ func TestMetricsIsUnauthenticatedAndPrometheusFormatted(t *testing.T) {
 
 	body := w.Body.String()
 	for _, want := range []string{
-		"ruleforge_uptime_seconds",
-		"ruleforge_goroutines",
-		"ruleforge_db_open_connections",
-		"ruleforge_orders_pending",
-		"ruleforge_orders_rejected_24h",
-		"ruleforge_market_open",
+		"flowtrade_uptime_seconds",
+		"flowtrade_goroutines",
+		"flowtrade_db_open_connections",
+		"flowtrade_orders_pending",
+		"flowtrade_orders_rejected_24h",
+		"flowtrade_market_open",
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("body missing metric %q, body: %s", want, body)

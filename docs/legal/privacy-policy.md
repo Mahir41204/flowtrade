@@ -1,4 +1,4 @@
-# RuleForge Privacy Policy
+# FlowTrade Privacy Policy
 
 > **DRAFT — NOT LEGAL ADVICE, NOT YET REVIEWED BY COUNSEL.**
 > Written as an engineering-accurate description of what the platform
@@ -13,8 +13,8 @@
 
 ## 1. Who this policy covers
 
-This policy explains what personal data RuleForge ("we," "us," "our")
-collects when you use the RuleForge platform, why, how long we keep it, and
+This policy explains what personal data FlowTrade ("we," "us," "our")
+collects when you use the FlowTrade platform, why, how long we keep it, and
 the rights you have over it under India's Digital Personal Data Protection
 Act, 2023 ("DPDP Act"). "You" are a "Data Principal" under that Act; we act
 as the "Data Fiduciary" for the personal data described below.
@@ -25,7 +25,7 @@ as the "Data Fiduciary" for the personal data described below.
 |---|---|---|
 | Account data | Name, email, hashed password | Authentication, account identification |
 | KYC / identity data | PAN, date of birth | Identity verification required before real-money trading; regulatory compliance |
-| Broker connection data | Broker account identifiers; broker credentials, if you opt into the stored-credential flow | Letting RuleForge place orders through your broker on your instruction |
+| Broker connection data | Broker account identifiers; broker credentials, if you opt into the stored-credential flow | Letting FlowTrade place orders through your broker on your instruction |
 | Trading data | Orders, executions, positions, strategy configuration, risk settings | Core product function, audit trail, dispute resolution |
 | Device / security data | IP address, session and device identifiers, MFA enrollment status | Fraud prevention, account security, abuse detection (e.g. the SSRF and rate-limiting protections built into the platform) |
 | Communications | Emails we send you (verification, password reset, alerts) and their delivery status | Account security, product notifications |
@@ -99,10 +99,10 @@ externally-shared models or to trade on our own account.
 
 ## 7. Payments
 
-_[RuleForge does not currently process subscription payments — pricing
+_[FlowTrade does not currently process subscription payments — pricing
 tiers have not launched as of this document's drafting. When payment
 processing is added, this section will describe the payment processor
-used, what RuleForge does and does not store (typically: nothing — card
+used, what FlowTrade does and does not store (typically: nothing — card
 data is handled entirely by a PCI-DSS-compliant processor), and update
 accordingly.]_
 
@@ -129,7 +129,7 @@ will respond within the timeframe required by the Act.
 
 ## 9. Children's data
 
-RuleForge is not directed at, and is not knowingly used by, individuals
+FlowTrade is not directed at, and is not knowingly used by, individuals
 under 18. We do not knowingly collect data from minors.
 
 ## 10. Contact / Grievance Officer

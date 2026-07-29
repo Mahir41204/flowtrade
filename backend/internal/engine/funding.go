@@ -1,11 +1,11 @@
 package engine
 
 import (
+	"flowtrade/internal/database"
+	"flowtrade/internal/models"
+	"flowtrade/internal/notify"
+	"flowtrade/internal/risk"
 	"fmt"
-	"ruleforge/internal/database"
-	"ruleforge/internal/models"
-	"ruleforge/internal/notify"
-	"ruleforge/internal/risk"
 	"time"
 
 	"github.com/google/uuid"

@@ -1,8 +1,8 @@
 package auth
 
 import (
+	"flowtrade/internal/config"
 	"fmt"
-	"ruleforge/internal/config"
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"

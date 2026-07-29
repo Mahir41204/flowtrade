@@ -1,0 +1,18 @@
+{
+  // Nitro's cloudflare-module preset merges this with the build output's
+  // own required fields (main, assets, compatibility_date, rules) at
+  // build time -- see node_modules/nitro/dist/docs/1.deploy/2.providers/
+  // 5.cloudflare.md ("Provide your own wrangler.json. Nitro will merge
+  // your config with the appropriate settings, including pointing to the
+  // build output."). Without this file, nitro auto-derives a name from
+  // package.json instead (would produce "flowtrade-frontend-frontend").
+  "name": "flowtrade",
+
+  // Custom Domain (not a route pattern) -- Cloudflare provisions the DNS
+  // record and TLS cert for this hostname automatically on deploy, since
+  // wystone.tech's zone already lives in this Cloudflare account (see
+  // cloudflare/mo-callback-relay/wrangler.toml, deployed the same way).
+  "routes": [
+    { "pattern": "flowtrade.wystone.tech", "custom_domain": true }
+  ]
+}

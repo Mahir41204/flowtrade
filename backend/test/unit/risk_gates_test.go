@@ -3,8 +3,8 @@ package unit
 import (
 	"testing"
 
-	"ruleforge/internal/models"
-	"ruleforge/internal/risk"
+	"flowtrade/internal/models"
+	"flowtrade/internal/risk"
 )
 
 func TestCheckKillSwitchBlocksWhenActive(t *testing.T) {

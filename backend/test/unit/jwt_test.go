@@ -5,8 +5,8 @@ import (
 	"testing"
 	"time"
 
-	"ruleforge/internal/auth"
-	"ruleforge/internal/config"
+	"flowtrade/internal/auth"
+	"flowtrade/internal/config"
 
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/google/uuid"

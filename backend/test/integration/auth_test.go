@@ -5,7 +5,7 @@ import (
 	"net/url"
 	"testing"
 
-	"ruleforge/test/testutil"
+	"flowtrade/test/testutil"
 
 	"github.com/gin-gonic/gin"
 )

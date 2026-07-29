@@ -4,7 +4,7 @@ import (
 	"net/http"
 	"testing"
 
-	"ruleforge/test/testutil"
+	"flowtrade/test/testutil"
 )
 
 func validRiskSettingsPayload() map[string]any {

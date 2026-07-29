@@ -10,9 +10,9 @@
 package notify
 
 import (
-	"ruleforge/internal/alerts"
-	"ruleforge/internal/database"
-	"ruleforge/internal/models"
+	"flowtrade/internal/alerts"
+	"flowtrade/internal/database"
+	"flowtrade/internal/models"
 
 	"github.com/google/uuid"
 	"go.uber.org/zap"

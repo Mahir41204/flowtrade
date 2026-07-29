@@ -5,14 +5,14 @@ import (
 	"encoding/base32"
 	"encoding/json"
 	"errors"
+	"flowtrade/internal/audit"
+	"flowtrade/internal/auth"
+	"flowtrade/internal/config"
+	"flowtrade/internal/crypto"
+	"flowtrade/internal/database"
+	"flowtrade/internal/models"
 	"fmt"
 	"net/http"
-	"ruleforge/internal/audit"
-	"ruleforge/internal/auth"
-	"ruleforge/internal/config"
-	"ruleforge/internal/crypto"
-	"ruleforge/internal/database"
-	"ruleforge/internal/models"
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
@@ -66,7 +66,7 @@ func (h *AuthHandler) EnrollMFA(c *gin.Context) {
 		return
 	}
 
-	otpauthURL := fmt.Sprintf("otpauth://totp/RuleForge:%s?secret=%s&issuer=RuleForge&digits=6&period=30",
+	otpauthURL := fmt.Sprintf("otpauth://totp/FlowTrade:%s?secret=%s&issuer=FlowTrade&digits=6&period=30",
 		user.Email, secret)
 	c.JSON(http.StatusOK, gin.H{"secret": secret, "otpauth_url": otpauthURL})
 }

@@ -6,9 +6,9 @@ import (
 	"sync"
 	"time"
 
-	"ruleforge/internal/database"
-	"ruleforge/internal/livemarket"
-	"ruleforge/internal/models"
+	"flowtrade/internal/database"
+	"flowtrade/internal/livemarket"
+	"flowtrade/internal/models"
 
 	"github.com/google/uuid"
 	"go.uber.org/zap"

@@ -26,7 +26,7 @@ function Landing() {
             <div className="grid h-8 w-8 place-items-center rounded-md gradient-primary text-primary-foreground">
               <Layers className="h-4 w-4" />
             </div>
-            <span className="text-lg font-semibold tracking-tight">RuleForge</span>
+            <span className="text-lg font-semibold tracking-tight">FlowTrade</span>
           </Link>
           <nav className="hidden items-center gap-8 text-sm text-muted-foreground md:flex">
             <a href="#how" className="hover:text-foreground">
@@ -217,7 +217,7 @@ function Landing() {
               A trading engine you can watch work
             </h2>
             <p className="mt-4 text-muted-foreground">
-              Most robo-advisors ask you to trust a black box. RuleForge shows you the full pipeline
+              Most robo-advisors ask you to trust a black box. FlowTrade shows you the full pipeline
               — market data, signal generation, risk checks, order routing, execution, portfolio
               update — all in real time.
             </p>
@@ -328,7 +328,7 @@ function Landing() {
       <section id="trust" className="border-t border-border bg-surface/40 py-24">
         <div className="mx-auto max-w-6xl px-6">
           <div className="mb-14 text-center">
-            <p className="text-xs uppercase tracking-widest text-primary">Why RuleForge</p>
+            <p className="text-xs uppercase tracking-widest text-primary">Why FlowTrade</p>
             <h2 className="mt-3 text-4xl font-semibold tracking-tight">
               Built like institutional infrastructure
             </h2>
@@ -388,7 +388,7 @@ function Landing() {
             <div className="grid h-6 w-6 place-items-center rounded gradient-primary text-primary-foreground">
               <Layers className="h-3 w-3" />
             </div>
-            <span>© 2026 RuleForge · Simulated MVP</span>
+            <span>© 2026 FlowTrade · Simulated MVP</span>
           </div>
           <nav className="flex items-center gap-4">
             <Link to="/legal/terms" className="hover:text-foreground">

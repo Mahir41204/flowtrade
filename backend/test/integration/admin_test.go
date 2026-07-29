@@ -7,9 +7,9 @@ import (
 
 	"github.com/gin-gonic/gin"
 
-	"ruleforge/internal/database"
-	"ruleforge/internal/models"
-	"ruleforge/test/testutil"
+	"flowtrade/internal/database"
+	"flowtrade/internal/models"
+	"flowtrade/test/testutil"
 )
 
 func promoteToAdmin(t *testing.T, userID string) {

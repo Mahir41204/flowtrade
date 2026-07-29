@@ -2,10 +2,10 @@ package engine
 
 import (
 	"encoding/json"
+	"flowtrade/internal/marketdata"
+	"flowtrade/internal/models"
 	"fmt"
 	"math"
-	"ruleforge/internal/marketdata"
-	"ruleforge/internal/models"
 	"sort"
 	"strings"
 	"time"
@@ -18,7 +18,7 @@ import (
 // collapsed 14 marketed strategies into ~4 generic SMA/RSI buckets. Every
 // strategy below is dispatched by an explicit EngineKey (see models.Strategy)
 // rather than a fuzzy string match on category, and implements the exact rule
-// set described in RuleForge_Strategy_Marketplace_Research.md -- not a
+// set described in FlowTrade_Strategy_Marketplace_Research.md -- not a
 // simplified stand-in for it.
 //
 // Deliberately NOT built in this pass (see chat response for why): a full

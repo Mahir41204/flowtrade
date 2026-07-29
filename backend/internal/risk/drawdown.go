@@ -1,10 +1,10 @@
 package risk
 
 import (
+	"flowtrade/internal/database"
+	"flowtrade/internal/models"
 	"fmt"
 	"math"
-	"ruleforge/internal/database"
-	"ruleforge/internal/models"
 	"time"
 
 	"github.com/google/uuid"

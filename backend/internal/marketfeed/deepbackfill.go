@@ -2,9 +2,9 @@ package marketfeed
 
 import (
 	"context"
-	"ruleforge/internal/database"
-	"ruleforge/internal/livemarket"
-	"ruleforge/internal/models"
+	"flowtrade/internal/database"
+	"flowtrade/internal/livemarket"
+	"flowtrade/internal/models"
 	"time"
 
 	"go.uber.org/zap"

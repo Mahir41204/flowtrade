@@ -24,7 +24,7 @@ pricing/fee terms, and SEBI registration status.
 2. **Fill in every placeholder.** Search the three files for `[fill in`
    and `[Grievance` etc. — do not adopt with placeholders still present.
 3. **State actual SEBI status accurately.** `risk-disclosure.md` §3 must
-   say what RuleForge's real algorithmic-trading self-attestation /
+   say what FlowTrade's real algorithmic-trading self-attestation /
    registration status is at the time it's shown to users — never a status
    that hasn't actually been obtained.
 4. **Keep them in sync with the product.** If KYC fields change, if a new

@@ -1,5 +1,5 @@
-// Package risk implements the RuleForge Risk Engine, per
-// RuleForge_Risk_Engine_Research.md. It is a deliberately independent
+// Package risk implements the FlowTrade Risk Engine, per
+// FlowTrade_Risk_Engine_Research.md. It is a deliberately independent
 // module: it does not import internal/engine (the Strategy Engine), and the
 // Strategy Engine performs no risk calculations of its own -- every signal
 // the Strategy Engine produces is handed to risk.Validate() here before it
@@ -8,8 +8,8 @@
 package risk
 
 import (
-	"ruleforge/internal/marketdata"
-	"ruleforge/internal/models"
+	"flowtrade/internal/marketdata"
+	"flowtrade/internal/models"
 	"time"
 )
 

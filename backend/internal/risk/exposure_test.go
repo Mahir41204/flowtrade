@@ -3,8 +3,8 @@ package risk
 import (
 	"testing"
 
-	"ruleforge/internal/marketdata"
-	"ruleforge/internal/models"
+	"flowtrade/internal/marketdata"
+	"flowtrade/internal/models"
 )
 
 // flatCandles builds a price series with no volatility, so exposure tests

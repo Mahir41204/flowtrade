@@ -1,16 +1,16 @@
 package handlers
 
 import (
+	"flowtrade/internal/audit"
+	"flowtrade/internal/broker"
+	"flowtrade/internal/database"
+	"flowtrade/internal/engine"
+	"flowtrade/internal/ledger"
+	"flowtrade/internal/models"
+	"flowtrade/internal/notify"
+	"flowtrade/internal/risk"
 	"fmt"
 	"net/http"
-	"ruleforge/internal/audit"
-	"ruleforge/internal/broker"
-	"ruleforge/internal/database"
-	"ruleforge/internal/engine"
-	"ruleforge/internal/ledger"
-	"ruleforge/internal/models"
-	"ruleforge/internal/notify"
-	"ruleforge/internal/risk"
 	"sort"
 	"strings"
 	"time"
@@ -276,7 +276,7 @@ func (h *AutomationHandler) Create(c *gin.Context) {
 	if capitalShortfall {
 		notify.Create(auto.UserID, "capital_shortfall",
 			fmt.Sprintf("%s: assigned capital exceeds available balance", strategyName),
-			fmt.Sprintf("You assigned Rs.%.0f, but your %s account currently has Rs.%.0f available -- other automations or trades already using that mode's shared balance. This automation will be limited to what's actually available (RuleForge never lets a strategy overdraft) until you free up capital or lower its target.",
+			fmt.Sprintf("You assigned Rs.%.0f, but your %s account currently has Rs.%.0f available -- other automations or trades already using that mode's shared balance. This automation will be limited to what's actually available (FlowTrade never lets a strategy overdraft) until you free up capital or lower its target.",
 				req.Capital, modeLabel, existingPortfolio.Cash), "")
 	}
 
@@ -386,9 +386,9 @@ func closeAutomationPositions(c *gin.Context, auto models.Automation) (int, erro
 		sort.Strings(symbols)
 		notify.Create(auto.UserID, "automation_stopped",
 			fmt.Sprintf("%s stopped -- %d live position(s) still open", auto.Strategy.Name, len(symbols)),
-			fmt.Sprintf("This automation held %s at your broker. RuleForge does not auto-liquidate real positions when an automation stops; close them from the Manual Trade page or your broker account if that's what you want.",
+			fmt.Sprintf("This automation held %s at your broker. FlowTrade does not auto-liquidate real positions when an automation stops; close them from the Manual Trade page or your broker account if that's what you want.",
 				strings.Join(symbols, ", ")), "")
-		return 0, fmt.Errorf("this automation held %d live position(s) at your broker (%s) -- RuleForge won't market-sell real holdings automatically; close them from Manual Trade or your broker account",
+		return 0, fmt.Errorf("this automation held %d live position(s) at your broker (%s) -- FlowTrade won't market-sell real holdings automatically; close them from Manual Trade or your broker account",
 			len(symbols), strings.Join(symbols, ", "))
 	}
 

@@ -8,7 +8,7 @@ import (
 	"net/url"
 	"testing"
 
-	"ruleforge/internal/api"
+	"flowtrade/internal/api"
 
 	"github.com/gin-gonic/gin"
 )

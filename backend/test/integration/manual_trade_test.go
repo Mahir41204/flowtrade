@@ -4,7 +4,7 @@ import (
 	"net/http"
 	"testing"
 
-	"ruleforge/test/testutil"
+	"flowtrade/test/testutil"
 )
 
 func TestRegisterSeedsStarterPortfolios(t *testing.T) {

@@ -1,9 +1,9 @@
 package risk
 
 import (
+	"flowtrade/internal/marketdata"
+	"flowtrade/internal/models"
 	"fmt"
-	"ruleforge/internal/marketdata"
-	"ruleforge/internal/models"
 
 	"github.com/google/uuid"
 )
@@ -99,7 +99,7 @@ func ValidateManual(req ManualRequest, universe []marketdata.Symbol) Decision {
 	if req.Side == "sell" {
 		if held < req.Qty {
 			stages = append(stages, StageResult{Stage: "position_check", Status: "reject",
-				Reason:        fmt.Sprintf("You hold %.0f share(s) of %s, so %0.f cannot be sold -- RuleForge does not permit short positions", held, req.Symbol, req.Qty),
+				Reason:        fmt.Sprintf("You hold %.0f share(s) of %s, so %0.f cannot be sold -- FlowTrade does not permit short positions", held, req.Symbol, req.Qty),
 				RuleTriggered: "insufficient_position"})
 			return manualAudit(req, Decision{Approved: false, Reason: stages[len(stages)-1].Reason, Stages: stages})
 		}

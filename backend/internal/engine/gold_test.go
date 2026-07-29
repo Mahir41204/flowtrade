@@ -4,8 +4,8 @@ import (
 	"testing"
 	"time"
 
-	"ruleforge/internal/marketdata"
-	"ruleforge/internal/models"
+	"flowtrade/internal/marketdata"
+	"flowtrade/internal/models"
 )
 
 // TestGoldenBEESIsWatchlistable is the point of adding Gold: it must show up

@@ -1,9 +1,9 @@
 package risk
 
 import (
+	"flowtrade/internal/database"
+	"flowtrade/internal/models"
 	"fmt"
-	"ruleforge/internal/database"
-	"ruleforge/internal/models"
 
 	"github.com/google/uuid"
 )

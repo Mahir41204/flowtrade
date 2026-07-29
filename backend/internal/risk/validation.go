@@ -4,7 +4,7 @@ import (
 	"fmt"
 )
 
-// MinTradableNotional is the smallest order RuleForge will place -- a sanity
+// MinTradableNotional is the smallest order FlowTrade will place -- a sanity
 // floor so sizing/rounding noise never produces a fractional-rupee order.
 // Exported because the engine's funding gate (internal/engine/funding.go)
 // needs the same threshold to decide whether an automation can fund ANY

@@ -6,10 +6,10 @@ import (
 	"testing"
 	"time"
 
-	"ruleforge/internal/broker"
-	"ruleforge/internal/models"
-	"ruleforge/internal/reconcile"
-	"ruleforge/test/testutil"
+	"flowtrade/internal/broker"
+	"flowtrade/internal/models"
+	"flowtrade/internal/reconcile"
+	"flowtrade/test/testutil"
 
 	"github.com/google/uuid"
 )
@@ -223,7 +223,7 @@ func TestReconcileFlagsUntrackedPositions(t *testing.T) {
 		SessionToken: "fake-session-token", SessionExpiresAt: &expiry, SessionExtra: "{}",
 	})
 
-	// The broker reports a position RuleForge never placed an order for --
+	// The broker reports a position FlowTrade never placed an order for --
 	// e.g. the user traded directly in the broker's own app.
 	fake.positions = []broker.Position{{Symbol: "INFY", Qty: 15, AvgPrice: 1500}}
 

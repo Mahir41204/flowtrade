@@ -1,9 +1,9 @@
 package engine
 
 import (
+	"flowtrade/internal/database"
+	"flowtrade/internal/models"
 	"fmt"
-	"ruleforge/internal/database"
-	"ruleforge/internal/models"
 	"time"
 
 	"github.com/google/uuid"

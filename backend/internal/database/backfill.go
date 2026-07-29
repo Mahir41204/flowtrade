@@ -1,9 +1,9 @@
 package database
 
 import (
-	"ruleforge/internal/config"
-	"ruleforge/internal/crypto"
-	"ruleforge/internal/models"
+	"flowtrade/internal/config"
+	"flowtrade/internal/crypto"
+	"flowtrade/internal/models"
 
 	"go.uber.org/zap"
 )

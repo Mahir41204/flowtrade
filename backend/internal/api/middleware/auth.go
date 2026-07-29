@@ -1,10 +1,10 @@
 package middleware
 
 import (
+	"flowtrade/internal/auth"
+	"flowtrade/internal/database"
+	"flowtrade/internal/models"
 	"net/http"
-	"ruleforge/internal/auth"
-	"ruleforge/internal/database"
-	"ruleforge/internal/models"
 	"strings"
 
 	"github.com/gin-gonic/gin"

@@ -1,4 +1,4 @@
-# RuleForge Risk Disclosure Document
+# FlowTrade Risk Disclosure Document
 
 > **DRAFT — NOT LEGAL ADVICE, NOT YET REVIEWED BY COUNSEL.**
 > Written as an engineering-accurate description of the specific ways this
@@ -13,14 +13,14 @@
 
 **Algorithmic and automated trading carries substantial risk of loss and is
 not suitable for every investor. You should not deploy capital you cannot
-afford to lose. Nothing in this document, or anywhere on RuleForge, is
+afford to lose. Nothing in this document, or anywhere on FlowTrade, is
 investment advice or a recommendation to trade any particular security or
 strategy.**
 
 ## 1. General risks of algorithmic trading
 
 - **Strategies can lose money, including all deployed capital.** Every
-  strategy on RuleForge is a rules-based algorithm, not a guarantee. Market
+  strategy on FlowTrade is a rules-based algorithm, not a guarantee. Market
   conditions a strategy was designed or tested under can change; a
   strategy that performed well historically can perform poorly or lose
   money going forward.
@@ -36,18 +36,18 @@ strategy.**
   limits you configure and the platform-wide risk engine. You are
   responsible for monitoring your automations.
 - **Technology and connectivity risk.** Order placement depends on
-  RuleForge's infrastructure, your broker's systems, and the exchange
+  FlowTrade's infrastructure, your broker's systems, and the exchange
   being reachable and functioning correctly. Outages, latency, or
   third-party failures can cause missed exits, delayed fills, or other
   outcomes different from what a strategy's rules intended.
 
-## 2. Risks specific to how RuleForge is built
+## 2. Risks specific to how FlowTrade is built
 
 These are not generic disclaimers — they describe actual, specific design
 choices in this platform that affect the risk you take on.
 
 - **Stop-losses are software-evaluated, not broker-resting orders.**
-  RuleForge's engine evaluates exit conditions on a periodic cycle during
+  FlowTrade's engine evaluates exit conditions on a periodic cycle during
   market hours (at most every 60 seconds) rather than placing a
   stop-order that rests on the exchange's order book. Between evaluation
   cycles, and during any period the engine or your connectivity is
@@ -77,11 +77,11 @@ choices in this platform that affect the risk you take on.
   guarantee a profit or eliminate loss — a diversified, correctly-sized,
   rule-compliant portfolio can still lose money if the underlying
   strategies underperform or the market moves against them.
-- **You must monitor your own broker account.** In live mode, RuleForge
+- **You must monitor your own broker account.** In live mode, FlowTrade
   reads your positions and cash balance directly from your broker on each
   engine cycle rather than assuming a locally-tracked balance is correct.
   If your broker account is also used for manual trading outside
-  RuleForge, or another tool trades on it, that activity affects the
+  FlowTrade, or another tool trades on it, that activity affects the
   capital and risk limits your automations are working against.
 - **The displayed reference price is not always the exact fill price.**
   Charts and dashboards may show a market price that updates independently
@@ -92,12 +92,12 @@ choices in this platform that affect the risk you take on.
 
 ## 3. Regulatory status
 
-RuleForge is a software platform, not a stockbroker, Research Analyst, or
+FlowTrade is a software platform, not a stockbroker, Research Analyst, or
 Investment Adviser. _[SEBI algorithmic trading framework
 self-attestation/registration status to be completed and stated here
 accurately before this document is used with real users — do not state a
 registration status that has not actually been obtained.]_ Trading through
-RuleForge does not substitute for your own broker's terms, margin rules,
+FlowTrade does not substitute for your own broker's terms, margin rules,
 and exchange-mandated risk disclosures, which continue to apply in full.
 
 ## 4. Acknowledgement

@@ -6,7 +6,7 @@ import (
 	"os/exec"
 	"testing"
 
-	"ruleforge/internal/config"
+	"flowtrade/internal/config"
 )
 
 // TestConfigSubprocessHelper is not a real test on its own -- it's invoked
@@ -67,7 +67,7 @@ func TestLoadConfigProduction_MissingJWTSecret_ExitsNonZero(t *testing.T) {
 	code, _ := runConfigScenario(t, map[string]string{
 		"RF_TEST_SCENARIO": "missing_jwt_secret_prod",
 		"ENVIRONMENT":      "production",
-		"DATABASE_URL":     "postgres://user:pass@db:5432/ruleforge",
+		"DATABASE_URL":     "postgres://user:pass@db:5432/flowtrade",
 		// JWT_SECRET deliberately absent.
 	})
 	if code == 0 {
@@ -79,7 +79,7 @@ func TestLoadConfigProduction_ShortJWTSecret_ExitsNonZero(t *testing.T) {
 	code, _ := runConfigScenario(t, map[string]string{
 		"RF_TEST_SCENARIO": "short_jwt_secret_prod",
 		"ENVIRONMENT":      "production",
-		"DATABASE_URL":     "postgres://user:pass@db:5432/ruleforge",
+		"DATABASE_URL":     "postgres://user:pass@db:5432/flowtrade",
 		"JWT_SECRET":       "too-short",
 	})
 	if code == 0 {
@@ -104,7 +104,7 @@ func TestLoadConfigProduction_ValidConfig_Survives(t *testing.T) {
 		"RF_TEST_SCENARIO": "valid_prod",
 		"ENVIRONMENT":      "production",
 		"JWT_SECRET":       "a-perfectly-fine-32-plus-character-secret-value",
-		"DATABASE_URL":     "postgres://user:pass@db:5432/ruleforge",
+		"DATABASE_URL":     "postgres://user:pass@db:5432/flowtrade",
 	})
 	if code != 0 {
 		t.Fatalf("LoadConfig should succeed with a valid production config, got exit code %d, output:\n%s", code, stdout)
@@ -116,7 +116,7 @@ func TestLoadConfigProduction_MotilalWithoutClientIdentity_ExitsNonZero(t *testi
 		"RF_TEST_SCENARIO":    "motilal_prod_missing_client_identity",
 		"ENVIRONMENT":         "production",
 		"JWT_SECRET":          "a-perfectly-fine-32-plus-character-secret-value",
-		"DATABASE_URL":        "postgres://user:pass@db:5432/ruleforge",
+		"DATABASE_URL":        "postgres://user:pass@db:5432/flowtrade",
 		"MOTILAL_APP_KEY":     "some-app-key",
 		"MOTILAL_APP_SECRET":  "some-app-secret",
 		"MOTILAL_ENVIRONMENT": "production",
@@ -133,12 +133,12 @@ func TestLoadConfigProduction_MotilalWithClientIdentity_Survives(t *testing.T) {
 		"RF_TEST_SCENARIO":    "motilal_prod_with_client_identity",
 		"ENVIRONMENT":         "production",
 		"JWT_SECRET":          "a-perfectly-fine-32-plus-character-secret-value",
-		"DATABASE_URL":        "postgres://user:pass@db:5432/ruleforge",
+		"DATABASE_URL":        "postgres://user:pass@db:5432/flowtrade",
 		"MOTILAL_APP_KEY":     "some-app-key",
 		"MOTILAL_APP_SECRET":  "some-app-secret",
 		"MOTILAL_ENVIRONMENT": "production",
 		"MO_CLIENT_IP":        "203.0.113.10",
-		"MO_CLIENT_DEVICE_ID": "ruleforge-prod-1",
+		"MO_CLIENT_DEVICE_ID": "flowtrade-prod-1",
 	})
 	if code != 0 {
 		t.Fatalf("LoadConfig should survive in production with MO_CLIENT_IP/MO_CLIENT_DEVICE_ID set, got exit code %d, output:\n%s", code, stdout)

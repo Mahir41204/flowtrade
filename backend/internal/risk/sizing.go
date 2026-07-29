@@ -2,8 +2,8 @@ package risk
 
 import (
 	"encoding/json"
+	"flowtrade/internal/marketdata"
 	"math"
-	"ruleforge/internal/marketdata"
 )
 
 // SizingModel names the four position-sizing models this MVP implements,

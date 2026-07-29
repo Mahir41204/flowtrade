@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"ruleforge/internal/auth"
+	"flowtrade/internal/auth"
 )
 
 func TestHashAndCheckPasswordRoundTrip(t *testing.T) {

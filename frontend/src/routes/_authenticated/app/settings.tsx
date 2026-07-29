@@ -476,7 +476,7 @@ function Settings() {
                   <Input
                     value={webhookUrl}
                     onChange={(e) => setWebhookUrl(e.target.value)}
-                    placeholder="https://example.com/webhooks/ruleforge"
+                    placeholder="https://example.com/webhooks/flowtrade"
                   />
                 )}
               </div>

@@ -5,8 +5,8 @@ import (
 	"testing"
 	"time"
 
-	"ruleforge/internal/database"
-	"ruleforge/internal/models"
+	"flowtrade/internal/database"
+	"flowtrade/internal/models"
 
 	"github.com/google/uuid"
 	"go.uber.org/zap"

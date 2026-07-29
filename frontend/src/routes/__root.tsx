@@ -16,7 +16,7 @@ function NotFoundComponent() {
   return (
     <div className="flex min-h-screen items-center justify-center bg-background px-4">
       <div className="max-w-md text-center">
-        <p className="text-xs uppercase tracking-widest text-muted-foreground">RuleForge</p>
+        <p className="text-xs uppercase tracking-widest text-muted-foreground">FlowTrade</p>
         <h1 className="mt-4 text-6xl font-semibold tracking-tight text-gradient">404</h1>
         <p className="mt-3 text-sm text-muted-foreground">This page couldn't be found.</p>
         <a
@@ -61,13 +61,13 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
     meta: [
       { charSet: "utf-8" },
       { name: "viewport", content: "width=device-width, initial-scale=1" },
-      { title: "RuleForge — Rules-based investing on autopilot" },
+      { title: "FlowTrade — Rules-based investing on autopilot" },
       {
         name: "description",
         content:
-          "RuleForge automates disciplined, rules-based investing on Indian equities. Deploy proven strategies, paper trade, and let the engine work while you don't.",
+          "FlowTrade automates disciplined, rules-based investing on Indian equities. Deploy proven strategies, paper trade, and let the engine work while you don't.",
       },
-      { property: "og:title", content: "RuleForge — Rules-based investing on autopilot" },
+      { property: "og:title", content: "FlowTrade — Rules-based investing on autopilot" },
       {
         property: "og:description",
         content:

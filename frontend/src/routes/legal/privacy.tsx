@@ -10,8 +10,8 @@ function PrivacyPage() {
     <LegalLayout title="Privacy Policy" lastUpdated="Draft — pending legal review">
       <LegalSection heading="1. Who this policy covers">
         <p>
-          This policy explains what personal data RuleForge ("we," "us," "our") collects when you
-          use the RuleForge platform, why, how long we keep it, and the rights you have over it
+          This policy explains what personal data FlowTrade ("we," "us," "our") collects when you
+          use the FlowTrade platform, why, how long we keep it, and the rights you have over it
           under India's Digital Personal Data Protection Act, 2023 ("DPDP Act"). "You" are a "Data
           Principal" under that Act; we act as the "Data Fiduciary" for the personal data described
           below.
@@ -32,7 +32,7 @@ function PrivacyPage() {
               {[
                 ["Account data", "Name, email, hashed password", "Authentication, account identification"],
                 ["KYC / identity data", "PAN, date of birth", "Identity verification required before real-money trading; regulatory compliance"],
-                ["Broker connection data", "Broker account identifiers; broker credentials, if you opt into the stored-credential flow", "Letting RuleForge place orders through your broker on your instruction"],
+                ["Broker connection data", "Broker account identifiers; broker credentials, if you opt into the stored-credential flow", "Letting FlowTrade place orders through your broker on your instruction"],
                 ["Trading data", "Orders, executions, positions, strategy configuration, risk settings", "Core product function, audit trail, dispute resolution"],
                 ["Device / security data", "IP address, session and device identifiers, MFA enrollment status", "Fraud prevention, account security, abuse detection"],
                 ["Communications", "Emails we send you (verification, password reset, alerts) and their delivery status", "Account security, product notifications"],
@@ -140,9 +140,9 @@ function PrivacyPage() {
 
       <LegalSection heading="7. Payments">
         <p className="italic">
-          RuleForge does not currently process subscription payments — pricing tiers have not
+          FlowTrade does not currently process subscription payments — pricing tiers have not
           launched as of this document's drafting. When payment processing is added, this section
-          will describe the payment processor used and what RuleForge does and does not store.
+          will describe the payment processor used and what FlowTrade does and does not store.
         </p>
       </LegalSection>
 
@@ -160,7 +160,7 @@ function PrivacyPage() {
       </LegalSection>
 
       <LegalSection heading="9. Children's data">
-        <p>RuleForge is not directed at, and is not knowingly used by, individuals under 18. We do not knowingly collect data from minors.</p>
+        <p>FlowTrade is not directed at, and is not knowingly used by, individuals under 18. We do not knowingly collect data from minors.</p>
       </LegalSection>
 
       <LegalSection heading="10. Contact / Grievance Officer">

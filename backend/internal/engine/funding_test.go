@@ -3,7 +3,7 @@ package engine
 import (
 	"testing"
 
-	"ruleforge/internal/models"
+	"flowtrade/internal/models"
 )
 
 // TestCheckEntryFunding covers the account-cash half of the gate. The

@@ -11,11 +11,11 @@ import (
 	"testing"
 	"time"
 
-	"ruleforge/internal/config"
-	"ruleforge/internal/crypto"
-	"ruleforge/internal/database"
-	"ruleforge/internal/livemarket"
-	"ruleforge/internal/models"
+	"flowtrade/internal/config"
+	"flowtrade/internal/crypto"
+	"flowtrade/internal/database"
+	"flowtrade/internal/livemarket"
+	"flowtrade/internal/models"
 
 	"github.com/google/uuid"
 	"gorm.io/driver/postgres"

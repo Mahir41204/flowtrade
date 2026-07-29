@@ -1,6 +1,6 @@
-# RuleForge Runbook
+# FlowTrade Runbook
 
-Operational reference for running, monitoring, and recovering the RuleForge
+Operational reference for running, monitoring, and recovering the FlowTrade
 stack. See [`README.md`](README.md) for architecture/setup and
 [`docs/SECURITY.md`](docs/SECURITY.md) for the security posture. This
 document assumes the Phase 0 deployment shape from `CLAUDE.md`: a single
@@ -24,7 +24,7 @@ docker compose up -d postgres
 
 # 2. Backend
 cd backend
-DATABASE_URL="postgres://ruleforge:ruleforge_dev_only@localhost:5433/ruleforge?sslmode=disable" go run ./cmd/api
+DATABASE_URL="postgres://flowtrade:flowtrade_dev_only@localhost:5433/flowtrade?sslmode=disable" go run ./cmd/api
 
 # 3. Frontend
 cd frontend
@@ -97,10 +97,10 @@ change behavior materially:
 
 ```bash
 # Local (Docker Compose):
-docker compose exec postgres pg_dump -U ruleforge ruleforge > backup-$(date +%Y%m%d).sql
+docker compose exec postgres pg_dump -U flowtrade flowtrade > backup-$(date +%Y%m%d).sql
 
 # Restore into a fresh database:
-docker compose exec -T postgres psql -U ruleforge -d ruleforge < backup-20260101.sql
+docker compose exec -T postgres psql -U flowtrade -d flowtrade < backup-20260101.sql
 ```
 
 For a managed Postgres provider (RDS, Render, Supabase, etc.), use the

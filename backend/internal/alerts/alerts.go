@@ -9,14 +9,14 @@ import (
 	"bytes"
 	"encoding/base64"
 	"encoding/json"
+	"flowtrade/internal/config"
+	"flowtrade/internal/database"
+	"flowtrade/internal/models"
 	"fmt"
 	"mime/multipart"
 	"net/http"
 	"net/smtp"
 	"net/textproto"
-	"ruleforge/internal/config"
-	"ruleforge/internal/database"
-	"ruleforge/internal/models"
 	"time"
 
 	"go.uber.org/zap"
@@ -174,7 +174,7 @@ func SendWebhook(rawURL string, n models.Notification) error {
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("User-Agent", "RuleForge-Webhook/1.0")
+	req.Header.Set("User-Agent", "FlowTrade-Webhook/1.0")
 
 	resp, err := webhookClient.Do(req)
 	if err != nil {

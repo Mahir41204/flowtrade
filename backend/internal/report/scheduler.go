@@ -1,11 +1,11 @@
 package report
 
 import (
+	"flowtrade/internal/alerts"
+	"flowtrade/internal/database"
+	"flowtrade/internal/models"
+	"flowtrade/internal/notify"
 	"fmt"
-	"ruleforge/internal/alerts"
-	"ruleforge/internal/database"
-	"ruleforge/internal/models"
-	"ruleforge/internal/notify"
 	"time"
 
 	"github.com/google/uuid"
@@ -115,7 +115,7 @@ func (s *Scheduler) deliver(userID uuid.UUID, cadence string, from, to time.Time
 
 	file := models.ReportFile{
 		ID: uuid.New(), UserID: userID,
-		Filename:    fmt.Sprintf("ruleforge-%s-report-%s.html", cadence, to.In(ist).Format("2006-01-02")),
+		Filename:    fmt.Sprintf("flowtrade-%s-report-%s.html", cadence, to.In(ist).Format("2006-01-02")),
 		ContentType: "text/html; charset=utf-8",
 		Data:        html,
 	}

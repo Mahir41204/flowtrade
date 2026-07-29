@@ -1,14 +1,14 @@
 package handlers
 
 import (
+	"flowtrade/internal/audit"
+	"flowtrade/internal/config"
+	"flowtrade/internal/database"
+	"flowtrade/internal/models"
+	"flowtrade/internal/notify"
+	"flowtrade/internal/risk"
 	"fmt"
 	"net/http"
-	"ruleforge/internal/audit"
-	"ruleforge/internal/config"
-	"ruleforge/internal/database"
-	"ruleforge/internal/models"
-	"ruleforge/internal/notify"
-	"ruleforge/internal/risk"
 	"runtime"
 	"time"
 
@@ -167,7 +167,7 @@ func (h *AdminHandler) HaltAutomations(c *gin.Context) {
 		}
 		notified[a.UserID] = true
 		notify.Create(a.UserID, "automation_paused",
-			"Your automations have been paused by RuleForge",
+			"Your automations have been paused by FlowTrade",
 			"A platform-wide pause was applied by an administrator. Your positions are untouched. You can resume your automations from the Automations page once the notice is lifted.", "")
 	}
 

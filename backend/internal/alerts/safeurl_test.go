@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"testing"
 
-	"ruleforge/internal/models"
+	"flowtrade/internal/models"
 )
 
 func mustParseIP(t *testing.T, s string) net.IP {

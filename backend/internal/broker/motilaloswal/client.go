@@ -28,11 +28,11 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"flowtrade/internal/broker"
+	"flowtrade/internal/crypto"
 	"fmt"
 	"io"
 	"net/http"
-	"ruleforge/internal/broker"
-	"ruleforge/internal/crypto"
 	"strconv"
 	"strings"
 	"sync"
@@ -131,7 +131,7 @@ func (c *Client) commonHeaders(session *broker.Session) http.Header {
 	h.Set("Accept", "application/json")
 	h.Set("Content-Type", "application/json")
 	// MO's server validates this against a specific expected format --
-	// "RuleForge/1.0" was rejected live with MO2004 ("UserAgent is Invalid
+	// "FlowTrade/1.0" was rejected live with MO2004 ("UserAgent is Invalid
 	// In Header Parameter"). Matching their own documented example value
 	// exactly, since the validation rule itself isn't documented.
 	h.Set("User-Agent", "MOSL/V.1.1.0")
@@ -141,15 +141,15 @@ func (c *Client) commonHeaders(session *broker.Session) http.Header {
 	h.Set("ClientPublicIp", clientIP)
 	h.Set("MacAddress", deviceID)
 	h.Set("SourceId", "WEB")
-	h.Set("vendorinfo", "RuleForge")
+	h.Set("vendorinfo", "FlowTrade")
 	h.Set("osname", "Linux")
 	h.Set("osversion", "1.0")
 	h.Set("devicemodel", "Server")
-	h.Set("manufacturer", "RuleForge")
-	h.Set("productname", "RuleForge")
+	h.Set("manufacturer", "FlowTrade")
+	h.Set("productname", "FlowTrade")
 	h.Set("productversion", "1.0")
-	h.Set("installedappid", "ruleforge-backend")
-	h.Set("browsername", "RuleForge-Backend")
+	h.Set("installedappid", "flowtrade-backend")
+	h.Set("browsername", "FlowTrade-Backend")
 	h.Set("browserversion", "1.0")
 	if session != nil {
 		h.Set("Authorization", session.Token)

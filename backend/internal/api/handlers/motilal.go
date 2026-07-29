@@ -2,10 +2,10 @@ package handlers
 
 import (
 	"errors"
+	"flowtrade/internal/broker"
+	"flowtrade/internal/database"
+	"flowtrade/internal/models"
 	"net/http"
-	"ruleforge/internal/broker"
-	"ruleforge/internal/database"
-	"ruleforge/internal/models"
 	"strconv"
 	"strings"
 

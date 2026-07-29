@@ -1,8 +1,8 @@
 package risk
 
 import (
+	"flowtrade/internal/marketdata"
 	"fmt"
-	"ruleforge/internal/marketdata"
 )
 
 // ExposureHeadroom is what Steps 6-7 actually compute: not a pass/fail on a
@@ -35,7 +35,7 @@ func CheckExposure(req EvalRequest, universe []marketdata.Symbol) (approved bool
 	// emerging as a side effect of the other checks (Section 3/13's
 	// governing rule: leverage defaults to 0x and is never silently enabled).
 	if req.Portfolio.Cash < 0 {
-		return false, ExposureHeadroom{}, "Account is carrying negative cash (implied leverage) -- blocked; RuleForge does not permit borrowed capital"
+		return false, ExposureHeadroom{}, "Account is carrying negative cash (implied leverage) -- blocked; FlowTrade does not permit borrowed capital"
 	}
 
 	// Cash reserve floor.

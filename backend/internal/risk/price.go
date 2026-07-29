@@ -1,7 +1,7 @@
 package risk
 
 import (
-	"ruleforge/internal/marketdata"
+	"flowtrade/internal/marketdata"
 )
 
 // PriceFor returns the price this evaluation should reason about: the most

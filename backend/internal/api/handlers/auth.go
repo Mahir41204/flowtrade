@@ -2,15 +2,15 @@ package handlers
 
 import (
 	"errors"
+	"flowtrade/internal/alerts"
+	"flowtrade/internal/api/middleware"
+	"flowtrade/internal/audit"
+	"flowtrade/internal/auth"
+	"flowtrade/internal/config"
+	"flowtrade/internal/database"
+	"flowtrade/internal/models"
 	"fmt"
 	"net/http"
-	"ruleforge/internal/alerts"
-	"ruleforge/internal/api/middleware"
-	"ruleforge/internal/audit"
-	"ruleforge/internal/auth"
-	"ruleforge/internal/config"
-	"ruleforge/internal/database"
-	"ruleforge/internal/models"
 	"strings"
 	"time"
 
@@ -90,18 +90,18 @@ func sendAuthLink(to, purpose, body, link string) {
 			zap.String("to", to), zap.String("purpose", purpose), zap.String("link", link))
 		return
 	}
-	if err := alerts.SendEmail(to, "RuleForge: "+purpose, body); err != nil {
+	if err := alerts.SendEmail(to, "FlowTrade: "+purpose, body); err != nil {
 		zap.L().Warn("auth: failed to send email", zap.String("to", to), zap.String("purpose", purpose), zap.Error(err))
 	}
 }
 
 func verificationEmailBody(link string) string {
-	return fmt.Sprintf("Welcome to RuleForge.\n\nVerify your email to activate your account:\n%s\n\n"+
+	return fmt.Sprintf("Welcome to FlowTrade.\n\nVerify your email to activate your account:\n%s\n\n"+
 		"This link expires in 24 hours. If you didn't create this account, you can ignore this email.", link)
 }
 
 func passwordResetEmailBody(link string) string {
-	return fmt.Sprintf("A password reset was requested for your RuleForge account.\n\nSet a new password:\n%s\n\n"+
+	return fmt.Sprintf("A password reset was requested for your FlowTrade account.\n\nSet a new password:\n%s\n\n"+
 		"This link expires in 1 hour. If you didn't request this, you can ignore this email -- your password will not change.", link)
 }
 

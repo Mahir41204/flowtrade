@@ -8,8 +8,8 @@
 package report
 
 import (
-	"ruleforge/internal/database"
-	"ruleforge/internal/models"
+	"flowtrade/internal/database"
+	"flowtrade/internal/models"
 	"time"
 
 	"github.com/google/uuid"

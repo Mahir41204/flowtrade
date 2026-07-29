@@ -1,8 +1,8 @@
-# RuleForge Terms of Service
+# FlowTrade Terms of Service
 
 > **DRAFT — NOT LEGAL ADVICE, NOT YET REVIEWED BY COUNSEL.**
 > This document was written by an engineering pass through the codebase to
-> describe, in plain and accurate terms, what RuleForge actually does today.
+> describe, in plain and accurate terms, what FlowTrade actually does today.
 > It is a starting point for a SEBI-registered compliance professional and a
 > lawyer qualified in Indian securities and technology law to review, correct,
 > and formally adopt — not a document any real user should be asked to accept
@@ -11,21 +11,21 @@
 > real-world action beyond writing.
 
 **Last updated:** _[fill in on adoption]_
-**Effective for:** RuleForge, operated by _[legal entity name — fill in]_
-("RuleForge," "we," "us," or "our")
+**Effective for:** FlowTrade, operated by _[legal entity name — fill in]_
+("FlowTrade," "we," "us," or "our")
 
 ---
 
-## 1. What RuleForge is
+## 1. What FlowTrade is
 
-RuleForge is a software platform that lets a user select, configure, and run
+FlowTrade is a software platform that lets a user select, configure, and run
 rules-based trading strategies against their own brokerage account, and
 review paper (simulated) results before committing real capital. Every
-strategy is a deterministic, published ruleset — RuleForge does not use
+strategy is a deterministic, published ruleset — FlowTrade does not use
 discretionary human judgment to pick trades on your behalf, and does not
 claim any strategy will be profitable.
 
-**RuleForge is not:**
+**FlowTrade is not:**
 
 - A stockbroker. We do not hold your funds or securities, and we do not
   execute trades directly against an exchange. Real-money orders are placed
@@ -46,7 +46,7 @@ claim any strategy will be profitable.
 You must be at least 18 years old, capable of entering into a binding
 contract under the Indian Contract Act, 1872, and — for any feature that
 places real orders — hold a valid trading and demat account with a broker
-RuleForge supports. You are responsible for ensuring your use of RuleForge
+FlowTrade supports. You are responsible for ensuring your use of FlowTrade
 complies with the laws applicable to you, including SEBI's regulations on
 algorithmic trading.
 
@@ -54,35 +54,35 @@ algorithmic trading.
 
 - You must provide accurate information at registration and keep it
   current, including for KYC purposes (Section 5).
-- You are responsible for the security of your RuleForge login credentials
+- You are responsible for the security of your FlowTrade login credentials
   and for all activity under your account. Enable two-factor authentication
   where offered.
 - You must notify us promptly of any unauthorized access to your account.
 
-## 4. How real-money trading works on RuleForge
+## 4. How real-money trading works on FlowTrade
 
 - **Broker connection.** To trade with real money, you connect your own
   broker account. In the default flow, you authenticate directly on your
-  broker's own login page — RuleForge never sees your broker password. An
-  advanced, opt-in flow lets you store broker credentials with RuleForge
+  broker's own login page — FlowTrade never sees your broker password. An
+  advanced, opt-in flow lets you store broker credentials with FlowTrade
   (encrypted at rest) so automated strategies can re-authenticate without
   your daily involvement; you may revoke this at any time by disconnecting
   the broker.
 - **Deployment gates.** Before a strategy can trade real money for a given
   (user, strategy) pair, it must have run in paper mode for a minimum
   probation period, your KYC must be verified, the strategy must be marked
-  SEBI-registered by RuleForge's own compliance process, and you must
+  SEBI-registered by FlowTrade's own compliance process, and you must
   affirmatively confirm you understand you are deploying real capital.
   These gates exist to slow down real-money deployment, not to represent a
   regulatory approval of any specific strategy's suitability for you.
 - **Risk controls.** Every order — whether generated automatically by a
-  strategy or placed manually by you — passes through RuleForge's risk
+  strategy or placed manually by you — passes through FlowTrade's risk
   engine, which enforces position size, sector, correlation, drawdown, and
   other limits you configure. These limits reduce, but do not eliminate,
   the risk of loss. A "kill switch" lets you halt all trading instantly.
 - **You remain responsible.** You are solely responsible for monitoring any
   automation you deploy, for the capital you allocate to it, and for any
-  losses that result. RuleForge does not place discretionary trades on your
+  losses that result. FlowTrade does not place discretionary trades on your
   behalf beyond executing the rules you selected and configured.
 
 ## 5. KYC and identity information
@@ -96,7 +96,7 @@ collected, stored, and protected.
 
 ## 6. No investment advice; no guaranteed returns
 
-Nothing on RuleForge — including strategy descriptions, backtest results,
+Nothing on FlowTrade — including strategy descriptions, backtest results,
 or marketplace performance statistics — is a recommendation to buy or sell
 any security, or a promise of any particular outcome. Backtested and
 simulated results have material limitations (see the Risk Disclosure
@@ -113,21 +113,21 @@ document's drafting and will be added here before any commercial launch.]_
 
 ## 8. Acceptable use
 
-You agree not to: use RuleForge for any unlawful purpose; attempt to
+You agree not to: use FlowTrade for any unlawful purpose; attempt to
 circumvent the risk engine, deployment gates, or other safety controls;
 interfere with the platform's operation or other users' access; reverse
 engineer the platform except as permitted by law; or use automated means to
-access RuleForge outside of the features we provide for that purpose.
+access FlowTrade outside of the features we provide for that purpose.
 
 ## 9. Intellectual property
 
-RuleForge and its strategy implementations, software, and content are owned
+FlowTrade and its strategy implementations, software, and content are owned
 by us or our licensors. You retain ownership of your own account
 configuration and data. We do not claim ownership of your trading results.
 
 ## 10. Disclaimers and limitation of liability
 
-RuleForge is provided "as is" without warranties of any kind, express or
+FlowTrade is provided "as is" without warranties of any kind, express or
 implied, including fitness for a particular purpose. To the maximum extent
 permitted by law, we are not liable for trading losses, lost profits, or
 any indirect, incidental, or consequential damages arising from your use of
@@ -138,13 +138,13 @@ law.
 
 ## 11. Indemnification
 
-You agree to indemnify RuleForge against claims arising from your breach of
+You agree to indemnify FlowTrade against claims arising from your breach of
 these Terms, your violation of applicable law, or your trading activity
 conducted through the platform.
 
 ## 12. Termination
 
-You may stop using RuleForge and disconnect your broker at any time. We may
+You may stop using FlowTrade and disconnect your broker at any time. We may
 suspend or terminate your account for violation of these Terms, suspected
 fraud, or as required by law. We will make reasonable efforts to notify you
 and preserve your access to your own trade history and records on
@@ -160,7 +160,7 @@ notified in-app or by email before they take effect.
 These Terms are governed by the laws of India. Disputes are subject to the
 exclusive jurisdiction of the courts of _[city — fill in]_, India, without
 prejudice to any SEBI grievance mechanism (SCORES) that may separately
-apply once RuleForge holds an applicable SEBI registration.
+apply once FlowTrade holds an applicable SEBI registration.
 
 ## 15. Contact
 

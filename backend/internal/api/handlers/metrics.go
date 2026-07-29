@@ -7,9 +7,9 @@ import (
 	"strings"
 	"time"
 
-	"ruleforge/internal/database"
-	"ruleforge/internal/models"
-	"ruleforge/internal/risk"
+	"flowtrade/internal/database"
+	"flowtrade/internal/models"
+	"flowtrade/internal/risk"
 
 	"github.com/gin-gonic/gin"
 )
@@ -55,21 +55,21 @@ func Metrics(c *gin.Context) {
 		fmt.Fprintf(&b, "# HELP %s %s\n# TYPE %s %s\n%s %v\n", name, help, name, typ, name, value)
 	}
 
-	metric("ruleforge_uptime_seconds", "Seconds since this process started.", "counter",
+	metric("flowtrade_uptime_seconds", "Seconds since this process started.", "counter",
 		time.Since(processStartedAt).Seconds())
-	metric("ruleforge_memory_alloc_bytes", "Currently allocated heap memory.", "gauge",
+	metric("flowtrade_memory_alloc_bytes", "Currently allocated heap memory.", "gauge",
 		float64(mem.Alloc))
-	metric("ruleforge_goroutines", "Current number of goroutines.", "gauge",
+	metric("flowtrade_goroutines", "Current number of goroutines.", "gauge",
 		float64(runtime.NumGoroutine()))
-	metric("ruleforge_db_open_connections", "Open DB pool connections.", "gauge",
+	metric("flowtrade_db_open_connections", "Open DB pool connections.", "gauge",
 		float64(dbOpen))
-	metric("ruleforge_db_idle_connections", "Idle DB pool connections.", "gauge",
+	metric("flowtrade_db_idle_connections", "Idle DB pool connections.", "gauge",
 		float64(dbIdle))
-	metric("ruleforge_orders_pending", "Orders currently in pending status.", "gauge",
+	metric("flowtrade_orders_pending", "Orders currently in pending status.", "gauge",
 		float64(pendingOrders))
-	metric("ruleforge_orders_rejected_24h", "Orders rejected in the last 24 hours.", "gauge",
+	metric("flowtrade_orders_rejected_24h", "Orders rejected in the last 24 hours.", "gauge",
 		float64(rejected24h))
-	metric("ruleforge_market_open", "Whether the NSE cash session is open right now (1) or not (0).", "gauge",
+	metric("flowtrade_market_open", "Whether the NSE cash session is open right now (1) or not (0).", "gauge",
 		float64(marketOpen))
 
 	c.Data(http.StatusOK, "text/plain; version=0.0.4; charset=utf-8", []byte(b.String()))

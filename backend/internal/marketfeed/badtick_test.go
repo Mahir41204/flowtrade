@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"ruleforge/internal/livemarket"
+	"flowtrade/internal/livemarket"
 )
 
 func bar(daysAgo int, close float64) livemarket.Candle {

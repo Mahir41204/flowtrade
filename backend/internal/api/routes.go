@@ -1,8 +1,8 @@
 package api
 
 import (
-	"ruleforge/internal/api/handlers"
-	"ruleforge/internal/api/middleware"
+	"flowtrade/internal/api/handlers"
+	"flowtrade/internal/api/middleware"
 	"time"
 
 	"github.com/gin-gonic/gin"

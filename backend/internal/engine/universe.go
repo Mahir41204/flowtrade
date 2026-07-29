@@ -1,9 +1,9 @@
 package engine
 
 import (
-	"ruleforge/internal/database"
-	"ruleforge/internal/marketdata"
-	"ruleforge/internal/models"
+	"flowtrade/internal/database"
+	"flowtrade/internal/marketdata"
+	"flowtrade/internal/models"
 
 	"github.com/google/uuid"
 	"go.uber.org/zap"

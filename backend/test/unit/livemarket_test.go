@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"ruleforge/internal/livemarket"
+	"flowtrade/internal/livemarket"
 )
 
 // fakeProvider is a controllable, in-memory stand-in for the real Twelve

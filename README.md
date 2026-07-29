@@ -1,4 +1,4 @@
-# RuleForge
+# FlowTrade
 
 An algorithmic trading platform: a React/TanStack Start frontend and a Go
 risk-and-execution engine backend.
@@ -62,7 +62,7 @@ entirely rather than let a broken feed be misread as "sell everything," and
 every strategy evaluation -- filled, rejected, or a no-op -- is now
 recorded to an append-only `strategy_decisions` journal table with the
 price, bar history depth, and the strategy's own numeric inputs at decision
-time. Positions and orders are still simulated in RuleForge's own ledger;
+time. Positions and orders are still simulated in FlowTrade's own ledger;
 this pass made the *inputs* to those decisions real, not the fills
 themselves.
 
@@ -77,7 +77,7 @@ themselves.
 
 ```bash
 # 1. Clone and install frontend deps (npm workspace -- run from repo root)
-git clone <this-repo-url> ruleforge && cd ruleforge
+git clone <this-repo-url> flowtrade && cd flowtrade
 npm install
 
 # 2. Copy env files (already pre-filled with working local-dev values --
@@ -107,7 +107,7 @@ go mod download
 # .env's DATABASE_URL points at the Docker-network hostname "postgres",
 # which only resolves from inside another container -- override it to the
 # host-mapped port when running the binary directly on your machine.
-DATABASE_URL="postgres://ruleforge:ruleforge_dev_only@localhost:5433/ruleforge?sslmode=disable" \
+DATABASE_URL="postgres://flowtrade:flowtrade_dev_only@localhost:5433/flowtrade?sslmode=disable" \
   go run ./cmd/api
 ```
 
@@ -125,8 +125,8 @@ go test ./test/unit/...
 # Note the 5433 host port -- docker-compose.yml maps 5433->5432 so this
 # doesn't collide with a Postgres you may already have running locally.
 docker compose up -d postgres
-createdb -h localhost -p 5433 -U ruleforge ruleforge_test   # one-time, if it doesn't exist
-export TEST_DATABASE_URL="postgres://ruleforge:ruleforge_dev_only@localhost:5433/ruleforge_test?sslmode=disable"
+createdb -h localhost -p 5433 -U flowtrade flowtrade_test   # one-time, if it doesn't exist
+export TEST_DATABASE_URL="postgres://flowtrade:flowtrade_dev_only@localhost:5433/flowtrade_test?sslmode=disable"
 go test ./...
 ```
 
@@ -142,7 +142,7 @@ live inside `backend/` rather than the top-level `tests/` folder.
 npm run build --workspace frontend
 
 # Backend -- container image
-docker build -t ruleforge-backend:latest ./backend
+docker build -t flowtrade-backend:latest ./backend
 ```
 
 ## Deploying
@@ -170,7 +170,7 @@ host you use, set at minimum:
 | `ENVIRONMENT`            | `production` -- this makes missing secrets a hard failure, not a silent insecure default |
 | `DATABASE_URL`           | Your production Postgres connection string                         |
 | `JWT_SECRET`             | 32+ random characters, e.g. `openssl rand -base64 48`               |
-| `CORS_ALLOWED_ORIGINS`   | Your deployed frontend's origin, e.g. `https://ruleforge.pages.dev` |
+| `CORS_ALLOWED_ORIGINS`   | Your deployed frontend's origin, e.g. `https://flowtrade.pages.dev` |
 | `PORT`                   | Usually set automatically by the platform                          |
 | `MOTILAL_APP_KEY` / `MOTILAL_APP_SECRET` | Optional -- enables the Motilal Oswal broker integration. From your MO developer portal, not a per-user credential |
 | `CREDENTIAL_ENCRYPTION_KEY` | Required before anyone can connect Motilal Oswal or enroll MFA (encrypts stored session/credential data). `openssl rand -base64 32` |

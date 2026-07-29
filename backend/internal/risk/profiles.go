@@ -2,7 +2,7 @@ package risk
 
 import (
 	"encoding/json"
-	"ruleforge/internal/models"
+	"flowtrade/internal/models"
 
 	"github.com/google/uuid"
 )

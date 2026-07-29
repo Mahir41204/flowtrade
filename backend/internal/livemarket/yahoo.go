@@ -143,7 +143,7 @@ func (c *YahooClient) fetchChart(ctx context.Context, symbol, interval, rng stri
 		return nil, fmt.Errorf("yahoo: building request: %w", err)
 	}
 	// Yahoo serves an error page to requests without a browser-like agent.
-	req.Header.Set("User-Agent", "Mozilla/5.0 (compatible; RuleForge/1.0)")
+	req.Header.Set("User-Agent", "Mozilla/5.0 (compatible; FlowTrade/1.0)")
 	req.Header.Set("Accept", "application/json")
 
 	res, err := c.httpClient.Do(req)

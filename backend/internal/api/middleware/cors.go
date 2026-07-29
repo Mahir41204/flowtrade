@@ -1,8 +1,8 @@
 package middleware
 
 import (
+	"flowtrade/internal/config"
 	"net/http"
-	"ruleforge/internal/config"
 	"strings"
 
 	"github.com/gin-gonic/gin"

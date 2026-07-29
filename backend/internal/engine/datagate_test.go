@@ -3,7 +3,7 @@ package engine
 import (
 	"testing"
 
-	"ruleforge/internal/marketdata"
+	"flowtrade/internal/marketdata"
 )
 
 // buildCandleMap returns a universe map where the first `healthy` symbols have

@@ -5,7 +5,7 @@
 Frontend tests live in the top-level `tests/frontend/`. Go tests for this
 backend do not, for a language reason rather than a preference: Go's
 `internal/` package visibility rule only allows code **inside this module's
-own directory tree** to import `ruleforge/internal/...` packages. A test
+own directory tree** to import `flowtrade/internal/...` packages. A test
 file living in a sibling top-level folder (outside `backend/`) cannot
 import them at all -- it's a compiler-enforced boundary, not a build
 setting. So these tests live at `backend/test/`, clearly separated from
@@ -34,8 +34,8 @@ go test ./test/unit/...
 
 # Everything, including integration tests, against the docker-compose Postgres:
 docker compose up -d postgres
-export TEST_DATABASE_URL="postgres://ruleforge:ruleforge_dev_only@localhost:5432/ruleforge_test?sslmode=disable"
-createdb -h localhost -U ruleforge ruleforge_test 2>/dev/null || true
+export TEST_DATABASE_URL="postgres://flowtrade:flowtrade_dev_only@localhost:5432/flowtrade_test?sslmode=disable"
+createdb -h localhost -U flowtrade flowtrade_test 2>/dev/null || true
 go test ./...
 
 # With coverage:
@@ -44,7 +44,7 @@ go tool cover -html=coverage.out -o coverage.html
 ```
 
 Use a **separate database** from the one the app itself runs against
-(`ruleforge_test` above, not `ruleforge`) -- integration tests truncate
+(`flowtrade_test` above, not `flowtrade`) -- integration tests truncate
 every table they touch between runs.
 
 ## What's covered, and how thoroughly

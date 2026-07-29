@@ -2,7 +2,7 @@ package livemarket
 
 import (
 	"context"
-	"ruleforge/internal/marketdata"
+	"flowtrade/internal/marketdata"
 	"strconv"
 	"sync"
 	"time"

@@ -1,7 +1,7 @@
 package database
 
 import (
-	"ruleforge/internal/config"
+	"flowtrade/internal/config"
 	"time"
 
 	"go.uber.org/zap"

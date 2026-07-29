@@ -468,7 +468,7 @@ function ManualTrade() {
                   </div>
                   {type === "market" && (
                     <p className="text-[11px] text-muted-foreground">
-                      Fills against RuleForge's latest stored price (updated every few minutes
+                      Fills against FlowTrade's latest stored price (updated every few minutes
                       during market hours), not the live quote shown above -- the two can differ
                       slightly.
                     </p>

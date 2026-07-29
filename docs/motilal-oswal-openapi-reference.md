@@ -126,7 +126,7 @@ Response gives `uniqueorderid` — save this, it's what you use for modify/cance
 
 `exchangename` values: `NSE`, `BSE`, `NSEFO`, `NSECD`, `MCX`, `BSEFO`, `NCDEX`, `NSECO`, `BSECO`.
 
-This is how you resolve human-readable symbols → `symboltoken` for order placement. Worth caching/refreshing this daily in RuleForge rather than hitting it per-request.
+This is how you resolve human-readable symbols → `symboltoken` for order placement. Worth caching/refreshing this daily in FlowTrade rather than hitting it per-request.
 
 ---
 

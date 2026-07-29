@@ -1,12 +1,12 @@
 package handlers
 
 import (
+	"flowtrade/internal/broker"
+	"flowtrade/internal/database"
+	"flowtrade/internal/models"
+	"flowtrade/internal/notify"
 	"fmt"
 	"net/http"
-	"ruleforge/internal/broker"
-	"ruleforge/internal/database"
-	"ruleforge/internal/models"
-	"ruleforge/internal/notify"
 	"strconv"
 	"strings"
 

@@ -33,7 +33,7 @@ function Notifications() {
 
   async function downloadReport(reportId: string, cadence: string) {
     try {
-      await reportsApi.download(reportId, `ruleforge-${cadence}-report.html`);
+      await reportsApi.download(reportId, `flowtrade-${cadence}-report.html`);
     } catch (err) {
       toast.error(err instanceof ApiError ? err.message : "Failed to download report");
     }

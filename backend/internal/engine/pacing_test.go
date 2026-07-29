@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"ruleforge/internal/models"
+	"flowtrade/internal/models"
 
 	"github.com/google/uuid"
 )

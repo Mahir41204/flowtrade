@@ -4,8 +4,8 @@ import (
 	"testing"
 	"time"
 
-	"ruleforge/internal/marketdata"
-	"ruleforge/internal/models"
+	"flowtrade/internal/marketdata"
+	"flowtrade/internal/models"
 )
 
 // trendingCandles builds `n` daily bars rising at a constant per-bar rate,

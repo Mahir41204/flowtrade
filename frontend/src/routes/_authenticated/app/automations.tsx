@@ -294,7 +294,7 @@ function Automations() {
             </p>
             {confirmStop.mode === "live" && (
               <p className="mt-3 rounded-md border border-warning/30 bg-warning/5 p-2 text-xs text-warning">
-                This is a live automation. RuleForge will not market-sell real holdings
+                This is a live automation. FlowTrade will not market-sell real holdings
                 automatically; you'll be told what remains open so you can close it from Manual
                 Trade or your broker.
               </p>

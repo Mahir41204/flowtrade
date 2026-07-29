@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"ruleforge/internal/api/middleware"
+	"flowtrade/internal/api/middleware"
 
 	"github.com/gin-gonic/gin"
 )

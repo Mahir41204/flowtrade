@@ -2,10 +2,10 @@ package handlers
 
 import (
 	"errors"
+	"flowtrade/internal/database"
+	"flowtrade/internal/marketdata"
+	"flowtrade/internal/models"
 	"net/http"
-	"ruleforge/internal/database"
-	"ruleforge/internal/marketdata"
-	"ruleforge/internal/models"
 	"strings"
 
 	"github.com/gin-gonic/gin"

@@ -23,13 +23,13 @@ package reconcile
 import (
 	"context"
 	"encoding/json"
+	"flowtrade/internal/broker"
+	"flowtrade/internal/brokersession"
+	"flowtrade/internal/database"
+	"flowtrade/internal/models"
+	"flowtrade/internal/notify"
 	"fmt"
 	"math"
-	"ruleforge/internal/broker"
-	"ruleforge/internal/brokersession"
-	"ruleforge/internal/database"
-	"ruleforge/internal/models"
-	"ruleforge/internal/notify"
 	"strings"
 
 	"github.com/google/uuid"
@@ -133,7 +133,7 @@ func Run(ctx context.Context, conn models.BrokerConnection) models.Reconciliatio
 
 	// Positions/holdings the broker reports but this app never placed an
 	// order for -- e.g. activity done directly in the broker's own app,
-	// bypassing RuleForge entirely. Best-effort: a broker adapter without
+	// bypassing FlowTrade entirely. Best-effort: a broker adapter without
 	// a real Positions/Holdings implementation just contributes nothing
 	// here rather than failing the whole run.
 	tracked := trackedSymbols(conn.ID)
@@ -241,7 +241,7 @@ func reconcileTrade(local models.Order, brokerOrder broker.OrderResult) *discrep
 
 		notify.Create(trade.UserID, "reconciliation_drift",
 			fmt.Sprintf("Correction: %s %s did not fill", trade.Side, trade.Symbol),
-			fmt.Sprintf("Your broker reports this order as %q. The provisional fill RuleForge recorded when the order was accepted has been reversed, so your P&L and deployed capital are correct again.", brokerOrder.Status), "")
+			fmt.Sprintf("Your broker reports this order as %q. The provisional fill FlowTrade recorded when the order was accepted has been reversed, so your P&L and deployed capital are correct again.", brokerOrder.Status), "")
 
 		return &discrepancy{
 			Type: "provisional_fill_reversed", OrderID: local.ID.String(), Symbol: trade.Symbol,

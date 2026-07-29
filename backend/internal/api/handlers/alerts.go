@@ -1,10 +1,10 @@
 package handlers
 
 import (
+	"flowtrade/internal/alerts"
+	"flowtrade/internal/database"
+	"flowtrade/internal/models"
 	"net/http"
-	"ruleforge/internal/alerts"
-	"ruleforge/internal/database"
-	"ruleforge/internal/models"
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"

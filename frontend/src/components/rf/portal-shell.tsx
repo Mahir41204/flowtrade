@@ -79,7 +79,7 @@ export function PortalShell() {
             <Layers className="h-4 w-4" />
           </div>
           <span className="text-base font-semibold tracking-tight text-sidebar-foreground">
-            RuleForge
+            FlowTrade
           </span>
         </div>
         <nav className="flex-1 space-y-0.5 overflow-y-auto p-3">
@@ -156,7 +156,7 @@ export function PortalShell() {
           <div className="grid h-7 w-7 place-items-center rounded-md gradient-primary text-primary-foreground">
             <Layers className="h-4 w-4" />
           </div>
-          <span className="text-sm font-semibold">RuleForge</span>
+          <span className="text-sm font-semibold">FlowTrade</span>
         </div>
         <Link to="/app/notifications" className="relative">
           <Bell className="h-5 w-5" />
@@ -174,7 +174,7 @@ export function PortalShell() {
           <div className="absolute inset-0 bg-black/60" onClick={() => setMobileOpen(false)} />
           <aside className="relative flex w-72 flex-col bg-sidebar">
             <div className="flex h-14 items-center justify-between border-b border-sidebar-border px-4">
-              <span className="text-sm font-semibold">RuleForge</span>
+              <span className="text-sm font-semibold">FlowTrade</span>
               <button onClick={() => setMobileOpen(false)}>
                 <X className="h-5 w-5" />
               </button>

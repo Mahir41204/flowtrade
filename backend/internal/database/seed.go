@@ -2,7 +2,7 @@ package database
 
 import (
 	"encoding/json"
-	"ruleforge/internal/models"
+	"flowtrade/internal/models"
 
 	"go.uber.org/zap"
 )

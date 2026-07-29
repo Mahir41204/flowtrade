@@ -3,12 +3,12 @@ package handlers
 import (
 	"encoding/json"
 	"errors"
+	"flowtrade/internal/backtest"
+	"flowtrade/internal/database"
+	"flowtrade/internal/engine"
+	"flowtrade/internal/models"
 	"math"
 	"net/http"
-	"ruleforge/internal/backtest"
-	"ruleforge/internal/database"
-	"ruleforge/internal/engine"
-	"ruleforge/internal/models"
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"

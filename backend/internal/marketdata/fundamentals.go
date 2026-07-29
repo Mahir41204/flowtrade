@@ -3,7 +3,7 @@ package marketdata
 // -----------------------------------------------------------------------------
 // SIMULATED FUNDAMENTALS — READ THIS BEFORE TOUCHING PRODUCTION DATA
 // -----------------------------------------------------------------------------
-// RuleForge's market data pipeline is entirely synthetic (see market.go) — there
+// FlowTrade's market data pipeline is entirely synthetic (see market.go) — there
 // is no real broker or data-vendor connection yet. Two of the ten marketplace
 // strategies (Magic Formula and Piotroski F-Score) are fundamentals-driven, not
 // price-driven, so they cannot run at all without *some* set of financial-
@@ -18,7 +18,7 @@ package marketdata
 // This is still a simulation. Before this strategy touches real capital, the
 // FundamentalsMap below must be replaced with an actual fundamental-data feed
 // (e.g. screener.in / Tijori / a licensed data vendor, or the NSE/BSE corporate
-// filings themselves) — see RuleForge_Post_Validation_Roadmap.md, Phase 0.
+// filings themselves) — see FlowTrade_Post_Validation_Roadmap.md, Phase 0.
 // -----------------------------------------------------------------------------
 
 type Fundamentals struct {

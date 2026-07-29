@@ -2,10 +2,10 @@ package handlers
 
 import (
 	"encoding/json"
+	"flowtrade/internal/database"
+	"flowtrade/internal/models"
 	"fmt"
 	"net/http"
-	"ruleforge/internal/database"
-	"ruleforge/internal/models"
 	"strings"
 	"time"
 

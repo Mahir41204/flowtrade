@@ -59,7 +59,7 @@ const reportTemplate = `<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title>RuleForge -- {{.PeriodLabel}}</title>
+<title>FlowTrade -- {{.PeriodLabel}}</title>
 <style>
   body { font-family: -apple-system, Segoe UI, Roboto, Arial, sans-serif; background: #0f1115; color: #e6e8eb; margin: 0; padding: 24px; }
   .wrap { max-width: 880px; margin: 0 auto; }
@@ -189,7 +189,7 @@ const reportTemplate = `<!DOCTYPE html>
   </section>
   {{end}}
 
-  <footer>RuleForge automated {{.Cadence}} report &middot; period {{.From.Format "2006-01-02 15:04"}} to {{.To.Format "2006-01-02 15:04"}} UTC</footer>
+  <footer>FlowTrade automated {{.Cadence}} report &middot; period {{.From.Format "2006-01-02 15:04"}} to {{.To.Format "2006-01-02 15:04"}} UTC</footer>
 </div>
 </body>
 </html>

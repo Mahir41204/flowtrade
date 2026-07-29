@@ -1,9 +1,9 @@
 package handlers
 
 import (
+	"flowtrade/internal/database"
+	"flowtrade/internal/models"
 	"net/http"
-	"ruleforge/internal/database"
-	"ruleforge/internal/models"
 	"time"
 
 	"github.com/gin-gonic/gin"

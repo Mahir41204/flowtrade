@@ -1,14 +1,14 @@
 package handlers
 
 import (
+	"flowtrade/internal/audit"
+	"flowtrade/internal/config"
+	"flowtrade/internal/crypto"
+	"flowtrade/internal/database"
+	"flowtrade/internal/models"
+	"flowtrade/internal/notify"
 	"net/http"
 	"regexp"
-	"ruleforge/internal/audit"
-	"ruleforge/internal/config"
-	"ruleforge/internal/crypto"
-	"ruleforge/internal/database"
-	"ruleforge/internal/models"
-	"ruleforge/internal/notify"
 	"time"
 
 	"github.com/gin-gonic/gin"

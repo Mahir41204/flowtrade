@@ -4,7 +4,7 @@ import (
 	"net/http"
 	"testing"
 
-	"ruleforge/test/testutil"
+	"flowtrade/test/testutil"
 )
 
 // These tests exist because manual orders bypassing the Risk Engine

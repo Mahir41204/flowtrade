@@ -2,10 +2,10 @@ package risk
 
 import (
 	"encoding/json"
+	"flowtrade/internal/database"
+	"flowtrade/internal/models"
+	"flowtrade/internal/notify"
 	"fmt"
-	"ruleforge/internal/database"
-	"ruleforge/internal/models"
-	"ruleforge/internal/notify"
 
 	"github.com/google/uuid"
 )

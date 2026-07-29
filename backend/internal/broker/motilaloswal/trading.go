@@ -3,9 +3,9 @@ package motilaloswal
 import (
 	"context"
 	"encoding/json"
+	"flowtrade/internal/broker"
 	"fmt"
 	"math"
-	"ruleforge/internal/broker"
 	"strings"
 
 	"go.uber.org/zap"
@@ -189,7 +189,7 @@ func (c *Client) PlaceOrder(ctx context.Context, session broker.Session, req bro
 		"quantityinlot":     req.Qty,
 		"disclosedquantity": 0,
 		"amoorder":          "N",
-		// MO caps this field at 10 characters -- "ruleforge-manual" (16)
+		// MO caps this field at 10 characters -- "flowtrade-manual" (16)
 		// was rejected outright with M01080 "Tag Field can not be More
 		// then 10 character" on a real placeorder call before this fix.
 		"tag": tag,
