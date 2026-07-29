@@ -259,6 +259,24 @@ function AuthPage() {
                 </Button>
               </form>
 
+              {mode === "signup" && (
+                <p className="mt-4 text-center text-xs text-muted-foreground">
+                  By creating an account you agree to the{" "}
+                  <Link to="/legal/terms" className="text-primary hover:underline">
+                    Terms of Service
+                  </Link>
+                  ,{" "}
+                  <Link to="/legal/privacy" className="text-primary hover:underline">
+                    Privacy Policy
+                  </Link>
+                  , and{" "}
+                  <Link to="/legal/risk-disclosure" className="text-primary hover:underline">
+                    Risk Disclosure
+                  </Link>
+                  .
+                </p>
+              )}
+
               <p className="mt-6 text-center text-sm text-muted-foreground">
                 {mode === "signin" ? "No account yet?" : "Already have one?"}{" "}
                 <button

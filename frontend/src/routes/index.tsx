@@ -383,13 +383,24 @@ function Landing() {
       </section>
 
       <footer className="border-t border-border py-10">
-        <div className="mx-auto flex max-w-6xl items-center justify-between px-6 text-xs text-muted-foreground">
+        <div className="mx-auto flex max-w-6xl flex-col gap-4 px-6 text-xs text-muted-foreground sm:flex-row sm:items-center sm:justify-between">
           <div className="flex items-center gap-2">
             <div className="grid h-6 w-6 place-items-center rounded gradient-primary text-primary-foreground">
               <Layers className="h-3 w-3" />
             </div>
             <span>© 2026 RuleForge · Simulated MVP</span>
           </div>
+          <nav className="flex items-center gap-4">
+            <Link to="/legal/terms" className="hover:text-foreground">
+              Terms
+            </Link>
+            <Link to="/legal/privacy" className="hover:text-foreground">
+              Privacy
+            </Link>
+            <Link to="/legal/risk-disclosure" className="hover:text-foreground">
+              Risk disclosure
+            </Link>
+          </nav>
           <p>Not investment advice. For demonstration only.</p>
         </div>
       </footer>
