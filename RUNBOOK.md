@@ -37,46 +37,62 @@ Metrics (Prometheus text format): `curl http://localhost:3000/metrics`.
 ### Production
 
 **Current status:** frontend is live at https://flowtrade.wystone.tech
-(Cloudflare Worker + Custom Domain). Backend is built and configured but
-**not yet deployed** — Cloudflare Containers (what it deploys as) requires
-the Workers Paid plan, and this account is still on Free. Until that's
-upgraded, `https://api.flowtrade.wystone.tech` (already reserved in
-`cloudflare/backend/wrangler.jsonc`'s routes) won't resolve, and the live
-site's login/trading features won't work — the marketing/legal pages will,
-since those are fully static.
+(Cloudflare Worker + Custom Domain). Backend is built and configured on
+**two** paths but **not deployed on either yet**:
 
-To finish the backend deploy once the account is on Workers Paid
-(https://dash.cloudflare.com/?to=/:account/workers/plans, ~$5/mo covers a
-`lite` container instance running continuously — see the cost breakdown
-in this session's own reasoning, no other config changes needed):
+1. **Render** (current pick, 2026-07-29) — `render.yaml` at the repo root
+   is a ready-to-go Blueprint for `backend/Dockerfile`, unmodified. Blocked
+   on account creation: Claude can't sign up for a new service on your
+   behalf (even a free tier) — that step needs you. Once you have a Render
+   account: dashboard → "New +" → "Blueprint" → connect this repo → Render
+   reads `render.yaml` and prompts for every `sync: false` env var (paste
+   from `backend/.env.production`, gitignored, never commit or paste its
+   values into `render.yaml` itself). Free tier caveat: Render's free web
+   services spin down after ~15 min idle and cold-start (~30-60s) on the
+   next request — same practical limitation as Cloudflare Containers'
+   `sleepAfter`, i.e. the background schedulers (8s engine tick,
+   reconciliation, reports) pause during idle stretches rather than
+   running truly continuously, unless/until upgraded to a paid instance.
+2. **Cloudflare Containers** (`cloudflare/backend/`) — fully built and
+   `wrangler deploy --dry-run`-verified, but blocked on the account
+   needing the Workers Paid plan (Containers requires it; this account is
+   on Free). Left in place as a documented alternative, not actively
+   being pursued right now. See the git history around 2026-07-29 for the
+   full reasoning if reviving this path.
 
-```bash
-cd cloudflare/backend
-npx wrangler deploy
-```
+Either way, `https://api.flowtrade.wystone.tech` won't resolve and the
+live site's login/trading features won't work until one of these
+completes — the marketing/legal pages work regardless, since those are
+fully static.
 
-Secrets (`DATABASE_URL`, `JWT_SECRET`, `CREDENTIAL_ENCRYPTION_KEY`) are
-already set on the `flowtrade-backend` Worker via `wrangler secret bulk`.
-A local copy of record lives at `backend/.env.production` (gitignored —
-never commit it). It points at a Supabase Postgres project via the
-**Supavisor pooler** (`aws-1-ap-northeast-2.pooler.supabase.com:5432`),
+**Database**: both paths point at the same Supabase Postgres project via
+the **Supavisor pooler** (`aws-1-ap-northeast-2.pooler.supabase.com:5432`),
 not the direct `db.<ref>.supabase.co` host — that one is IPv6-only and
-won't resolve from most IPv4-only environments, Cloudflare included.
+won't resolve from most IPv4-only environments (confirmed against this
+session's own sandboxed environment). Migrations + all 22 strategies
+already ran successfully against it.
 
-Deliberately **not** configured yet, so a fresh deploy can't place a real
-broker order or send real email until someone decides to turn those on:
-- `MOTILAL_APP_KEY`/`MOTILAL_APP_SECRET`/`MOTILAL_ENVIRONMENT`/
-  `MO_CLIENT_IP`/`MO_CLIENT_DEVICE_ID` — real Motilal Oswal credentials
-  already exist in the *local dev* `backend/.env` (with
-  `MOTILAL_ENVIRONMENT=production`, i.e. real money). Don't copy those
-  into the production secrets without deciding that on purpose — every
-  visitor who connects a broker and enables live trading on the public
-  site would be placing real orders through them.
+**Motilal Oswal — injected, still can't boot**: at the user's explicit
+request, real production `MOTILAL_APP_KEY`/`MOTILAL_APP_SECRET`/
+`MOTILAL_ENVIRONMENT=production` are in `backend/.env.production` (and
+already set as Cloudflare Worker secrets/vars) and `MO_CLIENT_DEVICE_ID`
+was freshly generated (safe — it's an arbitrary stable identifier per
+`config.go`'s doc comment, not tied to real hardware). **`MO_CLIENT_IP` is
+still blank** — the app hard-refuses to boot with
+`MOTILAL_ENVIRONMENT=production` and this unset (a real-money safety
+check). Neither hosting path has an out-of-the-box static outbound IP:
+Cloudflare Containers doesn't document one at all; Render's free/default
+tier uses shared per-region IP ranges, with a real fixed IP only via its
+paid "dedicated outbound IPs" add-on. Needs a decision: treat this field
+as non-network-enforced metadata and use a labeled placeholder, get
+Render's dedicated-IP add-on, or confirm a specific IP already registered
+with MO some other way — see this session's own back-and-forth with the
+user for the options as presented.
+
 - `SMTP_*` — unset means verification/password-reset emails silently
   no-op, and unlike dev there's no `dev_link` fallback in production (see
   `auth.go`'s `devLinkForResponse`). New user registration is blocked at
-  the verify-email step until this is set and the Worker is redeployed
-  (`wrangler secret put SMTP_HOST`, etc., then `wrangler deploy` again).
+  the verify-email step until this is set.
 
 **Early access gate**: `EARLY_ACCESS_MODE=true` + `EARLY_ACCESS_OWNER_EMAIL`
 restrict `Register`/`Login` to that one email plus any account already
@@ -96,7 +112,8 @@ Redeploying after a code change:
 # Frontend
 cd frontend && VITE_API_BASE_URL=https://api.flowtrade.wystone.tech npm run build && npx wrangler deploy
 
-# Backend (once Workers Paid is active)
+# Backend -- Render: push to the connected branch, Render auto-deploys.
+# Backend -- Cloudflare (if that path gets revived instead):
 cd cloudflare/backend && npx wrangler deploy
 ```
 

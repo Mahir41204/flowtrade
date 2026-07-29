@@ -1,0 +1,56 @@
+# Render Blueprint for the FlowTrade backend -- deploys backend/Dockerfile
+# unmodified (the same image built/verified for the Cloudflare Containers
+# path this session, before pivoting to Render). See RUNBOOK.md's
+# "Production" section for the full deploy story and what's still pending.
+#
+# To use: connect this repo in the Render dashboard ("New +" -> "Blueprint"),
+# point it at this file. Render will prompt for every envVar marked
+# `sync: false` below during setup -- paste the values from
+# backend/.env.production (gitignored, never commit it, never paste its
+# values into this file).
+services:
+  - name: flowtrade-backend
+    type: web
+    runtime: docker
+    dockerfilePath: ./backend/Dockerfile
+    dockerContext: ./backend
+    plan: free
+    region: singapore
+    healthCheckPath: /health
+    envVars:
+      # PORT is injected by Render itself -- the app already reads whatever
+      # PORT is set to (internal/config/config.go), so it's deliberately
+      # not listed here; don't hardcode it.
+      - key: ENVIRONMENT
+        value: production
+      - key: CORS_ALLOWED_ORIGINS
+        value: https://flowtrade.wystone.tech
+      - key: PUBLIC_APP_URL
+        value: https://flowtrade.wystone.tech
+      - key: STATIC_IP_CONFIRMED
+        value: "false"
+      - key: MOTILAL_ENVIRONMENT
+        value: production
+      - key: EARLY_ACCESS_MODE
+        value: "true"
+      - key: EARLY_ACCESS_OWNER_EMAIL
+        value: pmahir2004@gmail.com
+      # Everything below is sensitive or still undecided -- paste in the
+      # Render dashboard during Blueprint setup, never here.
+      - key: DATABASE_URL
+        sync: false
+      - key: JWT_SECRET
+        sync: false
+      - key: CREDENTIAL_ENCRYPTION_KEY
+        sync: false
+      - key: MOTILAL_APP_KEY
+        sync: false
+      - key: MOTILAL_APP_SECRET
+        sync: false
+      - key: MO_CLIENT_DEVICE_ID
+        sync: false
+      # Still unresolved as of this Blueprint's creation -- see RUNBOOK.md.
+      # The app refuses to boot with MOTILAL_ENVIRONMENT=production and
+      # this unset.
+      - key: MO_CLIENT_IP
+        sync: false
