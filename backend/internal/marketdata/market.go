@@ -103,7 +103,14 @@ var NSESymbols = []Symbol{
 	// it's here anyway. BasePrice/Vol/Drift match AssetGold's entry in
 	// assets.go exactly (same real instrument), so the synthetic fallback
 	// agrees with itself regardless of which code path asks for it.
-	{Ticker: AssetGold, Name: "Nippon India ETF Gold BeES", Sector: "Commodities", BasePrice: 62, Vol: 0.13, Drift: 0.09, IsETF: true},
+	{Ticker: AssetGold, Name: "Nippon India ETF Gold BeES", Sector: "Commodities", BasePrice: 117, Vol: 0.15, Drift: 0.12, IsETF: true},
+
+	// Same reasoning as AssetGold immediately above, for the same reason:
+	// this makes SILVERBEES reachable by any per-stock strategy's own
+	// watchlist/ResolveUniverse path, not just the fixed asset-class sleeve
+	// gold_silver_vol_target.go uses it for. BasePrice/Vol/Drift match
+	// AssetSilver's entry in assets.go exactly.
+	{Ticker: AssetSilver, Name: "Nippon India ETF Silver BeES", Sector: "Commodities", BasePrice: 207, Vol: 0.28, Drift: 0.10, IsETF: true},
 }
 
 var SymbolMap map[string]Symbol

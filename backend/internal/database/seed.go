@@ -7,7 +7,7 @@ import (
 	"go.uber.org/zap"
 )
 
-// seedStrategy describes one of the twenty marketplace strategies for the
+// seedStrategy describes one of the twenty-two marketplace strategies for the
 // initial DB seed. Config carries every user-tunable parameter the engine
 // (internal/engine/strategies.go) actually reads -- nothing here is
 // decorative. Stats is deliberately left as {"backtest_status":"pending"}
@@ -261,9 +261,39 @@ var seedStrategies = []seedStrategy{
 		},
 		RiskLevel: "high", HoldingPeriod: "swing", MinCapital: 150000,
 	},
+	// -------------------------------------------------------------------
+	// Third batch (21-22). Built from an actual research pass (30y of
+	// Yahoo-sourced GC=F/SI=F, cross-checked against real GOLDBEES/
+	// SILVERBEES history) rather than assumed technique -- see
+	// internal/engine/gold_silver_vol_target.go's package doc comment for
+	// what was tried, what didn't hold up (binary trend filters, gold/silver
+	// ratio rotation), and what did (volatility targeting).
+	// -------------------------------------------------------------------
+	{
+		Name:            "Gold Vol-Target",
+		EngineKey:       "gold_vol_target",
+		Category:        "Volatility",
+		Description:     "Holds more gold when it's calm, less when it's turbulent -- no leverage, the rest sits in cash.",
+		LongDescription: "Volatility-targeted long-only gold exposure: weight = target volatility / trailing realized volatility, capped at fully invested (this platform permits no leverage). Backtested on 26 years of real gold data (2000-2026): improved Sharpe from 0.68 (buy-and-hold) to ~0.78 and cut max drawdown from 44% to ~37-40%, checked across five separate ~5-year regimes rather than one cherry-picked window. Deliberately does NOT use a binary trend filter (tested worse than buy-and-hold on this data) or gold/silver ratio rotation (tested no better than a static split, net of costs) -- see the strategy's own code comments for the numbers.",
+		Config: map[string]interface{}{
+			"targetVolPct": 13.0, "volLookbackDays": 60, "maxWeight": 1.0, "rebalanceBandPct": 7.5, "rebalanceMinutes": 10080,
+		},
+		RiskLevel: "medium", HoldingPeriod: "position", MinCapital: 50000,
+	},
+	{
+		Name:            "Silver Vol-Target",
+		EngineKey:       "silver_vol_target",
+		Category:        "Volatility",
+		Description:     "Same volatility-targeting mechanism as Gold Vol-Target, tuned to silver's naturally higher, spikier volatility.",
+		LongDescription: "Volatility-targeted long-only silver exposure: same mechanism as Gold Vol-Target (weight = target volatility / trailing realized volatility, no leverage), with a higher target vol band tuned to silver's own historical volatility, roughly double gold's. Improves Sharpe modestly over buy-and-hold (~0.50 vs ~0.46 on 26 years of data) but max drawdown stays large (51-67%) -- silver's own crashes are fast and severe (COMEX fell ~18% in one session in Sept 2011; SILVERBEES itself fell ~38% top-to-bottom in four trading days in Jan-Feb 2026) and no rule tested changes that. Size this smaller than a gold allocation, or skip it, if that drawdown profile doesn't fit your risk tolerance.",
+		Config: map[string]interface{}{
+			"targetVolPct": 22.0, "volLookbackDays": 60, "maxWeight": 1.0, "rebalanceBandPct": 7.5, "rebalanceMinutes": 10080,
+		},
+		RiskLevel: "high", HoldingPeriod: "position", MinCapital: 50000,
+	},
 }
 
-// SeedStrategies upserts the twenty marketplace strategies by EngineKey, so it's
+// SeedStrategies upserts the twenty-two marketplace strategies by EngineKey, so it's
 // safe to call on every startup: existing rows are updated (in case Config
 // defaults changed), nothing is duplicated, and no user-created strategies
 // (AuthorID != nil, once that feature exists) are touched.

@@ -38,6 +38,7 @@ const (
 	AssetDomesticEquity = "NIFTYBEES"
 	AssetIntlEquity     = "GLOBALEQ"
 	AssetGold           = "GOLDBEES"
+	AssetSilver         = "SILVERBEES"
 	AssetCash           = "LIQUIDBEES"
 	AssetGilt           = "GILT"
 )
@@ -52,6 +53,9 @@ const (
 //	            offshore-equity ETF on NSE, which matters more than label
 //	            precision for a momentum comparison.
 //	GOLDBEES    Nippon India ETF Gold BeES
+//	SILVERBEES  Nippon India ETF Silver BeES -- launched Feb 2022, so its
+//	            real history is short (~4.5y) next to GOLDBEES' ~17y. High
+//	            AUM/liquidity on NSE regardless (see gold_silver_vol_target.go).
 //	LIQUIDBEES  Nippon India ETF Liquid BeES. NOTE: its NAV is pinned at
 //	            ~Rs.1000 and its yield is paid out as daily dividend UNITS, so
 //	            its price return is ~0.00%/yr by construction (verified: 1000.00
@@ -64,7 +68,8 @@ const (
 var AssetClasses = []AssetClass{
 	{Key: AssetDomesticEquity, Name: "Domestic Equity Index (Nifty 50 proxy)", FeedSymbol: "NIFTYBEES", BasePrice: 250, Vol: 0.15, Drift: 0.12},
 	{Key: AssetIntlEquity, Name: "International Equity Index (Nasdaq 100 proxy)", FeedSymbol: "MON100", BasePrice: 340, Vol: 0.19, Drift: 0.11},
-	{Key: AssetGold, Name: "Gold (INR)", FeedSymbol: "GOLDBEES", BasePrice: 62, Vol: 0.13, Drift: 0.09},
+	{Key: AssetGold, Name: "Gold (INR)", FeedSymbol: "GOLDBEES", BasePrice: 117, Vol: 0.15, Drift: 0.12},
+	{Key: AssetSilver, Name: "Silver (INR)", FeedSymbol: "SILVERBEES", BasePrice: 207, Vol: 0.28, Drift: 0.10},
 	{Key: AssetCash, Name: "Liquid / Short-Duration Debt", FeedSymbol: "LIQUIDBEES", BasePrice: 1000, Vol: 0.01, Drift: 0.065},
 	{Key: AssetGilt, Name: "Government Bonds (5yr G-Sec proxy)", FeedSymbol: "GILT5YBEES", BasePrice: 1200, Vol: 0.09, Drift: 0.075},
 }
