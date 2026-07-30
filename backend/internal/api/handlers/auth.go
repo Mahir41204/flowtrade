@@ -294,10 +294,16 @@ func (h *AuthHandler) Register(c *gin.Context) {
 	// trade or see a meaningful dashboard total immediately, without first
 	// having to deploy an automation (which would otherwise be the only
 	// thing that lazily creates a portfolio -- see
-	// internal/engine/engine.go's loadOrCreatePortfolio).
+	// internal/engine/engine.go's loadOrCreatePortfolio). Cash starts at 0
+	// (not a pre-loaded demo balance) at the product owner's explicit
+	// request. NOTE: there is currently no deposit/add-funds endpoint
+	// anywhere in the app (see PortfolioHandler) -- until one exists, a
+	// new account cannot deploy any automation or place a manual trade
+	// (both require available cash) without capital being added directly
+	// against the database.
 	starterPortfolios := []models.Portfolio{
-		{ID: uuid.New(), UserID: user.ID, Mode: "paper", Cash: 1000000, EquityValue: 0},
-		{ID: uuid.New(), UserID: user.ID, Mode: "live_sim", Cash: 500000, EquityValue: 0},
+		{ID: uuid.New(), UserID: user.ID, Mode: "paper", Cash: 0, EquityValue: 0},
+		{ID: uuid.New(), UserID: user.ID, Mode: "live_sim", Cash: 0, EquityValue: 0},
 	}
 	if err := tx.Create(&starterPortfolios).Error; err != nil {
 		tx.Rollback()

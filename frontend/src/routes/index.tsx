@@ -132,7 +132,7 @@ function Landing() {
             </p>
             <div className="grid grid-cols-1 gap-0 md:grid-cols-3">
               {[
-                { label: "Portfolio value", value: "₹10,00,000", change: "Starting paper capital" },
+                { label: "Portfolio value", value: "₹0", change: "New account" },
                 { label: "Active strategies", value: "0", change: "Deploy your first one" },
                 { label: "Risk controls", value: "Armed", change: "Kill switch on every account" },
               ].map((s) => (
@@ -370,7 +370,7 @@ function Landing() {
             Trade the plan, not the emotion.
           </h2>
           <p className="mt-4 text-muted-foreground">
-            Start with ₹10,00,000 in paper capital. Deploy your first strategy in under two minutes.
+            Create an account and explore the platform in under two minutes.
           </p>
           <Link
             to="/auth"
