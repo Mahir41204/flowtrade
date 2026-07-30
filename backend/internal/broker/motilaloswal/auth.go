@@ -126,8 +126,12 @@ func (c *Client) CompleteHostedLogin(ctx context.Context, query url.Values) (bro
 
 	authToken := firstQueryValue(query, "authtoken", "auth_token", "token")
 	if authToken == "" {
+		// Logs only the param NAMES, never the query string itself: if MO's
+		// real callback uses a param name outside the candidate list above,
+		// the value under that name could be the actual auth token, and
+		// query.Encode() would put it straight into the log.
 		zap.L().Warn("motilaloswal: hosted login callback had no recognized auth token param",
-			zap.String("query", query.Encode()))
+			zap.Strings("param_names", queryKeys(query)))
 		return broker.Session{}, fmt.Errorf(
 			"motilaloswal: the login callback didn't include a recognized auth token")
 	}
@@ -157,8 +161,10 @@ func (c *Client) lookupUserID(ctx context.Context, authToken string) (string, er
 	}
 	id := extractString(obj, "clientcode", "userid", "client_code", "loginid")
 	if id == "" {
+		// Field names only, never the response body -- getprofile can return
+		// PII (name, email, phone) that has no reason to land in logs.
 		zap.L().Debug("motilaloswal: getprofile response had no recognized account id field",
-			zap.Any("body", obj))
+			zap.Strings("field_names", objectKeys(obj)))
 		return "", fmt.Errorf(
 			"motilaloswal: could not determine the account id from the login callback or getprofile")
 	}
@@ -175,6 +181,25 @@ func firstQueryValue(q url.Values, candidates ...string) string {
 		}
 	}
 	return ""
+}
+
+// queryKeys and objectKeys return just the field names of a query string /
+// decoded JSON object, for logging shapes without values -- see their call
+// sites in CompleteHostedLogin/lookupUserID above.
+func queryKeys(q url.Values) []string {
+	keys := make([]string, 0, len(q))
+	for k := range q {
+		keys = append(keys, k)
+	}
+	return keys
+}
+
+func objectKeys(obj map[string]any) []string {
+	keys := make([]string, 0, len(obj))
+	for k := range obj {
+		keys = append(keys, k)
+	}
+	return keys
 }
 
 // next6AMIST returns today's 6 AM IST if it hasn't passed yet, otherwise

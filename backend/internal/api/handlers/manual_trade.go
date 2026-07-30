@@ -18,6 +18,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
+	"go.uber.org/zap"
 	"gorm.io/gorm/clause"
 )
 
@@ -480,8 +481,11 @@ func placeViaBroker(c *gin.Context, userID uuid.UUID, req PlaceManualTradeReques
 	// safe one to place unattended orders into.
 	livePortfolio, livePositions, err := brokerRiskState(c, b, conn)
 	if err != nil {
+		// err can carry raw broker/MO response detail (see brokerRiskState) --
+		// logged, not appended to the client-facing message.
+		zap.L().Warn("manual_trade: broker risk state read failed", zap.String("broker", conn.Broker), zap.Error(err))
 		reject(http.StatusBadGateway,
-			"Couldn't read your account from "+brokerDisplayNames[conn.Broker]+" to risk-check this order: "+err.Error(), &conn.ID, nil)
+			"Couldn't read your account from "+brokerDisplayNames[conn.Broker]+" to risk-check this order", &conn.ID, nil)
 		return
 	}
 

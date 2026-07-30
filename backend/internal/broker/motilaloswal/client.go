@@ -215,7 +215,7 @@ func (c *Client) doObject(ctx context.Context, path string, body map[string]any,
 	obj := map[string]any{}
 	if err := json.Unmarshal(raw, &obj); err != nil {
 		zap.L().Debug("motilaloswal: response was neither a data object nor a flat envelope",
-			zap.String("path", path), zap.ByteString("body", truncate(raw, 500)))
+			zap.String("path", path), zap.ByteString("body", redactedBody(path, raw)))
 		return nil, fmt.Errorf("motilaloswal: decoding response from %s: %w", path, err)
 	}
 	return obj, nil
@@ -255,14 +255,14 @@ func (c *Client) doRaw(ctx context.Context, path string, body map[string]any, se
 	if res.StatusCode >= 300 {
 		zap.L().Warn("motilaloswal: non-2xx response",
 			zap.String("path", path), zap.Int("status", res.StatusCode),
-			zap.ByteString("body", truncate(respBody, 500)))
+			zap.ByteString("body", redactedBody(path, respBody)))
 		return nil, nil, fmt.Errorf("motilaloswal: %s returned status %d", path, res.StatusCode)
 	}
 
 	var env moEnvelope
 	if err := json.Unmarshal(respBody, &env); err != nil {
 		zap.L().Debug("motilaloswal: response did not match the standard envelope",
-			zap.String("path", path), zap.ByteString("body", truncate(respBody, 500)))
+			zap.String("path", path), zap.ByteString("body", redactedBody(path, respBody)))
 		return nil, nil, fmt.Errorf("motilaloswal: decoding response from %s: %w", path, err)
 	}
 	if !strings.EqualFold(env.Status, "SUCCESS") {
@@ -276,6 +276,25 @@ func truncate(b []byte, n int) []byte {
 		return b
 	}
 	return b[:n]
+}
+
+// sensitiveResponsePaths are endpoints whose response body can carry a
+// session/auth token -- these are never logged even truncated, since a
+// malformed-response failure is exactly the case where the body might
+// contain a token under a field name this client doesn't recognize.
+var sensitiveResponsePaths = []string{"login", "accesstoken", "authdirectapi", "getprofile"}
+
+// redactedBody returns b unchanged for logging unless path looks like an
+// auth/session endpoint, in which case it returns a fixed placeholder --
+// see sensitiveResponsePaths.
+func redactedBody(path string, b []byte) []byte {
+	lower := strings.ToLower(path)
+	for _, p := range sensitiveResponsePaths {
+		if strings.Contains(lower, p) {
+			return []byte(fmt.Sprintf("[redacted -- %d bytes from a session/auth endpoint]", len(b)))
+		}
+	}
+	return truncate(b, 500)
 }
 
 // hashPassword implements the documented password field:

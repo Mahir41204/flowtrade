@@ -18,6 +18,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
+	"go.uber.org/zap"
 	"gorm.io/gorm"
 )
 
@@ -109,8 +110,15 @@ func (h *BrokerHandler) Connect(c *gin.Context) {
 			TOTPSecret:     req.TOTPSecret,
 		})
 		if err != nil {
+			// Logged, not stored/returned verbatim: MO's own error text can
+			// distinguish "wrong password" from "wrong TOTP", which would let
+			// a client differentially enumerate a broker credential.
+			// conn.LastError IS persisted and re-served on every later fetch
+			// of this connection (see GetAll/finalizeBrokerConnect below), so
+			// it must stay a fixed, safe message.
+			zap.L().Warn("broker: direct login failed", zap.String("broker", req.Broker), zap.Error(err))
 			conn.Status = "error"
-			conn.LastError = err.Error()
+			conn.LastError = brokerDisplayNames[req.Broker] + " login failed -- check your credentials and try again"
 		} else {
 			encCred, err := buildEncryptedCredential(conn.ID, req, session)
 			if err != nil {
@@ -228,8 +236,12 @@ func (h *BrokerHandler) CompleteHostedLogin(c *gin.Context) {
 	var cred *models.BrokerCredential
 	session, err := hl.CompleteHostedLogin(c.Request.Context(), query)
 	if err != nil {
+		// Same reasoning as the direct-login path above: conn.LastError is
+		// persisted and re-served later, so it must stay a fixed, safe
+		// message rather than whatever MO's callback handling returned.
+		zap.L().Warn("broker: hosted login callback failed", zap.String("broker", brokerCode), zap.Error(err))
 		conn.Status = "error"
-		conn.LastError = err.Error()
+		conn.LastError = brokerDisplayNames[brokerCode] + " login failed -- try reconnecting"
 	} else {
 		extraJSON, _ := json.Marshal(session.Extra)
 		expiresAt := session.ExpiresAt
@@ -307,7 +319,8 @@ func humanizeCryptoErr(err error) error {
 	if errors.Is(err, crypto.ErrKeyNotConfigured) {
 		return errors.New("server isn't configured to store broker credentials yet (CREDENTIAL_ENCRYPTION_KEY missing)")
 	}
-	return err
+	zap.L().Warn("broker: credential encrypt/decrypt failed", zap.Error(err))
+	return errors.New("stored broker credentials could not be processed -- reconnect your broker")
 }
 
 // resolveSession returns a valid broker.Session for this connection,

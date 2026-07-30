@@ -18,6 +18,8 @@ import (
 	"flowtrade/internal/models"
 	"fmt"
 	"time"
+
+	"go.uber.org/zap"
 )
 
 // brokerDisplayNames mirrors api/handlers/broker.go's map of the same name
@@ -36,11 +38,16 @@ var brokerDisplayNames = map[string]string{
 
 // humanizeCryptoErr mirrors api/handlers/broker.go's function of the same
 // name/purpose (also duplicated, same reasoning as brokerDisplayNames above).
+// Anything other than a missing key (a tampered/corrupted ciphertext, e.g.)
+// is logged here rather than returned to the caller -- the raw Go crypto
+// error string is an internal detail, not something a client response
+// should carry (CLAUDE.md's error-envelope rule).
 func humanizeCryptoErr(err error) error {
 	if errors.Is(err, crypto.ErrKeyNotConfigured) {
 		return errors.New("server isn't configured to store broker credentials yet (CREDENTIAL_ENCRYPTION_KEY missing)")
 	}
-	return err
+	zap.L().Warn("brokersession: credential decrypt failed", zap.Error(err))
+	return errors.New("stored broker credentials could not be read -- reconnect your broker")
 }
 
 // Resolve returns a usable Session for conn, silently refreshing it via
@@ -99,7 +106,12 @@ func Resolve(ctx context.Context, conn models.BrokerConnection) (broker.Session,
 		TOTPSecret:     totpSecret,
 	})
 	if err != nil {
-		return broker.Session{}, err
+		// The raw upstream error is logged, not returned: MO's own message
+		// can distinguish "wrong password" from "wrong TOTP", which would
+		// let a client differentially enumerate a broker credential by
+		// reading error text alone.
+		zap.L().Warn("brokersession: broker login failed", zap.String("broker", conn.Broker), zap.Error(err))
+		return broker.Session{}, fmt.Errorf("%s login failed -- check your stored credentials or reconnect from the Brokers page", brokerDisplayNames[conn.Broker])
 	}
 
 	extraJSON, _ := json.Marshal(session.Extra)

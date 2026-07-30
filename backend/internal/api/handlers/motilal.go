@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/gin-gonic/gin"
+	"go.uber.org/zap"
 )
 
 // MotilalHandler exposes Motilal Oswal's own market data directly (as
@@ -108,6 +109,10 @@ func writeMarketDataError(c *gin.Context, err error) {
 	case errors.Is(err, broker.ErrNotImplemented):
 		c.JSON(http.StatusNotImplemented, gin.H{"error": "This broker doesn't have a real integration yet."})
 	default:
-		c.JSON(http.StatusBadGateway, gin.H{"error": err.Error()})
+		// The raw error here can carry MO's own HTTP/response detail (see
+		// motilaloswal/client.go) -- logged, not returned, per CLAUDE.md's
+		// error-envelope rule.
+		zap.L().Warn("motilal: market data request failed", zap.Error(err))
+		c.JSON(http.StatusBadGateway, gin.H{"error": "Couldn't fetch market data from Motilal Oswal right now."})
 	}
 }
