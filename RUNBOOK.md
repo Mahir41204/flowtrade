@@ -91,14 +91,25 @@ client's HTTP transport at it; see `motilaloswal.Config.ProxyURL`'s doc
 comment and `infra/mo-proxy/README.md` for the full deploy/redeploy
 steps and firewall setup. `STATIC_IP_CONFIRMED=true` now, accurately.
 
-- **SMTP — configured, via Brevo.** `smtp-relay.brevo.com:587`, using the
-  account owner's own Brevo account ("CliniQFlow"). `SMTP_USERNAME` is
-  Brevo's separate SMTP login (`aae13e001@smtp-brevo.com` — NOT the
-  account email; fetched via `GET https://api.brevo.com/v3/account`,
-  `relay.data.userName`), `SMTP_PASSWORD` is the Brevo SMTP key (distinct
-  from Brevo's API key, which the app doesn't use). `SMTP_FROM` is
-  `pmahir2004@gmail.com`, confirmed as an active verified sender via
-  `GET https://api.brevo.com/v3/senders` — Brevo rejects sends from an
+- **Email — configured, via Brevo's HTTPS API (not raw SMTP).** Account is
+  the owner's own Brevo account ("CliniQFlow"). Raw SMTP
+  (`smtp-relay.brevo.com:587`) was tried first and hangs indefinitely from
+  Render's network — confirmed directly (Postgres on 5432 works fine from
+  the same service, so it's specifically the SMTP port, not all non-443
+  outbound traffic). Rather than debug which side is blocking it
+  (Render's egress policy vs. Brevo's own anti-abuse filtering — root
+  cause not confirmed either way), `BREVO_API_KEY` makes
+  `alerts.SendEmail`/`SendEmailWithAttachment` post to
+  `api.brevo.com/v3/smtp/email` over HTTPS instead, which works
+  immediately (same port everything else the app does already uses).
+  Takes priority over `SMTP_*` when both are set. `SMTP_FROM` is still
+  used as the sender address (`pmahir2004@gmail.com`, confirmed an active
+  verified sender via `GET https://api.brevo.com/v3/senders` — Brevo
+  rejects sends from an unverified From address). The `SMTP_*` values
+  remain set as a documented fallback/reference, not because they're
+  actively used. `SMTP_USERNAME` is Brevo's separate SMTP login
+  (`aae13e001@smtp-brevo.com` — NOT the account email; fetched via
+  `GET https://api.brevo.com/v3/account`, `relay.data.userName`) in case
   unverified From address, so don't change this without checking that
   list first. Verification/password-reset emails now actually deliver.
 

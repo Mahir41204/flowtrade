@@ -7,12 +7,14 @@ package alerts
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"flowtrade/internal/config"
 	"flowtrade/internal/database"
 	"flowtrade/internal/models"
 	"fmt"
+	"io"
 	"mime/multipart"
 	"net/http"
 	"net/smtp"
@@ -58,11 +60,14 @@ func Dispatch(n models.Notification) {
 	}
 }
 
-// SendEmail is a no-op (nil error) when SMTP isn't configured -- callers
-// that want to know delivery was skipped vs. failed should check
-// config.AppConfig.SMTPHost themselves; Dispatch treats both the same.
+// SendEmail is a no-op (nil error) when neither Brevo nor SMTP is
+// configured -- callers that want to know delivery was skipped vs. failed
+// should check config.AppConfig themselves; Dispatch treats both the same.
 func SendEmail(to, subject, body string) error {
 	cfg := config.AppConfig
+	if cfg.BrevoAPIKey != "" {
+		return sendViaBrevoAPI(to, subject, body, nil)
+	}
 	if cfg.SMTPHost == "" {
 		return nil
 	}
@@ -79,14 +84,83 @@ func SendEmail(to, subject, body string) error {
 	return smtp.SendMail(addr, auth, cfg.SMTPFrom, []string{to}, []byte(msg))
 }
 
+// brevoAttachment mirrors the shape Brevo's transactional email API expects
+// for an inline attachment: base64 content plus a filename, nothing else.
+type brevoAttachment struct {
+	Content string `json:"content"`
+	Name    string `json:"name"`
+}
+
+type brevoEmailRequest struct {
+	Sender      brevoContact      `json:"sender"`
+	To          []brevoContact    `json:"to"`
+	Subject     string            `json:"subject"`
+	TextContent string            `json:"textContent"`
+	Attachment  []brevoAttachment `json:"attachment,omitempty"`
+}
+
+type brevoContact struct {
+	Email string `json:"email"`
+}
+
+const brevoAPITimeout = 10 * time.Second
+
+// brevoAPIURL is a var, not a const, purely so tests can point it at an
+// httptest.Server instead of the real Brevo endpoint.
+var brevoAPIURL = "https://api.brevo.com/v3/smtp/email"
+
+// sendViaBrevoAPI posts to Brevo's HTTPS transactional email API
+// (api.brevo.com/v3/smtp/email) instead of dialing an SMTP relay directly --
+// see config.Config.BrevoAPIKey's doc comment for why this exists at all.
+func sendViaBrevoAPI(to, subject, body string, attachments []brevoAttachment) error {
+	cfg := config.AppConfig
+	reqBody, err := json.Marshal(brevoEmailRequest{
+		Sender:      brevoContact{Email: cfg.SMTPFrom},
+		To:          []brevoContact{{Email: to}},
+		Subject:     subject,
+		TextContent: body,
+		Attachment:  attachments,
+	})
+	if err != nil {
+		return fmt.Errorf("alerts: building Brevo request body: %w", err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), brevoAPITimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, brevoAPIURL, bytes.NewReader(reqBody))
+	if err != nil {
+		return fmt.Errorf("alerts: building Brevo request: %w", err)
+	}
+	req.Header.Set("api-key", cfg.BrevoAPIKey)
+	req.Header.Set("Content-Type", "application/json")
+
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return fmt.Errorf("alerts: calling Brevo API: %w", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode >= 300 {
+		respBody, _ := io.ReadAll(resp.Body)
+		return fmt.Errorf("alerts: Brevo API returned %d: %s", resp.StatusCode, string(respBody))
+	}
+	return nil
+}
+
 // SendEmailWithAttachment is SendEmail plus one binary/text attachment --
 // used by internal/report for delivering a generated report file. Separate
 // function rather than an optional param on SendEmail: every other call
 // site (Dispatch) never has an attachment, and a multipart body has real
 // per-message construction cost (base64 encoding, boundary handling) not
-// worth paying by default. Same "no SMTP configured" no-op as SendEmail.
+// worth paying by default. Same "no SMTP/Brevo configured" no-op as SendEmail.
 func SendEmailWithAttachment(to, subject, body, filename, contentType string, attachment []byte) error {
 	cfg := config.AppConfig
+	if cfg.BrevoAPIKey != "" {
+		return sendViaBrevoAPI(to, subject, body, []brevoAttachment{{
+			Content: base64.StdEncoding.EncodeToString(attachment),
+			Name:    filename,
+		}})
+	}
 	if cfg.SMTPHost == "" {
 		return nil
 	}

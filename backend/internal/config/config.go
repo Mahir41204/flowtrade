@@ -122,6 +122,18 @@ type Config struct {
 	// if left blank, since most relays require the two to match anyway.
 	SMTPFrom string `mapstructure:"SMTP_FROM"`
 
+	// BrevoAPIKey, if set, sends every email over Brevo's HTTPS transactional
+	// API (api.brevo.com, port 443) instead of raw SMTP -- added after
+	// discovering firsthand that a real deployment host can reach Postgres
+	// on 5432 fine but have port 587 to an SMTP relay hang indefinitely
+	// (Render's network, Brevo relay, as of this writing -- root cause
+	// unconfirmed, could be either side's anti-abuse filtering, but HTTPS
+	// sidesteps the question entirely). Takes priority over SMTP_* when
+	// both are set; SMTP_FROM is still used as the sender address so
+	// existing deployments don't need a second "from" setting. Only Brevo
+	// is implemented -- this is not a generic multi-provider abstraction.
+	BrevoAPIKey string `mapstructure:"BREVO_API_KEY"`
+
 	// StaticIPConfirmed records whether this deployment's outbound egress IP
 	// has been confirmed static and allowlisted with the broker -- some
 	// third-party NSE integration guides mention this as a prerequisite for
@@ -207,6 +219,7 @@ func LoadConfig() {
 		"SMTP_HOST", "SMTP_USERNAME", "SMTP_PASSWORD", "SMTP_FROM",
 		"PUBLIC_APP_URL",
 		"EARLY_ACCESS_OWNER_EMAIL",
+		"BREVO_API_KEY",
 	} {
 		_ = viper.BindEnv(key)
 	}
