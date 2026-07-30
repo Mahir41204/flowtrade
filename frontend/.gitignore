@@ -35,10 +35,13 @@ src/routeTree.gen.ts
 *.sw?
 
 # Environment files -- never commit real secrets.
-# .env.example is intentionally tracked; everything else is local-only.
+# .env.example and .env.production are intentionally tracked (the latter is
+# a public hostname, not a secret -- see frontend/.env.production); everything
+# else is local-only.
 .env
 .env.*
 !.env.example
+!.env.production
 
 # Vitest / coverage
 coverage/
