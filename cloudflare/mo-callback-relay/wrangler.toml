@@ -9,8 +9,8 @@ routes = [
   { pattern = "mo-relay.wystone.tech", custom_domain = true }
 ]
 
-# Where to bounce the browser back to -- the actual FlowTrade frontend,
-# still running entirely on your own machine. Change this (and redeploy) if
-# the local dev port ever changes, or once a real deployed frontend exists.
+# Where to bounce the browser back to -- the deployed FlowTrade frontend's
+# broker callback route. Change this (and redeploy) if that route ever moves
+# or the frontend's hostname changes.
 [vars]
-LOCAL_CALLBACK_URL = "http://localhost:8080/app/brokers/callback/motilal_oswal"
+FRONTEND_CALLBACK_URL = "https://flowtrade.wystone.tech/app/brokers/callback/motilal_oswal"
