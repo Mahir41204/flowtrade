@@ -91,10 +91,16 @@ client's HTTP transport at it; see `motilaloswal.Config.ProxyURL`'s doc
 comment and `infra/mo-proxy/README.md` for the full deploy/redeploy
 steps and firewall setup. `STATIC_IP_CONFIRMED=true` now, accurately.
 
-- `SMTP_*` — unset means verification/password-reset emails silently
-  no-op, and unlike dev there's no `dev_link` fallback in production (see
-  `auth.go`'s `devLinkForResponse`). New user registration is blocked at
-  the verify-email step until this is set.
+- **SMTP — configured, via Brevo.** `smtp-relay.brevo.com:587`, using the
+  account owner's own Brevo account ("CliniQFlow"). `SMTP_USERNAME` is
+  Brevo's separate SMTP login (`aae13e001@smtp-brevo.com` — NOT the
+  account email; fetched via `GET https://api.brevo.com/v3/account`,
+  `relay.data.userName`), `SMTP_PASSWORD` is the Brevo SMTP key (distinct
+  from Brevo's API key, which the app doesn't use). `SMTP_FROM` is
+  `pmahir2004@gmail.com`, confirmed as an active verified sender via
+  `GET https://api.brevo.com/v3/senders` — Brevo rejects sends from an
+  unverified From address, so don't change this without checking that
+  list first. Verification/password-reset emails now actually deliver.
 
 **Early access gate**: `EARLY_ACCESS_MODE=true` + `EARLY_ACCESS_OWNER_EMAIL`
 restrict `Register`/`Login` to that one email plus any account already
