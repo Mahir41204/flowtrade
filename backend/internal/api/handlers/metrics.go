@@ -1,12 +1,14 @@
 package handlers
 
 import (
+	"crypto/subtle"
 	"fmt"
 	"net/http"
 	"runtime"
 	"strings"
 	"time"
 
+	"flowtrade/internal/config"
 	"flowtrade/internal/database"
 	"flowtrade/internal/models"
 	"flowtrade/internal/risk"
@@ -21,14 +23,23 @@ import (
 // scrapeable format alongside the existing JSON one, it doesn't add new
 // data collection.
 //
-// Deliberately unauthenticated, like /health: Prometheus scrape configs
-// don't carry this app's bearer tokens by default, and adding scrape-token
-// auth is out of scope for a Phase 0 single-instance deployment. Because
-// this reveals order volume and DB pool occupancy, restrict network access
-// to this path (reverse proxy allowlist or firewall rule limiting it to the
-// scrape network) in any deployment reachable from outside a trusted
-// network -- see RUNBOOK.md.
+// Gated on a static bearer token (config.AppConfig.MetricsToken), not this
+// app's own JWTs: Prometheus scrape configs carry a static bearer token
+// natively, not an interactively-obtained session token, and admin-role
+// auth would make this endpoint unreachable by any real scraper. A request
+// with no or the wrong token gets 404, not 401/403, so an unauthenticated
+// prober can't even learn the route exists -- this endpoint reveals order
+// volume and DB pool occupancy, see the earlier (now superseded) version of
+// this comment and the security audit that flagged it as publicly
+// reachable. If MetricsToken is unset, the endpoint is unreachable, not
+// open -- see config.go's doc comment on MetricsToken.
 func Metrics(c *gin.Context) {
+	token := config.AppConfig.MetricsToken
+	presented := strings.TrimPrefix(c.GetHeader("Authorization"), "Bearer ")
+	if token == "" || subtle.ConstantTimeCompare([]byte(presented), []byte(token)) != 1 {
+		c.Status(http.StatusNotFound)
+		return
+	}
 	var pendingOrders int64
 	var rejected24h int64
 	since := time.Now().Add(-24 * time.Hour)

@@ -65,3 +65,10 @@ services:
         sync: false
       - key: MO_CLIENT_IP
         sync: false
+      # Bearer token GET /metrics requires (see internal/config/config.go's
+      # doc comment on MetricsToken and handlers.Metrics). Generate with:
+      # openssl rand -base64 32. Leaving this unset doesn't leave /metrics
+      # open -- it makes the endpoint 404 for everyone, including your own
+      # scrape config, until you set it.
+      - key: METRICS_TOKEN
+        sync: false

@@ -148,6 +148,17 @@ type Config struct {
 	// false; set explicitly once actually confirmed.
 	StaticIPConfirmed bool `mapstructure:"STATIC_IP_CONFIRMED"`
 
+	// MetricsToken gates GET /metrics: a request must carry
+	// "Authorization: Bearer <MetricsToken>" or handlers.Metrics returns 404
+	// (not 401/403 -- an unauthenticated prober shouldn't learn the route
+	// exists). Prometheus scrape configs carry a static bearer token
+	// natively (bearer_token/bearer_token_file), which is why this is a
+	// standalone token rather than this app's own JWTs -- a scrape target
+	// can't run an interactive login. Unset means /metrics is unreachable,
+	// not open: there is no "leave it public" fallback here on purpose,
+	// since the endpoint exposes order volume and DB pool occupancy.
+	MetricsToken string `mapstructure:"METRICS_TOKEN"`
+
 	// EarlyAccessMode restricts Register/Login to a single owner email plus
 	// anyone already holding the "admin" role -- everyone else gets a
 	// friendly "still in development" response instead of a real account or

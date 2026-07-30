@@ -32,7 +32,8 @@ npm run dev
 ```
 
 Backend health check: `curl http://localhost:3000/health` → `{"status":"ok"}`.
-Metrics (Prometheus text format): `curl http://localhost:3000/metrics`.
+Metrics (Prometheus text format, needs `METRICS_TOKEN` set locally):
+`curl -H "Authorization: Bearer $METRICS_TOKEN" http://localhost:3000/metrics`.
 
 ### Production
 
@@ -185,15 +186,16 @@ change behavior materially:
 
 - `GET /health` — liveness check, no auth, no DB query. Use for a load
   balancer / container orchestrator's health probe.
-- `GET /metrics` — Prometheus text-exposition format, no auth (see
-  `handlers.Metrics`'s doc comment). Exposes: process uptime, heap
+- `GET /metrics` — Prometheus text-exposition format, gated on a static
+  bearer token (`METRICS_TOKEN` env var; send
+  `Authorization: Bearer <token>`) rather than this app's session JWTs,
+  since a scrape config can't run an interactive login. A missing/wrong
+  token gets a plain 404, not 401/403. Exposes: process uptime, heap
   allocation, goroutine count, DB pool open/idle connections, pending
   order count, orders rejected in the last 24h, and whether the NSE
-  session is currently open. **Restrict network access to this path**
-  (reverse-proxy allowlist or firewall rule limiting it to your scrape
-  network) in any deployment reachable from outside a trusted network —
-  it reveals order volume and DB pool occupancy, which nothing else
-  unauthenticated does.
+  session is currently open — order volume and DB pool occupancy are
+  exactly why this isn't left open. See `handlers.Metrics`'s doc comment
+  and `internal/config/config.go`'s doc comment on `MetricsToken`.
 - `GET /api/admin/system-stats` (admin JWT + MFA required) — the same
   data as `/metrics`, as JSON, for the admin System tab in the UI.
 

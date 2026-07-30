@@ -6,23 +6,82 @@ import (
 	"strings"
 	"testing"
 
+	"flowtrade/internal/config"
 	"flowtrade/test/testutil"
 )
 
-// TestMetricsIsUnauthenticatedAndPrometheusFormatted is the regression test
-// for handlers.Metrics staying reachable without a bearer token (Prometheus
-// scrape configs don't carry this app's JWTs) and staying in the text
-// exposition format scrapers actually parse.
-func TestMetricsIsUnauthenticatedAndPrometheusFormatted(t *testing.T) {
+// withMetricsToken sets config.AppConfig.MetricsToken for the duration of a
+// test and restores the previous value on cleanup -- same pattern as
+// testutil's other config-mutating helpers (see EnableEarlyAccess).
+func withMetricsToken(t *testing.T, token string) {
+	t.Helper()
+	prev := config.AppConfig.MetricsToken
+	config.AppConfig.MetricsToken = token
+	t.Cleanup(func() { config.AppConfig.MetricsToken = prev })
+}
+
+// TestMetricsRequiresBearerToken is the regression test for handlers.Metrics
+// staying gated: no MetricsToken configured, no Authorization header, and
+// the wrong token must all fail closed with 404 (not 401/403 -- an
+// unauthenticated prober shouldn't learn the route exists at all).
+func TestMetricsRequiresBearerToken(t *testing.T) {
 	testutil.RequireDB(t)
+
+	t.Run("no token configured", func(t *testing.T) {
+		withMetricsToken(t, "")
+		r := testutil.NewRouter()
+
+		req := httptest.NewRequest(http.MethodGet, "/metrics", nil)
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+
+		if w.Code != http.StatusNotFound {
+			t.Fatalf("GET /metrics with no MetricsToken configured: status = %d, want 404", w.Code)
+		}
+	})
+
+	t.Run("no Authorization header", func(t *testing.T) {
+		withMetricsToken(t, "the-real-token")
+		r := testutil.NewRouter()
+
+		req := httptest.NewRequest(http.MethodGet, "/metrics", nil)
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+
+		if w.Code != http.StatusNotFound {
+			t.Fatalf("GET /metrics with no Authorization header: status = %d, want 404", w.Code)
+		}
+	})
+
+	t.Run("wrong token", func(t *testing.T) {
+		withMetricsToken(t, "the-real-token")
+		r := testutil.NewRouter()
+
+		req := httptest.NewRequest(http.MethodGet, "/metrics", nil)
+		req.Header.Set("Authorization", "Bearer wrong-token")
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+
+		if w.Code != http.StatusNotFound {
+			t.Fatalf("GET /metrics with wrong token: status = %d, want 404", w.Code)
+		}
+	})
+}
+
+// TestMetricsWithValidTokenIsPrometheusFormatted confirms the happy path
+// still works and stays in the text exposition format scrapers parse.
+func TestMetricsWithValidTokenIsPrometheusFormatted(t *testing.T) {
+	testutil.RequireDB(t)
+	withMetricsToken(t, "the-real-token")
 	r := testutil.NewRouter()
 
 	req := httptest.NewRequest(http.MethodGet, "/metrics", nil)
+	req.Header.Set("Authorization", "Bearer the-real-token")
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, req)
 
 	if w.Code != http.StatusOK {
-		t.Fatalf("GET /metrics: status = %d, want 200, body: %s", w.Code, w.Body.String())
+		t.Fatalf("GET /metrics with valid token: status = %d, want 200, body: %s", w.Code, w.Body.String())
 	}
 	if ct := w.Header().Get("Content-Type"); !strings.HasPrefix(ct, "text/plain") {
 		t.Errorf("Content-Type = %q, want text/plain prefix", ct)
