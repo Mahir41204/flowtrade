@@ -410,6 +410,20 @@ type Order struct {
 	AlgoID       string     `gorm:"type:text" json:"algo_id"`
 	Status       string     `gorm:"type:text;default:'pending';not null" json:"status"`
 	Reason       string     `gorm:"type:text" json:"reason"`
+	// Purpose distinguishes an order's INTENT from OrderType's mechanism --
+	// "entry" (the default) for a normal order a strategy or user placed on
+	// purpose; "protective_stop" for a broker-side STOPLOSS order
+	// engine/live.go places automatically to guard a live position after
+	// entry (see LiveRuntime.placeProtectiveStop). A protective stop never
+	// gets a Trade at placement -- see reconcile.reconcileTrade -- so this
+	// field is how reconcile recognizes one when it's later discovered
+	// filled, and how live.go finds "the current stop for this position" to
+	// cancel before a normal strategy exit.
+	Purpose string `gorm:"type:text;default:'entry';not null" json:"purpose"`
+	// ProtectsOrderID links a protective_stop order back to the entry order
+	// whose resulting position it guards -- nil for anything that isn't a
+	// protective stop.
+	ProtectsOrderID *uuid.UUID `gorm:"type:uuid" json:"protects_order_id"`
 	// default:'{}' matters, not just documentation: without it, Go's zero
 	// value ("") gets inserted as-is, and Postgres rejects an empty string
 	// as invalid JSON for a jsonb column (SQLSTATE 22P02) -- gorm only

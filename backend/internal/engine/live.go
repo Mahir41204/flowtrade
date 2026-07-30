@@ -11,6 +11,7 @@ import (
 	"flowtrade/internal/notify"
 	"flowtrade/internal/risk"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -329,6 +330,22 @@ func (s *LiveRuntime) evaluate(auto models.Automation, universeCandles map[strin
 			continue
 		}
 
+		// A strategy-driven exit and this position's resting broker-side
+		// protective stop (see placeProtectiveStop) must never both be live
+		// at once -- if the stop triggered independently while this market
+		// exit also went out, the position would be sold twice. Cancel the
+		// stop first; if that can't be confirmed, defer the exit rather than
+		// risk it, since liveState() re-reads the broker fresh every tick
+		// and simply retries.
+		if decision.FinalSide == "sell" {
+			if !s.cancelProtectiveStop(ctx, b, session, auto, target.Symbol) {
+				journal.Outcome = "noop"
+				journal.RiskReason = "deferred exit: could not confirm the protective stop was cancelled first"
+				recordDecision(journal)
+				continue
+			}
+		}
+
 		actedThisTick = true
 		s.place(ctx, b, session, auto, conn, target, decision, price, universeSource, posMap, &journal, now)
 	}
@@ -519,6 +536,10 @@ func (s *LiveRuntime) place(ctx context.Context, b broker.Broker, session broker
 		Explanation: string(explanation),
 	})
 
+	if decision.FinalSide == "buy" && target.StopLossPrice != nil && *target.StopLossPrice > 0 {
+		s.placeProtectiveStop(ctx, b, session, auto, conn, order, target, decision, now)
+	}
+
 	// Keep this tick's in-memory position view consistent for any later
 	// target in the same tick (mirrors engine.go's simulated tick loop) --
 	// the NEXT tick re-fetches from the broker regardless (see liveState),
@@ -551,4 +572,117 @@ func (s *LiveRuntime) place(ctx context.Context, b broker.Broker, session broker
 	}
 	notify.Create(auto.UserID, "trade_executed", title,
 		fmt.Sprintf("%s -- %s -- broker order %s", auto.Strategy.Name, target.Reason, result.BrokerOrderID), "")
+}
+
+// protectiveStopDoneStatuses treats anything NOT in this "known done" set as
+// still resting -- the same conservative approach as
+// api/handlers/order.go's terminalStatuses/isTerminalStatus and
+// reconcile.go's didNotFillStatuses/filledStatuses, duplicated here rather
+// than imported: this package doesn't otherwise depend on api/handlers, and
+// importing internal/reconcile from internal/engine would invert the
+// dependency direction reconcile already has on nothing in this package.
+var protectiveStopDoneStatuses = map[string]bool{
+	"rejected": true, "cancel": true, "cancelled": true, "canceled": true,
+	"expired": true, "error": true, "traded": true, "filled": true,
+	"complete": true, "completed": true, "executed": true,
+}
+
+// placeProtectiveStop submits a real broker-side STOPLOSS order guarding
+// the position entry just bought -- what makes a live exit survive the app
+// itself being down. Without it, every stop-loss is purely this process
+// re-evaluating on its own next tick (see docs/legal/risk-disclosure.md's
+// disclosure of exactly that). This closes the gap for a NEW position only;
+// a position opened before this shipped has no retroactive protection.
+//
+// Sized at the ordered qty, not a confirmed fill qty: MO's placeorder only
+// confirms acceptance (see place's own comment above), so a partial fill on
+// the entry leaves this over-protecting until the next reconcile sweep
+// corrects it -- the same provisional-ness every other figure on this path
+// already has.
+//
+// Best-effort and non-blocking: a failed protective-stop placement does not
+// roll back or reject the entry that already happened -- the position is
+// real either way, and there's no code path to undo a broker fill. Logged
+// at Error and notified loudly instead, since a filled entry with no
+// resting stop is a live, real-money gap the user needs to know about
+// immediately, not something silently retried.
+//
+// The STOPLOSS branch of the adapter this calls (resolveOrder in
+// motilaloswal/trading.go) is NOT annotated "verified live" the way the
+// plain MARKET branch is, and the algoid field this order carries (via
+// decision.AlgoID) is separately flagged unverified against MO's real
+// validation -- see this session's Phase B readiness verdict. Do not trust
+// this in production before a real sandbox order confirms both.
+func (s *LiveRuntime) placeProtectiveStop(ctx context.Context, b broker.Broker, session broker.Session,
+	auto models.Automation, conn models.BrokerConnection, entryOrder models.Order, target TargetPosition,
+	decision risk.Decision, now time.Time) {
+
+	stopPrice := *target.StopLossPrice
+	stopReq := broker.OrderRequest{
+		Symbol: target.Symbol, Side: "sell", Qty: decision.FinalQty,
+		OrderType: "stop", TriggerPrice: stopPrice,
+		Product: "DELIVERY", AlgoID: decision.AlgoID,
+	}
+	idemKey := idempotencyKey("engine-live-stop", auto.ID, target.Symbol, "sell", now)
+
+	result, err := b.PlaceOrder(ctx, session, stopReq)
+	if err != nil {
+		s.logger.Error("live: entry filled but its protective stop could not be placed -- position is UNPROTECTED",
+			zap.String("automation_id", auto.ID.String()), zap.String("symbol", target.Symbol),
+			zap.String("entry_order_id", entryOrder.ID.String()), zap.Error(err))
+		notify.Create(auto.UserID, "trade_rejected",
+			fmt.Sprintf("Protective stop failed for %s -- position is unprotected", target.Symbol),
+			fmt.Sprintf("Your %.0f %s just bought filled, but FlowTrade could not place its protective stop at the broker: %s. This position currently has NO broker-side stop -- check it manually.",
+				decision.FinalQty, target.Symbol, err.Error()), "")
+		return
+	}
+
+	stopOrder := models.Order{
+		ID: uuid.New(), UserID: auto.UserID, AutomationID: &auto.ID, Mode: "live",
+		Symbol: target.Symbol, Side: "sell", OrderType: "stop", Qty: decision.FinalQty,
+		StopPrice: &stopPrice, AlgoID: decision.AlgoID,
+		Status: result.Status, Reason: result.Reason,
+		BrokerConnectionID: &conn.ID, BrokerOrderID: result.BrokerOrderID, IdempotencyKey: idemKey,
+		Purpose: "protective_stop", ProtectsOrderID: &entryOrder.ID,
+	}
+	database.DB.Clauses(clause.OnConflict{DoNothing: true}).Create(&stopOrder)
+
+	notify.Create(auto.UserID, "trade_executed",
+		fmt.Sprintf("Protective stop placed: %s @ Rs.%.2f", target.Symbol, stopPrice),
+		fmt.Sprintf("%s -- broker order %s", auto.Strategy.Name, result.BrokerOrderID), "")
+}
+
+// cancelProtectiveStop cancels the resting broker-side stop guarding auto's
+// current position in symbol, if one exists, before a normal strategy exit
+// is submitted. Returns false (meaning: skip this tick's exit, try again
+// next tick) only when a stop exists but its cancellation couldn't be
+// confirmed -- see the comment at this function's call site for why
+// deferring is safe here.
+func (s *LiveRuntime) cancelProtectiveStop(ctx context.Context, b broker.Broker, session broker.Session,
+	auto models.Automation, symbol string) bool {
+
+	var stop models.Order
+	err := database.DB.Where("automation_id = ? AND symbol = ? AND purpose = ?", auto.ID, symbol, "protective_stop").
+		Order("created_at desc").First(&stop).Error
+	if err != nil {
+		return true // no protective stop on file -- nothing to cancel
+	}
+	if protectiveStopDoneStatuses[strings.ToLower(stop.Status)] {
+		return true // already resolved (filled/cancelled/etc) -- reconcile already accounted for it
+	}
+	if stop.BrokerOrderID == "" {
+		return true
+	}
+
+	if err := b.CancelOrder(ctx, session, stop.BrokerOrderID); err != nil {
+		s.logger.Warn("live: could not cancel protective stop before strategy exit -- skipping this exit attempt to avoid double-selling",
+			zap.String("automation_id", auto.ID.String()), zap.String("symbol", symbol),
+			zap.String("stop_order_id", stop.ID.String()), zap.Error(err))
+		notify.Create(auto.UserID, "trade_rejected",
+			fmt.Sprintf("Couldn't cancel protective stop for %s before exiting", symbol),
+			"Your strategy wants to exit this position, but FlowTrade couldn't confirm the broker-side protective stop was cancelled first. Skipping this attempt rather than risking a double sell -- it will retry next tick.", "")
+		return false
+	}
+	database.DB.Model(&models.Order{}).Where("id = ?", stop.ID).Update("status", "cancelled")
+	return true
 }
