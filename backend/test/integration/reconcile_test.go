@@ -263,3 +263,243 @@ func TestReconcileFailsGracefullyWithNoAdapterRegistered(t *testing.T) {
 		t.Error("run.ErrorMessage is empty -- a failed run must record why, it's the audit record")
 	}
 }
+
+func TestReconcileReversesMOsRealCancelStatus(t *testing.T) {
+	db := testutil.RequireDB(t)
+	code := "test_broker_" + uuid.NewString()[:8]
+	fake := &fakeReconcileBroker{code: code}
+	broker.Register(fake)
+
+	userID := uuid.New()
+	db.Create(&models.User{ID: userID, Email: "reconcile-cancel-" + code + "@example.com", PasswordHash: "x"})
+	conn := models.BrokerConnection{ID: uuid.New(), UserID: userID, Broker: code, Status: "connected"}
+	db.Create(&conn)
+	expiry := time.Now().Add(time.Hour)
+	db.Create(&models.BrokerCredential{
+		ID: uuid.New(), BrokerConnectionID: conn.ID, AuthMode: "direct",
+		SessionToken: "fake-session-token", SessionExpiresAt: &expiry, SessionExtra: "{}",
+	})
+	order := models.Order{
+		ID: uuid.New(), UserID: userID, Mode: "live", Symbol: "HDFCBANK", Side: "buy",
+		OrderType: "market", Qty: 8, Status: "submitted",
+		BrokerConnectionID: &conn.ID, BrokerOrderID: "BO-3003", IdempotencyKey: uuid.NewString(),
+	}
+	db.Create(&order)
+	db.Create(&models.Trade{
+		ID: uuid.New(), UserID: userID, OrderID: &order.ID, Mode: "live", Symbol: "HDFCBANK",
+		Side: "buy", Qty: 8, Price: 1600, IntendedPrice: 1600, PriceSource: "stored_bar",
+		ExecutedAt: time.Now(), Explanation: "{}",
+	})
+
+	// MO's real cancel status is "Cancel", not "Cancelled" -- this is the
+	// exact string a real MO order book returns per
+	// docs/motilal-oswal-openapi-reference.md. Before this fix, lowercasing
+	// it to "cancel" never matched the didNotFill set, so a genuinely
+	// cancelled MO order's provisional trade was silently never reversed.
+	fake.orderBook = []broker.OrderResult{{BrokerOrderID: "BO-3003", Status: "Cancel"}}
+
+	run := reconcile.Run(context.Background(), conn)
+	if run.OrdersUpdated != 1 {
+		t.Fatalf("OrdersUpdated = %d, want 1", run.OrdersUpdated)
+	}
+
+	var trades []models.Trade
+	db.Where("order_id = ?", order.ID).Order("executed_at asc").Find(&trades)
+	if len(trades) != 2 {
+		t.Fatalf("expected the original trade plus one reversal for MO's real \"Cancel\" status, got %d trade(s)", len(trades))
+	}
+	if trades[1].Side != "sell" || trades[1].PriceSource != "reconciliation_reversal" {
+		t.Errorf("reversal trade = side %q source %q, want an offsetting sell with source reconciliation_reversal",
+			trades[1].Side, trades[1].PriceSource)
+	}
+}
+
+func TestReconcileDoesNotAdjustOnPartialFill(t *testing.T) {
+	db := testutil.RequireDB(t)
+	code := "test_broker_" + uuid.NewString()[:8]
+	fake := &fakeReconcileBroker{code: code}
+	broker.Register(fake)
+
+	userID := uuid.New()
+	db.Create(&models.User{ID: userID, Email: "reconcile-partial-" + code + "@example.com", PasswordHash: "x"})
+	conn := models.BrokerConnection{ID: uuid.New(), UserID: userID, Broker: code, Status: "connected"}
+	db.Create(&conn)
+	expiry := time.Now().Add(time.Hour)
+	db.Create(&models.BrokerCredential{
+		ID: uuid.New(), BrokerConnectionID: conn.ID, AuthMode: "direct",
+		SessionToken: "fake-session-token", SessionExpiresAt: &expiry, SessionExtra: "{}",
+	})
+	order := models.Order{
+		ID: uuid.New(), UserID: userID, Mode: "live", Symbol: "ICICIBANK", Side: "buy",
+		OrderType: "market", Qty: 20, Status: "submitted",
+		BrokerConnectionID: &conn.ID, BrokerOrderID: "BO-4004", IdempotencyKey: uuid.NewString(),
+	}
+	db.Create(&order)
+	db.Create(&models.Trade{
+		ID: uuid.New(), UserID: userID, OrderID: &order.ID, Mode: "live", Symbol: "ICICIBANK",
+		Side: "buy", Qty: 20, Price: 1000, IntendedPrice: 1000, PriceSource: "stored_bar",
+		ExecutedAt: time.Now(), Explanation: "{}",
+	})
+
+	// Only half filled so far, at a price that would trigger an adjustment
+	// if this were mistaken for final. More fills may still arrive -- an
+	// adjustment booked now would need to be redone (and would double-count
+	// if it were) once the order actually settles.
+	fake.orderBook = []broker.OrderResult{
+		{BrokerOrderID: "BO-4004", Status: "Partial", FilledQty: 10, AvgPrice: 1050},
+	}
+
+	run := reconcile.Run(context.Background(), conn)
+	if run.OrdersUpdated != 1 {
+		t.Fatalf("OrdersUpdated = %d, want 1 (status itself still gets refreshed)", run.OrdersUpdated)
+	}
+
+	var trades []models.Trade
+	db.Where("order_id = ?", order.ID).Find(&trades)
+	if len(trades) != 1 {
+		t.Errorf("expected no adjustment trade for a \"Partial\" fill, got %d trade(s) total", len(trades))
+	}
+
+	var refreshed models.Order
+	db.First(&refreshed, "id = ?", order.ID)
+	if refreshed.Status != "Partial" {
+		t.Errorf("order status = %q, want Partial", refreshed.Status)
+	}
+}
+
+func TestReconcileAdjustsFillPriceOnceOnFullyTradedFill(t *testing.T) {
+	db := testutil.RequireDB(t)
+	code := "test_broker_" + uuid.NewString()[:8]
+	fake := &fakeReconcileBroker{code: code}
+	broker.Register(fake)
+
+	userID := uuid.New()
+	db.Create(&models.User{ID: userID, Email: "reconcile-adjust-" + code + "@example.com", PasswordHash: "x"})
+	conn := models.BrokerConnection{ID: uuid.New(), UserID: userID, Broker: code, Status: "connected"}
+	db.Create(&conn)
+	expiry := time.Now().Add(time.Hour)
+	db.Create(&models.BrokerCredential{
+		ID: uuid.New(), BrokerConnectionID: conn.ID, AuthMode: "direct",
+		SessionToken: "fake-session-token", SessionExpiresAt: &expiry, SessionExtra: "{}",
+	})
+	order := models.Order{
+		ID: uuid.New(), UserID: userID, Mode: "live", Symbol: "SBIN", Side: "buy",
+		OrderType: "market", Qty: 15, Status: "submitted",
+		BrokerConnectionID: &conn.ID, BrokerOrderID: "BO-5005", IdempotencyKey: uuid.NewString(),
+	}
+	db.Create(&order)
+	db.Create(&models.Trade{
+		ID: uuid.New(), UserID: userID, OrderID: &order.ID, Mode: "live", Symbol: "SBIN",
+		Side: "buy", Qty: 15, Price: 600, IntendedPrice: 600, PriceSource: "stored_bar",
+		ExecutedAt: time.Now(), Explanation: "{}",
+	})
+
+	fake.orderBook = []broker.OrderResult{
+		{BrokerOrderID: "BO-5005", Status: "Traded", FilledQty: 15, AvgPrice: 604.5},
+	}
+
+	first := reconcile.Run(context.Background(), conn)
+	if first.OrdersUpdated != 1 {
+		t.Fatalf("first run: OrdersUpdated = %d, want 1", first.OrdersUpdated)
+	}
+
+	var trades []models.Trade
+	db.Where("order_id = ?", order.ID).Find(&trades)
+	if len(trades) != 2 {
+		t.Fatalf("expected the original trade plus one adjustment, got %d trade(s)", len(trades))
+	}
+
+	// Re-running against the SAME already-applied "Traded" status must not
+	// touch anything (bo.Status == lo.Status now, no mismatch), and even a
+	// forced re-application (simulated below by resetting the local status)
+	// must not double-adjust -- the idempotency guard is on the adjustment
+	// itself, not just on the status comparison.
+	db.Model(&models.Order{}).Where("id = ?", order.ID).Update("status", "submitted")
+	second := reconcile.Run(context.Background(), conn)
+	if second.OrdersUpdated != 1 {
+		t.Fatalf("second run: OrdersUpdated = %d, want 1 (status was reset so it re-applies)", second.OrdersUpdated)
+	}
+
+	db.Where("order_id = ?", order.ID).Find(&trades)
+	if len(trades) != 2 {
+		t.Errorf("expected still exactly 2 trades after a second reconcile against the same terminal fill, got %d -- the adjustment must not be double-applied", len(trades))
+	}
+}
+
+func TestReconcileBooksAProtectiveStopsFillItNeverHadATradeFor(t *testing.T) {
+	db := testutil.RequireDB(t)
+	code := "test_broker_" + uuid.NewString()[:8]
+	fake := &fakeReconcileBroker{code: code}
+	broker.Register(fake)
+
+	userID := uuid.New()
+	db.Create(&models.User{ID: userID, Email: "reconcile-stop-" + code + "@example.com", PasswordHash: "x"})
+	conn := models.BrokerConnection{ID: uuid.New(), UserID: userID, Broker: code, Status: "connected"}
+	db.Create(&conn)
+	expiry := time.Now().Add(time.Hour)
+	db.Create(&models.BrokerCredential{
+		ID: uuid.New(), BrokerConnectionID: conn.ID, AuthMode: "direct",
+		SessionToken: "fake-session-token", SessionExpiresAt: &expiry, SessionExtra: "{}",
+	})
+
+	// The entry: already filled, has its own provisional trade booked at
+	// submission (exactly what engine/live.go's place() does).
+	entryOrder := models.Order{
+		ID: uuid.New(), UserID: userID, Mode: "live", Symbol: "TATASTEEL", Side: "buy",
+		OrderType: "market", Qty: 100, Status: "Traded",
+		BrokerConnectionID: &conn.ID, BrokerOrderID: "BO-6006-ENTRY", IdempotencyKey: uuid.NewString(),
+	}
+	db.Create(&entryOrder)
+	db.Create(&models.Trade{
+		ID: uuid.New(), UserID: userID, OrderID: &entryOrder.ID, Mode: "live", Symbol: "TATASTEEL",
+		Side: "buy", Qty: 100, Price: 150, IntendedPrice: 150, PriceSource: "broker_submitted",
+		ExecutedAt: time.Now(), Explanation: "{}",
+	})
+
+	// The protective stop: resting, no Trade at all -- nothing fills when a
+	// stop is placed, only when it triggers (see
+	// engine/live.go's placeProtectiveStop).
+	stopOrder := models.Order{
+		ID: uuid.New(), UserID: userID, AutomationID: nil, Mode: "live", Symbol: "TATASTEEL", Side: "sell",
+		OrderType: "stop", Qty: 100, Status: "submitted",
+		BrokerConnectionID: &conn.ID, BrokerOrderID: "BO-6006-STOP", IdempotencyKey: uuid.NewString(),
+		Purpose: "protective_stop", ProtectsOrderID: &entryOrder.ID,
+	}
+	db.Create(&stopOrder)
+
+	// The stop triggered and filled while nothing was watching.
+	fake.orderBook = []broker.OrderResult{
+		{BrokerOrderID: "BO-6006-STOP", Status: "Traded", FilledQty: 100, AvgPrice: 142},
+	}
+
+	run := reconcile.Run(context.Background(), conn)
+	if run.OrdersUpdated != 1 {
+		t.Fatalf("OrdersUpdated = %d, want 1", run.OrdersUpdated)
+	}
+
+	var stopTrades []models.Trade
+	db.Where("order_id = ?", stopOrder.ID).Find(&stopTrades)
+	if len(stopTrades) != 1 {
+		t.Fatalf("expected exactly one newly-booked trade for the protective stop's fill, got %d", len(stopTrades))
+	}
+	got := stopTrades[0]
+	if got.Side != "sell" || got.Qty != 100 || got.Price != 142 {
+		t.Errorf("booked trade = side %q qty %v price %v, want sell/100/142", got.Side, got.Qty, got.Price)
+	}
+	wantPnL := (142.0 - 150.0) * 100.0
+	if got.PnL != wantPnL {
+		t.Errorf("PnL = %v, want %v (computed against the linked entry trade's price)", got.PnL, wantPnL)
+	}
+	if got.PriceSource != "reconciliation_backfill" {
+		t.Errorf("PriceSource = %q, want reconciliation_backfill", got.PriceSource)
+	}
+
+	// Running again against the same already-applied status must not book
+	// a second trade for the same fill.
+	db.Model(&models.Order{}).Where("id = ?", stopOrder.ID).Update("status", "submitted")
+	reconcile.Run(context.Background(), conn)
+	db.Where("order_id = ?", stopOrder.ID).Find(&stopTrades)
+	if len(stopTrades) != 1 {
+		t.Errorf("expected still exactly 1 trade for the stop after a second reconcile run, got %d", len(stopTrades))
+	}
+}

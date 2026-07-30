@@ -16,8 +16,10 @@
 // path where nobody is watching that reconciliation matters most.
 //
 // Beyond refreshing order status, this also CORRECTS the provisional Trade
-// row the live runtime books at submission when the real outcome differs --
-// see reconcileTrade.
+// row the live runtime books at submission when the real outcome differs,
+// and BOOKS a new Trade the first time a resting order that never had one
+// (a broker-side protective stop -- see engine/live.go's protective-stop
+// placement) is discovered filled -- see reconcileTrade.
 package reconcile
 
 import (
@@ -34,6 +36,8 @@ import (
 
 	"github.com/google/uuid"
 	"go.uber.org/zap"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // discrepancy is one finding from a run -- serialized into
@@ -58,6 +62,38 @@ type reversalExplanation struct {
 	Source       string `json:"source"`
 	Reason       string `json:"reason"`
 	BrokerStatus string `json:"broker_status"`
+}
+
+// didNotFillStatuses are broker order statuses meaning the order never
+// executed. MO's own documented status vocabulary
+// (docs/motilal-oswal-openapi-reference.md) is: Unknown, Sent, Confirm,
+// Cancel, Partial, Traded, Rejected, Error -- note "Cancel", not
+// "Cancelled"/"Canceled". This previously only matched the latter two, so a
+// genuinely cancelled MO order was never detected as a non-fill and its
+// provisional Trade was never reversed. The extra cancelled/canceled/expired
+// entries are kept for defensiveness against a future non-MO broker adapter
+// (internal/broker.Broker is a shared interface) or a differently-worded
+// status this app hasn't seen yet.
+var didNotFillStatuses = map[string]bool{
+	"rejected":  true,
+	"cancel":    true,
+	"cancelled": true,
+	"canceled":  true,
+	"expired":   true,
+	"error":     true,
+}
+
+// filledStatuses are broker order statuses meaning the order is DONE
+// executing -- as opposed to "Partial", which means more fills may still
+// arrive and must NOT be treated as final (see reconcileTrade). MO's
+// documented terminal-fill status is "Traded"; the others are kept for the
+// same cross-broker-adapter reason as didNotFillStatuses above.
+var filledStatuses = map[string]bool{
+	"traded":    true,
+	"filled":    true,
+	"complete":  true,
+	"completed": true,
+	"executed":  true,
 }
 
 // Run reconciles one broker connection: refreshes local order status from
@@ -114,20 +150,25 @@ func Run(ctx context.Context, conn models.BrokerConnection) models.Reconciliatio
 			})
 			continue
 		}
-		if bo.Status != "" && bo.Status != lo.Status {
-			found = append(found, discrepancy{
-				Type: "status_mismatch", OrderID: lo.ID.String(), Symbol: lo.Symbol,
-				Detail: fmt.Sprintf("local status %q, broker now reports %q", lo.Status, bo.Status),
-			})
-			database.DB.Model(&models.Order{}).Where("id = ?", lo.ID).Updates(map[string]any{
-				"status": bo.Status,
-				"reason": bo.Reason,
-			})
-			updated++
+		if bo.Status == "" || bo.Status == lo.Status {
+			continue
+		}
+		found = append(found, discrepancy{
+			Type: "status_mismatch", OrderID: lo.ID.String(), Symbol: lo.Symbol,
+			Detail: fmt.Sprintf("local status %q, broker now reports %q", lo.Status, bo.Status),
+		})
 
-			if d := reconcileTrade(lo, bo); d != nil {
-				found = append(found, *d)
-			}
+		d, didUpdate, err := reconcileOneOrder(lo.ID, bo)
+		if err != nil {
+			zap.L().Error("reconcile: failed reconciling one order",
+				zap.String("order_id", lo.ID.String()), zap.Error(err))
+			continue
+		}
+		if didUpdate {
+			updated++
+		}
+		if d != nil {
+			found = append(found, *d)
 		}
 	}
 
@@ -180,41 +221,102 @@ func Run(ctx context.Context, conn models.BrokerConnection) models.Reconciliatio
 	return run
 }
 
-// reconcileTrade corrects the Trade row behind a live order whose real
-// outcome differs from what was assumed at submission.
+// reconcileOneOrder does the status update AND the Trade correction for one
+// order inside a single transaction, holding a row lock on the Order for its
+// duration. This closes a real race: the 30-minute background sweep and a
+// user-triggered "Run Now" (ReconciliationHandler.RunNow) can both call Run
+// for the same connection concurrently. Before this lock existed, both could
+// read the same pre-correction state, both pass reconcileTrade's idempotency
+// check, and both write a reversal/adjustment Trade -- double-correcting the
+// same order. Locking the Order row (not just checking-then-writing) makes
+// the second transaction block until the first commits, then re-read
+// up-to-date state.
+func reconcileOneOrder(orderID uuid.UUID, brokerOrder broker.OrderResult) (*discrepancy, bool, error) {
+	var result *discrepancy
+	didUpdate := false
+
+	err := database.DB.Transaction(func(tx *gorm.DB) error {
+		var local models.Order
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where("id = ?", orderID).First(&local).Error; err != nil {
+			return err
+		}
+		if brokerOrder.Status == local.Status {
+			// Another transaction already applied this exact update while we
+			// were waiting for the lock -- nothing left to do.
+			return nil
+		}
+
+		if err := tx.Model(&models.Order{}).Where("id = ?", local.ID).Updates(map[string]any{
+			"status": brokerOrder.Status,
+			"reason": brokerOrder.Reason,
+		}).Error; err != nil {
+			return err
+		}
+		didUpdate = true
+		local.Status = brokerOrder.Status
+
+		d, err := reconcileTrade(tx, local, brokerOrder)
+		if err != nil {
+			return err
+		}
+		result = d
+		return nil
+	})
+
+	return result, didUpdate, err
+}
+
+// reconcileTrade corrects or creates the Trade row behind a live order whose
+// real outcome differs from (or was never recorded against) what was
+// assumed. Runs inside reconcileOneOrder's transaction/lock -- tx, not
+// database.DB, for every read and write here.
 //
-// engine.LiveRuntime books a Trade the moment the broker ACCEPTS an order,
-// at the reference price the sizing used, because risk.CheckRiskBudget's
+// engine.LiveRuntime books a Trade the moment the broker ACCEPTS an entry
+// order, at the reference price the sizing used, because risk.CheckRiskBudget's
 // per-automation capital tracking reads Trade rows and a live automation has
 // to participate in that gate. The assumption is provisional by construction:
-// acceptance is not execution. Until now nothing ever revisited it, so an
-// order the exchange later rejected or cancelled left a Trade row asserting a
-// fill that never happened -- inflating deployed capital, P&L, and the
-// win-rate statistics, permanently.
+// acceptance is not execution. An order the exchange later rejected or
+// cancelled would otherwise leave a Trade row asserting a fill that never
+// happened -- inflating deployed capital, P&L, and win-rate statistics,
+// permanently.
 //
-// Corrections are new rows, never edits: Trade is an append-only financial
-// record (CLAUDE.md). A cancelled or rejected order gets an offsetting
-// reversal trade; a fill at a different price than assumed gets an adjusting
-// row for the difference.
-func reconcileTrade(local models.Order, brokerOrder broker.OrderResult) *discrepancy {
+// A RESTING order (a limit, or a broker-side protective stop placed by
+// engine/live.go to guard a live position) gets no Trade at placement at
+// all -- nothing fills when a stop is placed, only when it triggers. When
+// such an order is later discovered filled, there is no existing Trade to
+// correct; one must be created from scratch so the exit isn't invisible to
+// this app's own books forever.
+//
+// Corrections/creations are new rows, never edits: Trade is an append-only
+// financial record (CLAUDE.md). A cancelled or rejected order gets an
+// offsetting reversal trade; a fill at a different price than assumed gets
+// an adjusting row for the difference; a resting order discovered filled
+// gets a brand-new Trade.
+func reconcileTrade(tx *gorm.DB, local models.Order, brokerOrder broker.OrderResult) (*discrepancy, error) {
 	var trade models.Trade
-	if err := database.DB.Where("order_id = ?", local.ID).
-		Order("executed_at asc").First(&trade).Error; err != nil {
-		return nil // no trade booked for this order; nothing to correct
-	}
-	// Already reversed by an earlier run.
-	var reversals int64
-	database.DB.Model(&models.Trade{}).
-		Where("order_id = ? AND explanation::text LIKE ?", local.ID, `%"reconciliation_reversal"%`).
-		Count(&reversals)
-	if reversals > 0 {
-		return nil
+	err := tx.Where("order_id = ?", local.ID).Order("executed_at asc").First(&trade).Error
+	if err != nil {
+		if local.Purpose == "protective_stop" && filledStatuses[strings.ToLower(brokerOrder.Status)] {
+			return bookProtectiveStopFill(tx, local, brokerOrder)
+		}
+		return nil, nil // no trade booked for this order and nothing else to do about it
 	}
 
 	status := strings.ToLower(brokerOrder.Status)
-	didNotFill := status == "rejected" || status == "cancelled" || status == "canceled" || status == "expired"
 
-	if didNotFill {
+	if didNotFillStatuses[status] {
+		// Already reversed by an earlier run.
+		var reversals int64
+		if err := tx.Model(&models.Trade{}).
+			Where("order_id = ? AND explanation::text LIKE ?", local.ID, `%"reconciliation_reversal"%`).
+			Count(&reversals).Error; err != nil {
+			return nil, err
+		}
+		if reversals > 0 {
+			return nil, nil
+		}
+
 		reversalSide := "sell"
 		if trade.Side == "sell" {
 			reversalSide = "buy"
@@ -224,17 +326,14 @@ func reconcileTrade(local models.Order, brokerOrder broker.OrderResult) *discrep
 			Reason:       fmt.Sprintf("The broker reports this order as %q, so the provisional fill booked at submission is reversed.", brokerOrder.Status),
 			BrokerStatus: brokerOrder.Status,
 		})
-		if err := database.DB.Create(&models.Trade{
+		if err := tx.Create(&models.Trade{
 			ID: uuid.New(), UserID: trade.UserID, OrderID: trade.OrderID, AutomationID: trade.AutomationID,
 			Mode: trade.Mode, Symbol: trade.Symbol, Side: reversalSide, Qty: trade.Qty,
 			Price: trade.Price, IntendedPrice: trade.IntendedPrice,
 			PriceSource: "reconciliation_reversal", PnL: -trade.PnL,
 			Explanation: string(explanation),
 		}).Error; err != nil {
-			zap.L().Error("reconcile: failed to write the reversal trade for an order that never filled -- "+
-				"the local Trade row still asserts a fill that did not happen",
-				zap.String("order_id", local.ID.String()), zap.Error(err))
-			return nil
+			return nil, fmt.Errorf("writing reversal trade: %w", err)
 		}
 		zap.L().Warn("reconcile: reversed a provisional trade for an order that never filled",
 			zap.String("order_id", local.ID.String()), zap.String("broker_status", brokerOrder.Status))
@@ -246,37 +345,120 @@ func reconcileTrade(local models.Order, brokerOrder broker.OrderResult) *discrep
 		return &discrepancy{
 			Type: "provisional_fill_reversed", OrderID: local.ID.String(), Symbol: trade.Symbol,
 			Detail: fmt.Sprintf("broker reports %q; reversed the provisional trade booked at submission", brokerOrder.Status),
+		}, nil
+	}
+
+	// "Partial" is deliberately excluded from filledStatuses: more fills may
+	// still arrive, and both the correction's amount (drift * filled qty)
+	// and its idempotency guard depend on the fill being final. Applying it
+	// on a partial and again on the eventual full fill would double-count.
+	if !filledStatuses[status] {
+		return nil, nil
+	}
+	if brokerOrder.AvgPrice <= 0 || trade.Qty <= 0 {
+		return nil, nil
+	}
+
+	var adjustments int64
+	if err := tx.Model(&models.Trade{}).
+		Where("order_id = ? AND explanation::text LIKE ?", local.ID, `%"reconciliation_adjustment"%`).
+		Count(&adjustments).Error; err != nil {
+		return nil, err
+	}
+	if adjustments > 0 {
+		// Already adjusted by an earlier run against this same terminal
+		// status -- without this guard, an order that passes through
+		// multiple non-terminal statuses before settling would get a new
+		// adjustment on every transition, each computed against the
+		// original trade.Price rather than the last-corrected one.
+		return nil, nil
+	}
+
+	filledQty := brokerOrder.FilledQty
+	if filledQty <= 0 {
+		filledQty = trade.Qty // broker didn't report it; assume fully filled at the requested qty
+	}
+	drift := brokerOrder.AvgPrice - trade.Price
+	if math.Abs(drift) <= 0.01 {
+		return nil, nil
+	}
+
+	if err := tx.Create(&models.Trade{
+		ID: uuid.New(), UserID: trade.UserID, OrderID: trade.OrderID, AutomationID: trade.AutomationID,
+		Mode: trade.Mode, Symbol: trade.Symbol, Side: trade.Side, Qty: 0,
+		Price: brokerOrder.AvgPrice, IntendedPrice: trade.Price,
+		PriceSource: "reconciliation_adjustment",
+		// Qty 0 so this doesn't move deployed capital -- only the price
+		// difference is being recorded.
+		PnL: -drift * filledQty,
+		Explanation: fmt.Sprintf(
+			`{"source":"reconciliation_adjustment","reason":"Real fill averaged Rs.%.2f against the Rs.%.2f assumed at submission.","slippage":%.4f,"filled_qty":%.4f}`,
+			brokerOrder.AvgPrice, trade.Price, drift, filledQty),
+	}).Error; err != nil {
+		return nil, fmt.Errorf("writing fill-price adjustment trade: %w", err)
+	}
+	return &discrepancy{
+		Type: "fill_price_adjusted", OrderID: local.ID.String(), Symbol: trade.Symbol,
+		Detail: fmt.Sprintf("real fill Rs.%.2f vs Rs.%.2f assumed at submission", brokerOrder.AvgPrice, trade.Price),
+	}, nil
+}
+
+// bookProtectiveStopFill creates the Trade a resting protective-stop order
+// never got at placement, now that it's been discovered filled. PnL is
+// computed against the entry order it protects (local.ProtectsOrderID) --
+// if that link or its Trade is missing (shouldn't happen for a stop this
+// app placed itself, but a defensively-written function doesn't assume it
+// can't), the Trade is still booked at PnL 0 rather than not booked at all,
+// and the gap is surfaced as a discrepancy so it's visible, not silent.
+func bookProtectiveStopFill(tx *gorm.DB, local models.Order, brokerOrder broker.OrderResult) (*discrepancy, error) {
+	filledQty := brokerOrder.FilledQty
+	if filledQty <= 0 {
+		filledQty = local.Qty
+	}
+	price := brokerOrder.AvgPrice
+	if price <= 0 {
+		return nil, nil // no usable fill price yet; wait for the next sweep
+	}
+
+	pnl := 0.0
+	pnlKnown := false
+	if local.ProtectsOrderID != nil {
+		var entryTrade models.Trade
+		if err := tx.Where("order_id = ?", *local.ProtectsOrderID).
+			Order("executed_at asc").First(&entryTrade).Error; err == nil {
+			pnl = (price - entryTrade.Price) * filledQty
+			pnlKnown = true
 		}
 	}
 
-	// Filled, but at a materially different price than the reference price
-	// assumed. Book the difference rather than rewriting history.
-	if brokerOrder.AvgPrice > 0 && trade.Qty > 0 {
-		drift := brokerOrder.AvgPrice - trade.Price
-		if math.Abs(drift) > 0.01 {
-			if err := database.DB.Create(&models.Trade{
-				ID: uuid.New(), UserID: trade.UserID, OrderID: trade.OrderID, AutomationID: trade.AutomationID,
-				Mode: trade.Mode, Symbol: trade.Symbol, Side: trade.Side, Qty: 0,
-				Price: brokerOrder.AvgPrice, IntendedPrice: trade.Price,
-				PriceSource: "reconciliation_adjustment",
-				// Qty 0 so this doesn't move deployed capital -- only the
-				// price difference is being recorded.
-				PnL: -drift * trade.Qty,
-				Explanation: fmt.Sprintf(
-					`{"source":"reconciliation_adjustment","reason":"Real fill averaged Rs.%.2f against the Rs.%.2f assumed at submission.","slippage":%.4f}`,
-					brokerOrder.AvgPrice, trade.Price, drift),
-			}).Error; err != nil {
-				zap.L().Error("reconcile: failed to write the fill-price adjustment trade",
-					zap.String("order_id", local.ID.String()), zap.Error(err))
-				return nil
-			}
-			return &discrepancy{
-				Type: "fill_price_adjusted", OrderID: local.ID.String(), Symbol: trade.Symbol,
-				Detail: fmt.Sprintf("real fill Rs.%.2f vs Rs.%.2f assumed at submission", brokerOrder.AvgPrice, trade.Price),
-			}
-		}
+	explanation := fmt.Sprintf(
+		`{"source":"reconciliation_backfill","reason":"Protective stop filled at the broker while nothing was watching for it; booking the exit now.","pnl_known":%t}`,
+		pnlKnown)
+
+	if err := tx.Create(&models.Trade{
+		ID: uuid.New(), UserID: local.UserID, OrderID: &local.ID, AutomationID: local.AutomationID,
+		Mode: local.Mode, Symbol: local.Symbol, Side: local.Side, Qty: filledQty,
+		Price: price, IntendedPrice: price, PriceSource: "reconciliation_backfill",
+		PnL: pnl, Explanation: explanation,
+	}).Error; err != nil {
+		return nil, fmt.Errorf("writing protective-stop fill trade: %w", err)
 	}
-	return nil
+
+	zap.L().Warn("reconcile: booked a protective stop's fill that this app never had a chance to react to",
+		zap.String("order_id", local.ID.String()), zap.String("symbol", local.Symbol), zap.Bool("pnl_known", pnlKnown))
+
+	notify.Create(local.UserID, "reconciliation_drift",
+		fmt.Sprintf("Protective stop filled: %s %s", local.Side, local.Symbol),
+		"Your broker-side protective stop triggered and filled. FlowTrade has recorded the exit -- check Trades for the final price.", "")
+
+	detail := fmt.Sprintf("protective stop filled at Rs.%.2f, qty %.4f, booked as a new trade", price, filledQty)
+	if !pnlKnown {
+		detail += " (PnL could not be linked back to its entry trade)"
+	}
+	return &discrepancy{
+		Type: "protective_stop_filled", OrderID: local.ID.String(), Symbol: local.Symbol,
+		Detail: detail,
+	}, nil
 }
 
 // trackedSymbols returns every symbol this app has ever placed a filled/

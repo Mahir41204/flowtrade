@@ -35,6 +35,15 @@ func (s *Scheduler) Start() {
 	s.quit = make(chan struct{})
 
 	go func() {
+		// Fires once immediately, not just on the first tick -- a cold
+		// start (Render free-tier wake, a crash restart) is exactly when
+		// drift is most likely: a broker-side protective stop can fire
+		// while this process is down (see engine/live.go's
+		// placeProtectiveStop), and the longer reconcile waits to run, the
+		// longer the app's own books stay wrong about a position that may
+		// already be flat. Previously this waited out the full 30-minute
+		// interval even right after boot.
+		s.sweep()
 		for {
 			select {
 			case <-s.ticker.C:
