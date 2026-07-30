@@ -78,16 +78,31 @@ const (
 	passwordResetTTL     = time.Hour
 )
 
-// sendAuthLink emails a verification/reset link and, when SMTP isn't
-// configured, logs it instead of silently doing nothing (which is
+// sendAuthLink emails a verification/reset link and, when neither email path
+// is configured, logs it instead of silently doing nothing (which is
 // alerts.SendEmail's normal no-op behavior -- fine for optional trade
 // alerts, not fine here, since login is hard-gated on email verification --
 // see AuthHandler.Login). Without this fallback, any deployment that hasn't
-// set up SMTP yet -- including local development -- could register an
+// set up SMTP/Brevo yet -- including local development -- could register an
 // account and then never be able to verify it.
+//
+// Checks BOTH SMTPHost and BrevoAPIKey before falling back to the log: this
+// used to check only SMTPHost, so a deployment with Brevo configured but no
+// SMTP (alerts.SendEmail tries Brevo first, see internal/alerts) silently
+// hit this branch on every send and never actually emailed anyone.
+//
+// The link itself is only logged outside production -- it carries a live,
+// one-time-use token (see auth.GenerateOpaqueToken), and logging it in
+// production would let anyone with log access complete email verification or
+// reset a password for the account it was issued to.
 func sendAuthLink(to, purpose, body, link string) {
-	if config.AppConfig.SMTPHost == "" {
-		zap.L().Info("auth: SMTP is not configured -- logging the link that would have been emailed",
+	if config.AppConfig.SMTPHost == "" && config.AppConfig.BrevoAPIKey == "" {
+		if strings.EqualFold(config.AppConfig.Environment, "production") {
+			zap.L().Error("auth: no email path is configured -- this account cannot complete verification/reset until SMTP_HOST or BREVO_API_KEY is set (link not logged)",
+				zap.String("to", to), zap.String("purpose", purpose))
+			return
+		}
+		zap.L().Info("auth: no email path is configured -- logging the link that would have been emailed",
 			zap.String("to", to), zap.String("purpose", purpose), zap.String("link", link))
 		return
 	}
