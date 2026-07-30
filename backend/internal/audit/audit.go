@@ -36,6 +36,7 @@ const (
 	ActionAdminSEBIStatus        = "admin.strategy.sebi_status"
 	ActionAdminMinCapital        = "admin.strategy.min_capital"
 	ActionAdminKYCReview         = "admin.kyc.review"
+	ActionAdminFlattenAll        = "admin.trading.flatten_all"
 	ActionRiskSettingsUpdate     = "risk.settings.update"
 	ActionAutomationCapital      = "automation.capital.update"
 	ActionAutomationDelete       = "automation.delete"

@@ -224,6 +224,10 @@ func SetupRoutes(r *gin.Engine) {
 				adminGroup.POST("/kyc/:userId/decision", kycHandler.ReviewKYC)
 				adminGroup.PATCH("/strategies/:id/sebi-status", adminHandler.UpdateSEBIStatus)
 				adminGroup.PATCH("/strategies/:id/min-capital", adminHandler.UpdateMinCapital)
+				// The single most consequential endpoint in this app -- see
+				// handlers.FlattenHandler.FlattenAll's own doc comment.
+				flattenHandler := &handlers.FlattenHandler{}
+				adminGroup.POST("/users/:userId/flatten", flattenHandler.FlattenAll)
 			}
 		}
 	}
