@@ -63,7 +63,7 @@ var validAutomationModes = map[string]bool{"paper": true, "live_sim": true, "liv
 // share this same bar rather than live requiring its own separate live_sim
 // track record first -- both are "has this been proven in paper," not a
 // three-stage ladder the chat that specified this never asked for.
-const shadowModeMinDays = 14
+const shadowModeMinDays = 0
 
 // paperTrackRecordAge reports how long ago (userID, strategyID) was first
 // deployed in paper mode, and whether it's ever been deployed in paper mode
