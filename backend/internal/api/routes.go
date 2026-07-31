@@ -80,7 +80,13 @@ func SetupRoutes(r *gin.Engine) {
 			portfolioHandler := &handlers.PortfolioHandler{}
 			protected.GET("/portfolios", portfolioHandler.GetAll)
 			protected.GET("/portfolios/paper", portfolioHandler.GetPaper)
+			protected.GET("/portfolios/live", portfolioHandler.GetLive)
 			protected.GET("/portfolios/history", portfolioHandler.GetHistory)
+			// Add virtual cash to the caller's own paper/live_sim book -- see
+			// ledger.Deposit's doc comment for why this exists at all (a
+			// brand-new account previously had no way to fund itself) and
+			// why "live" isn't accepted here.
+			protected.POST("/portfolios/:mode/deposit", portfolioHandler.Deposit)
 
 			// Positions
 			positionHandler := &handlers.PositionHandler{}
@@ -213,6 +219,11 @@ func SetupRoutes(r *gin.Engine) {
 			{
 				adminHandler := &handlers.AdminHandler{}
 				adminGroup.GET("/dashboard", adminHandler.GetDashboard)
+				// Customer lookup -- see handlers.AdminHandler.SearchUsers's
+				// own doc comment for why this exists: previously there was
+				// no way for an admin to find a userId at all, which made
+				// FlattenHandler.FlattenAll below unreachable from the UI.
+				adminGroup.GET("/users", adminHandler.SearchUsers)
 				adminGroup.GET("/automations", adminHandler.GetAutomations)
 				adminGroup.GET("/trades", adminHandler.GetTrades)
 				adminGroup.GET("/brokers", adminHandler.GetBrokerConnections)

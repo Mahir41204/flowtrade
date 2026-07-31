@@ -45,7 +45,59 @@ var (
 	ErrInsufficientPosition = errors.New("ledger: insufficient position")
 	// ErrPortfolioMissing means no portfolio row exists for this (user, mode).
 	ErrPortfolioMissing = errors.New("ledger: portfolio not found")
+	// ErrLiveDepositNotAllowed means a caller tried to deposit into mode
+	// "live". See Deposit's own doc comment for why that's refused rather
+	// than merely discouraged.
+	ErrLiveDepositNotAllowed = errors.New("ledger: cannot deposit into a live portfolio -- live cash is the broker's own balance, never simulated locally")
 )
+
+// Deposit adds virtual cash to a user's paper or live_sim portfolio.
+//
+// Registration seeds both portfolios at Cash: 0 -- deliberately, not a
+// pre-loaded demo balance -- but until this existed there was no way for
+// that balance to ever become anything else: no deposit endpoint existed
+// anywhere in the API. A brand-new account's funding gate therefore halted
+// on its very first evaluation ("Account balance is exhausted (Rs.0.00
+// cash)"), and every manual paper order failed on ErrInsufficientCash, with
+// no path forward short of a direct database edit. This is the missing
+// other half of that deliberate choice: the user decides when and how much
+// virtual capital to add, rather than the app assuming an amount for them.
+//
+// Deliberately excludes mode "live": a live automation's cash is read from
+// the broker every tick and is never simulated or assumed locally (see
+// CLAUDE.md's ledger-ownership rule and engine.LiveRuntime's own doc
+// comment) -- crediting a local Portfolio row for "live" would manufacture
+// exactly the number that rule says must never exist. Depositing real money
+// happens at the broker, not through this endpoint.
+func Deposit(userID uuid.UUID, mode string, amount float64) (models.Portfolio, error) {
+	if amount <= 0 {
+		return models.Portfolio{}, fmt.Errorf("ledger: deposit amount must be positive (got %v)", amount)
+	}
+	if mode == "live" {
+		return models.Portfolio{}, ErrLiveDepositNotAllowed
+	}
+
+	var out models.Portfolio
+	err := database.DB.Transaction(func(tx *gorm.DB) error {
+		var portfolio models.Portfolio
+		// FOR UPDATE for the same reason ApplyFill locks this row below: a
+		// deposit racing an engine tick's fill (or another deposit) must not
+		// let one silently overwrite the other's cash movement.
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where("user_id = ? AND mode = ?", userID, mode).
+			First(&portfolio).Error; err != nil {
+			return ErrPortfolioMissing
+		}
+		portfolio.Cash += amount
+		portfolio.Version++
+		if err := tx.Save(&portfolio).Error; err != nil {
+			return err
+		}
+		out = portfolio
+		return nil
+	})
+	return out, err
+}
 
 // Fill is one simulated execution to apply.
 type Fill struct {

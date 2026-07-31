@@ -29,11 +29,37 @@ func TestRegisterSeedsStarterPortfolios(t *testing.T) {
 	for _, p := range portfolios {
 		byMode[p.Mode] = p.Cash
 	}
-	if byMode["paper"] != 1000000 {
-		t.Errorf("paper portfolio cash = %v, want 1000000", byMode["paper"])
+	// Both start at zero -- no fabricated demo balance, a deliberate product
+	// choice (see handlers.AuthHandler.Register's starterPortfolios). Funding
+	// a fresh account happens through POST /api/portfolios/:mode/deposit
+	// instead, which the rest of this test exercises.
+	if byMode["paper"] != 0 {
+		t.Errorf("paper portfolio cash = %v, want 0 (no pre-loaded demo balance)", byMode["paper"])
 	}
-	if byMode["live_sim"] != 500000 {
-		t.Errorf("live_sim portfolio cash = %v, want 500000", byMode["live_sim"])
+	if byMode["live_sim"] != 0 {
+		t.Errorf("live_sim portfolio cash = %v, want 0 (no pre-loaded demo balance)", byMode["live_sim"])
+	}
+
+	var deposited struct {
+		Cash float64 `json:"cash"`
+	}
+	wDep := testutil.DoJSON(t, r, http.MethodPost, "/api/portfolios/paper/deposit", map[string]any{
+		"amount": 250000,
+	}, token, &deposited)
+	if wDep.Code != http.StatusOK {
+		t.Fatalf("deposit: status = %d, want 200, body: %s", wDep.Code, wDep.Body.String())
+	}
+	if deposited.Cash != 250000 {
+		t.Errorf("paper cash after deposit = %v, want 250000", deposited.Cash)
+	}
+
+	// "live" is refused outright -- that book's cash comes from the
+	// connected broker, never from this endpoint. See ledger.Deposit.
+	wLive := testutil.DoJSON(t, r, http.MethodPost, "/api/portfolios/live/deposit", map[string]any{
+		"amount": 1000,
+	}, token, nil)
+	if wLive.Code != http.StatusBadRequest {
+		t.Errorf("deposit into live: status = %d, want 400", wLive.Code)
 	}
 }
 
@@ -42,6 +68,7 @@ func TestManualTradeBuyThenSell(t *testing.T) {
 	r := testutil.NewRouter()
 	testutil.SeedMarketBar(t, db, "RELIANCE", 2500)
 	token, _ := testutil.RegisterAndLogin(t, r, "manual-trade@example.com", "correct-horse-battery-staple")
+	testutil.DepositPaper(t, r, token, 1000000)
 
 	var buyResp struct {
 		Order struct {
@@ -125,8 +152,9 @@ func TestManualTradeRejectsInsufficientCash(t *testing.T) {
 	r := testutil.NewRouter()
 	testutil.SeedMarketBar(t, db, "MARUTI", 11000)
 	token, _ := testutil.RegisterAndLogin(t, r, "manual-trade-poor@example.com", "correct-horse-battery-staple")
+	testutil.DepositPaper(t, r, token, 1000000)
 
-	// Starting cash is 1,000,000 -- this notional vastly exceeds it.
+	// 100,000 shares at Rs.11,000 vastly exceeds the 1,000,000 just deposited.
 	w := testutil.DoJSON(t, r, http.MethodPost, "/api/trades/manual", map[string]any{
 		"symbol": "MARUTI", "side": "buy", "qty": 100000, "order_type": "market",
 	}, token, nil)
@@ -167,6 +195,7 @@ func TestManualTradeIsIsolatedPerUser(t *testing.T) {
 	testutil.SeedMarketBar(t, db, "INFY", 1500)
 	tokenA, _ := testutil.RegisterAndLogin(t, r, "manual-trade-iso-a@example.com", "correct-horse-battery-staple")
 	tokenB, _ := testutil.RegisterAndLogin(t, r, "manual-trade-iso-b@example.com", "correct-horse-battery-staple")
+	testutil.DepositPaper(t, r, tokenA, 1000000)
 
 	wBuy := testutil.DoJSON(t, r, http.MethodPost, "/api/trades/manual", map[string]any{
 		"symbol": "INFY", "side": "buy", "qty": 5, "order_type": "market",

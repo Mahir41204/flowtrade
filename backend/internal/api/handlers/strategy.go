@@ -164,6 +164,16 @@ func (h *StrategyHandler) CreateBlend(c *gin.Context) {
 	var maxMinCapital float64
 	bestRisk := "low"
 	var firstHoldingPeriod string
+	// worstDataQuality starts optimistic and rolls down to
+	// DataQualitySimulatedFundamentals the moment any component has it --
+	// same reasoning CreateBlend already applies to RiskLevel: a blend is at
+	// least as suspect as its worst-input component, not an average of its
+	// parts. Without this, a blend combining Magic Formula or Piotroski
+	// F-Score (which rank real NSE stocks on PRNG-generated financials, see
+	// models.Strategy.DataQuality) silently defaulted to "real" and cleared
+	// automation.go's live-mode gate that exists specifically to keep those
+	// two strategies paper-only.
+	worstDataQuality := models.DataQualityReal
 	descParts := make([]string, 0, len(req.StrategyIDs))
 
 	for i, idStr := range req.StrategyIDs {
@@ -200,6 +210,9 @@ func (h *StrategyHandler) CreateBlend(c *gin.Context) {
 		if riskRank[s.RiskLevel] > riskRank[bestRisk] {
 			bestRisk = s.RiskLevel
 		}
+		if s.UsesSimulatedData() {
+			worstDataQuality = models.DataQualitySimulatedFundamentals
+		}
 		if firstHoldingPeriod == "" {
 			firstHoldingPeriod = s.HoldingPeriod
 		}
@@ -221,7 +234,8 @@ func (h *StrategyHandler) CreateBlend(c *gin.Context) {
 		Name: req.Name, EngineKey: "blended", Category: "Blend",
 		Description: description, Config: string(configJSON),
 		RiskLevel: bestRisk, HoldingPeriod: firstHoldingPeriod, MinCapital: maxMinCapital,
-		IsPublic: req.IsPublic, AuthorID: &userID,
+		DataQuality: worstDataQuality,
+		IsPublic:    req.IsPublic, AuthorID: &userID,
 	}
 	if err := database.DB.Create(&blend).Error; err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to create blend"})

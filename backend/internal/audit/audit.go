@@ -39,6 +39,7 @@ const (
 	ActionAdminFlattenAll        = "admin.trading.flatten_all"
 	ActionRiskSettingsUpdate     = "risk.settings.update"
 	ActionAutomationCapital      = "automation.capital.update"
+	ActionPortfolioDeposit       = "portfolio.deposit"
 	ActionAutomationDelete       = "automation.delete"
 	ActionAutomationStatus       = "automation.status.update"
 	ActionBrokerDisconnect       = "broker.disconnect"

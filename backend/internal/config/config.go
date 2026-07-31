@@ -241,6 +241,15 @@ func LoadConfig() {
 		"PUBLIC_APP_URL",
 		"EARLY_ACCESS_OWNER_EMAIL",
 		"BREVO_API_KEY",
+		// Missing from this list, METRICS_TOKEN unmarshals as "" whenever no
+		// .env file is present (the production/distroless case) even with the
+		// real env var set -- viper's Unmarshal only sees keys it already
+		// knows about via SetDefault/config-file/BindEnv, and AutomaticEnv()
+		// alone doesn't register one. handlers.Metrics then takes its "no
+		// token configured" branch and 404s every request, including one
+		// carrying the correct token. Confirmed against viper directly with
+		// no .env present and the env var set.
+		"METRICS_TOKEN",
 	} {
 		_ = viper.BindEnv(key)
 	}

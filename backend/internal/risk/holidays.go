@@ -1,6 +1,9 @@
 package risk
 
-import "time"
+import (
+	"sort"
+	"time"
+)
 
 // ---------------------------------------------------------------------------
 // NSE TRADING HOLIDAYS
@@ -60,12 +63,29 @@ var nseHolidays = map[int]map[string]string{
 		"11-24": "Prakash Gurpurb Sri Guru Nanak Dev",
 		"12-25": "Christmas",
 	},
+	// 2027 is genuinely incomplete, not just short -- NSE had not published
+	// its official 2027 circular as of this check (nseindia.com's holiday
+	// page and NSE's own circular archive were checked directly; the
+	// circular exists as a PDF but wasn't machine-readable, and no other
+	// authoritative confirmation was found). NSE typically publishes the
+	// next year's list in December, so check back then rather than trusting
+	// a third-party aggregator for something a real fill decision depends
+	// on. The four entries below are safe regardless -- India's fixed-date
+	// national holidays (Republic Day, Independence Day, Gandhi Jayanti,
+	// Christmas) don't move year to year and NSE observes all four every
+	// year on record. Everything else here (Mahashivratri, Holi, Good
+	// Friday, Ambedkar Jayanti) is a lunar/movable-feast ESTIMATE, not a
+	// confirmed NSE date, and the list is missing several 2027 closures
+	// entirely (Id-Ul-Fitr, Ganesh Chaturthi, Dussehra/Gandhi Jayanti
+	// overlap, Diwali, Guru Nanak Jayanti) that 2025/2026 both carry --
+	// see risk.ThinYears, which flags this year automatically once it's
+	// current or past rather than trusting this comment to be re-read.
 	2027: {
 		"01-26": "Republic Day",
-		"03-05": "Mahashivratri",
-		"03-23": "Holi",
-		"03-26": "Good Friday",
-		"04-14": "Dr. Baba Saheb Ambedkar Jayanti",
+		"03-05": "Mahashivratri (estimated -- unconfirmed against NSE's official 2027 circular)",
+		"03-23": "Holi (estimated -- unconfirmed against NSE's official 2027 circular)",
+		"03-26": "Good Friday (estimated -- unconfirmed against NSE's official 2027 circular)",
+		"04-14": "Dr. Baba Saheb Ambedkar Jayanti (estimated -- unconfirmed against NSE's official 2027 circular)",
 		"08-15": "Independence Day",
 		"10-02": "Mahatma Gandhi Jayanti",
 		"12-25": "Christmas",
@@ -113,4 +133,35 @@ func HolidayCalendarCoverage() int {
 		}
 	}
 	return latest
+}
+
+// minHolidaysPerYear is a conservative floor for a genuinely complete NSE
+// equity-segment year -- 2025 and 2026 each carry 14-15 published closures.
+// A year with noticeably fewer than that is not a real quiet year, it's an
+// incomplete entry -- and HolidayCalendarCoverage alone can't tell the two
+// apart: it reports the latest year with ANY entry, so a thin year (2027
+// originally shipped with 8) reads as full coverage and the startup warning
+// keyed on it never fires until the year the calendar actually has nothing
+// for at all, which is one year too late to notice a half-filled one.
+const minHolidaysPerYear = 10
+
+// ThinYears returns every year at or before throughYear whose entry has
+// fewer than minHolidaysPerYear holidays -- a signal the list was only
+// partially filled in when it was added, not that NSE genuinely had a quiet
+// year. Years after throughYear are excluded on purpose: NSE typically
+// publishes next year's list around December, so an empty or partial FUTURE
+// year is expected, not a defect -- only a thin year that's already current
+// or in the past is actually a problem worth surfacing at startup.
+func ThinYears(throughYear int) []int {
+	var thin []int
+	for year, days := range nseHolidays {
+		if year > throughYear {
+			continue
+		}
+		if len(days) < minHolidaysPerYear {
+			thin = append(thin, year)
+		}
+	}
+	sort.Ints(thin)
+	return thin
 }

@@ -53,16 +53,28 @@ var validAutomationModes = map[string]bool{"paper": true, "live_sim": true, "liv
 
 // shadowModeMinDays is the probation period a (user, strategy) pair must
 // spend in paper mode before that user can deploy the same strategy in
-// live_sim OR live -- previously nothing stopped a strategy going straight
-// to live_sim with zero track record. The probation belongs to the
-// user+strategy combination, not to a single automation's lifetime: once
-// ANY paper automation for that pair has existed this long (running,
-// paused, or stopped -- calendar time, not "time spent running"), every
-// subsequent live_sim/live deploy of that strategy for that user is
-// allowed, including a brand new automation instance. live and live_sim
-// share this same bar rather than live requiring its own separate live_sim
-// track record first -- both are "has this been proven in paper," not a
-// three-stage ladder the chat that specified this never asked for.
+// live_sim OR live. The probation belongs to the user+strategy combination,
+// not to a single automation's lifetime: once ANY paper automation for that
+// pair has existed this long (running, paused, or stopped -- calendar time,
+// not "time spent running"), every subsequent live_sim/live deploy of that
+// strategy for that user is allowed, including a brand new automation
+// instance. live and live_sim share this same bar rather than live requiring
+// its own separate live_sim track record first -- both are "has this been
+// proven in paper," not a three-stage ladder.
+//
+// Set to 0 -- a deliberate product decision, not an unset default -- so
+// paperTrackRecordAge's elapsed-time check below never blocks anyone: the
+// owner needs to be able to test the live path themselves without waiting
+// out a clock, and the product decision is that a user who has already
+// cleared every other live-money gate (KYC verified, the strategy marked
+// SEBI-registered by an admin, a connected broker -- see this function's own
+// checks further down) shouldn't ALSO be forced to wait a fixed number of
+// days once those are satisfied. What this does NOT remove: !everPaper below
+// still requires that the (user, strategy) pair has been deployed in paper
+// mode at least once, ever, before either live_sim or live is reachable --
+// so the path to live still runs through paper first, it just isn't timed.
+// Raise this back above 0 if a real minimum holding period is wanted later;
+// every check below still uses this constant, not a hardcoded number.
 const shadowModeMinDays = 0
 
 // paperTrackRecordAge reports how long ago (userID, strategyID) was first
@@ -138,8 +150,13 @@ func (h *AutomationHandler) Create(c *gin.Context) {
 		daysDone := int(age.Hours() / 24)
 		switch {
 		case !everPaper:
+			// Deliberately not phrased as a day count -- with shadowModeMinDays
+			// at 0 there is no elapsed-time requirement, only "has this ever
+			// been deployed in paper at all" (see that const's own doc comment).
+			// A "needs at least 0 days" message would be literally true and
+			// completely unhelpful.
 			c.JSON(http.StatusUnprocessableEntity, gin.H{
-				"error": fmt.Sprintf("%s needs at least %d days in paper mode before it can go %s -- deploy it in paper first", strategy.Name, shadowModeMinDays, req.Mode),
+				"error": fmt.Sprintf("%s must be deployed in paper mode at least once before it can go %s -- deploy it in paper first", strategy.Name, req.Mode),
 			})
 			return
 		case age < shadowModeMinDays*24*time.Hour:
@@ -473,6 +490,26 @@ func (h *AutomationHandler) UpdateCapital(c *gin.Context) {
 	var auto models.Automation
 	if err := database.DB.Preload("Strategy").Where("id = ? AND user_id = ?", id, userID).First(&auto).Error; err != nil {
 		c.JSON(http.StatusNotFound, gin.H{"error": "automation not found"})
+		return
+	}
+
+	// Refused outright while suspended, in both directions -- not just the
+	// existing "can't lower below deployed" case below.
+	//
+	// risk.automationDrawdownPct anchors both the running peak and current
+	// equity to auto.Capital, so raising it recomputes the SAME historical
+	// losses as a percentage of a bigger base -- which can silently drop the
+	// measured drawdown back under the auto-suspend threshold with zero
+	// friction and no acknowledgment of what triggered the suspension in the
+	// first place. Resuming an automation the Risk Engine suspended is
+	// already a deliberate act the user has to take (UpdateStatus, which
+	// clears suspended_reason) -- capital changes must not be a side-channel
+	// that reaches the same outcome without it. Resume first, then adjust
+	// capital.
+	if auto.Status == models.AutomationSuspended {
+		c.JSON(http.StatusUnprocessableEntity, gin.H{
+			"error": "this automation is suspended after breaching its drawdown limit -- resume it from the Automations page first, then change its capital",
+		})
 		return
 	}
 

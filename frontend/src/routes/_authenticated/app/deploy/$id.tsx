@@ -139,7 +139,9 @@ function Deploy() {
                       disabled={trackRecordBlocked}
                       title={
                         trackRecordBlocked
-                          ? `Needs ${shadowStatus!.days_required - shadowStatus!.days_in_paper} more day(s) in paper mode first`
+                          ? shadowStatus!.ever_paper
+                            ? `Needs ${shadowStatus!.days_required - shadowStatus!.days_in_paper} more day(s) in paper mode first`
+                            : "Deploy this strategy in paper mode at least once first"
                           : undefined
                       }
                       className={`rounded-md border px-3 py-2 text-sm disabled:cursor-not-allowed disabled:opacity-50 ${mode === "live_sim" ? "border-primary bg-primary/10 text-primary" : "border-border bg-surface"}`}
@@ -163,7 +165,7 @@ function Deploy() {
                     <p className="mt-1.5 text-xs text-warning">
                       {shadowStatus.ever_paper
                         ? `Shadow-mode probation: ${shadowStatus.days_in_paper}/${shadowStatus.days_required} days in paper mode -- ${shadowStatus.days_required - shadowStatus.days_in_paper} to go before live-sim unlocks.`
-                        : `Deploy this strategy in paper mode first -- live-sim needs ${shadowStatus.days_required} days of paper track record.`}
+                        : "Deploy this strategy in paper mode first -- live-sim needs at least one paper deployment on record."}
                     </p>
                   )}
                   {mode === "live" && liveBlocked && (
@@ -173,7 +175,7 @@ function Deploy() {
                           -{" "}
                           {shadowStatus?.ever_paper
                             ? `${shadowStatus.days_in_paper}/${shadowStatus.days_required} days of paper track record -- ${shadowStatus.days_required - shadowStatus.days_in_paper} to go`
-                            : `needs ${shadowStatus?.days_required ?? 14} days of paper track record first`}
+                            : "needs at least one paper deployment on record first"}
                         </li>
                       )}
                       {sebiBlocked && (

@@ -58,6 +58,17 @@ async function tryRefresh(): Promise<boolean> {
       tokenStore.setAccess(data.access_token);
       return true;
     } catch {
+      // Same outcome as the !res.ok branch above, and deliberately so: a
+      // network exception here is indistinguishable from "the session is
+      // gone" to the caller, and leaving the OLD access token in place (the
+      // one that just got a 401, which is what triggered this refresh
+      // attempt in the first place) means every subsequent request keeps
+      // retrying against a token already known to be dead instead of
+      // cleanly reflecting "not signed in" -- a half-authenticated UI state
+      // that only clears once something else happens to call
+      // tokenStore.clear(). A transient blip costs a re-login; a silently
+      // stuck session costs someone staring at a broken app.
+      tokenStore.clear();
       return false;
     }
   })();

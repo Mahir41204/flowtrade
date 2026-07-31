@@ -137,3 +137,18 @@ func RegisterAndLogin(t *testing.T, r *gin.Engine, email, password string) (acce
 
 	return verifyResp.AccessToken, verifyResp.User.ID
 }
+
+// DepositPaper adds virtual cash to a caller's own paper portfolio via
+// POST /api/portfolios/paper/deposit -- the funding path a real user goes
+// through, now that registration seeds starter portfolios at Cash: 0 rather
+// than a fabricated demo balance (see handlers.AuthHandler.Register and
+// ledger.Deposit's own doc comment for why). Tests that need a funded paper
+// account call this after RegisterAndLogin instead of assuming any starting
+// balance.
+func DepositPaper(t *testing.T, r *gin.Engine, token string, amount float64) {
+	t.Helper()
+	w := DoJSON(t, r, http.MethodPost, "/api/portfolios/paper/deposit", map[string]any{"amount": amount}, token, nil)
+	if w.Code != http.StatusOK {
+		t.Fatalf("deposit paper funds: status = %d, want 200, body: %s", w.Code, w.Body.String())
+	}
+}

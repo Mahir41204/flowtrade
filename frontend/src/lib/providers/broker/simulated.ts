@@ -1,6 +1,15 @@
-import { marketFeed } from "@/lib/providers/market/simulated";
-import type { IBrokerProvider, OrderResult, PlaceOrderInput } from "./types";
+import type { IBrokerProvider } from "./types";
 
+// Backs the placeholder "Connect a broker" flow for the five disclosed-
+// simulated connections (Zerodha/Groww/Upstox/AngelOne/Dhan) on the Brokers
+// page -- there's no real backend for any of them, so connect/disconnect/
+// ping are simulated outright. Placing orders through one of these was never
+// wired up anywhere in the app (Manual Trade only ever routes through a real
+// broker.Broker adapter or FlowTrade's own paper ledger -- see
+// api/handlers/manual_trade.go), so this used to also carry a placeOrder
+// simulation and its own client-side price generator
+// (lib/providers/market/simulated.ts) purely to have something to call from
+// a method nothing ever called.
 export class SimulatedBroker implements IBrokerProvider {
   constructor(public name: string) {}
 
@@ -14,60 +23,6 @@ export class SimulatedBroker implements IBrokerProvider {
   async ping() {
     await delay(50 + Math.random() * 100);
     return { healthy: Math.random() > 0.02, latencyMs: Math.floor(30 + Math.random() * 90) };
-  }
-  async placeOrder(input: PlaceOrderInput): Promise<OrderResult> {
-    await delay(80 + Math.random() * 220);
-    const quote = marketFeed.getQuote(input.symbol);
-    if (!quote.price) {
-      return {
-        brokerOrderId: crypto.randomUUID(),
-        status: "rejected",
-        filledQty: 0,
-        avgPrice: 0,
-        reason: "Unknown symbol",
-      };
-    }
-    // Simulate rare rejections
-    if (Math.random() < 0.02) {
-      return {
-        brokerOrderId: crypto.randomUUID(),
-        status: "rejected",
-        filledQty: 0,
-        avgPrice: 0,
-        reason: "Broker declined (insufficient margin)",
-      };
-    }
-    let fillPrice = quote.price;
-    if (input.type === "limit" && input.limitPrice) {
-      if (input.side === "buy" && quote.price > input.limitPrice) {
-        return {
-          brokerOrderId: crypto.randomUUID(),
-          status: "pending",
-          filledQty: 0,
-          avgPrice: 0,
-          reason: "Waiting for limit",
-        };
-      }
-      if (input.side === "sell" && quote.price < input.limitPrice) {
-        return {
-          brokerOrderId: crypto.randomUUID(),
-          status: "pending",
-          filledQty: 0,
-          avgPrice: 0,
-          reason: "Waiting for limit",
-        };
-      }
-      fillPrice = input.limitPrice;
-    }
-    // Slippage
-    const slip = (Math.random() - 0.5) * 0.001;
-    fillPrice = fillPrice * (1 + slip);
-    return {
-      brokerOrderId: crypto.randomUUID(),
-      status: "filled",
-      filledQty: input.qty,
-      avgPrice: fillPrice,
-    };
   }
 }
 

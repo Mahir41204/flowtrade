@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net/http"
 	"runtime"
+	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -40,10 +41,18 @@ func (h *AdminHandler) GetDashboard(c *gin.Context) {
 
 // GetAutomations returns the most recent automations across every user --
 // admin-only (see routes.go's RequireRole("admin") on this group), unlike
-// AutomationHandler.GetAll which scopes to the caller.
+// AutomationHandler.GetAll which scopes to the caller. Optional ?user_id=
+// scopes to one user -- see SearchUsers, the customer-lookup screen this
+// feeds.
 func (h *AdminHandler) GetAutomations(c *gin.Context) {
+	query := database.DB.Preload("Strategy").Order("started_at desc")
+	if userID := c.Query("user_id"); userID != "" {
+		query = query.Where("user_id = ?", userID).Limit(200)
+	} else {
+		query = query.Limit(100)
+	}
 	var automations []models.Automation
-	if err := database.DB.Preload("Strategy").Order("started_at desc").Limit(100).Find(&automations).Error; err != nil {
+	if err := query.Find(&automations).Error; err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to fetch automations"})
 		return
 	}
@@ -51,9 +60,16 @@ func (h *AdminHandler) GetAutomations(c *gin.Context) {
 }
 
 // GetTrades returns the most recent trades across every user -- admin-only.
+// Optional ?user_id= scopes to one user.
 func (h *AdminHandler) GetTrades(c *gin.Context) {
+	query := database.DB.Order("executed_at desc")
+	if userID := c.Query("user_id"); userID != "" {
+		query = query.Where("user_id = ?", userID).Limit(200)
+	} else {
+		query = query.Limit(100)
+	}
 	var trades []models.Trade
-	if err := database.DB.Order("executed_at desc").Limit(100).Find(&trades).Error; err != nil {
+	if err := query.Find(&trades).Error; err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to fetch trades"})
 		return
 	}
@@ -62,9 +78,19 @@ func (h *AdminHandler) GetTrades(c *gin.Context) {
 
 // GetBrokerConnections returns every broker connection across every user --
 // admin-only, for operational visibility into broker connectivity health.
+// Optional ?user_id= scopes to one user -- this is also how the customer
+// detail screen finds a userId to pass to FlattenHandler.FlattenAll, since
+// that endpoint takes a userId directly and has no connection-picker of its
+// own.
 func (h *AdminHandler) GetBrokerConnections(c *gin.Context) {
+	query := database.DB.Order("connected_at desc")
+	if userID := c.Query("user_id"); userID != "" {
+		query = query.Where("user_id = ?", userID)
+	} else {
+		query = query.Limit(200)
+	}
 	var brokers []models.BrokerConnection
-	if err := database.DB.Order("connected_at desc").Limit(200).Find(&brokers).Error; err != nil {
+	if err := query.Find(&brokers).Error; err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to fetch broker connections"})
 		return
 	}
@@ -72,14 +98,76 @@ func (h *AdminHandler) GetBrokerConnections(c *gin.Context) {
 }
 
 // GetRiskEvents returns the most recent risk events across every user --
-// admin-only.
+// admin-only. Optional ?user_id= scopes to one user.
 func (h *AdminHandler) GetRiskEvents(c *gin.Context) {
+	query := database.DB.Order("created_at desc")
+	if userID := c.Query("user_id"); userID != "" {
+		query = query.Where("user_id = ?", userID).Limit(100)
+	} else {
+		query = query.Limit(50)
+	}
 	var events []models.RiskEvent
-	if err := database.DB.Order("created_at desc").Limit(50).Find(&events).Error; err != nil {
+	if err := query.Find(&events).Error; err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to fetch risk events"})
 		return
 	}
 	c.JSON(http.StatusOK, events)
+}
+
+// AdminUserSummary is one row of a customer search result. Deliberately
+// carries a masked PAN status only (Profile.KYCSubmitted/PANMask are already
+// how PortfolioHandler and KYCHandler expose this to a user about their own
+// data) -- never the underlying encrypted PAN/DOB, which no admin endpoint
+// anywhere in this codebase decrypts and returns. Email is NOT masked: an
+// operator doing support needs it to confirm they have the right person, and
+// it's the only search key this endpoint offers.
+type AdminUserSummary struct {
+	ID         uuid.UUID `json:"id"`
+	Email      string    `json:"email"`
+	FullName   string    `json:"full_name"`
+	KYCStatus  string    `json:"kyc_status"`
+	Role       string    `json:"role"`
+	MFAEnabled bool      `json:"mfa_enabled"`
+	CreatedAt  time.Time `json:"created_at"`
+}
+
+// SearchUsers is the customer-lookup screen's backing endpoint (SPEC.md's
+// SVC-AO-03 Customer Management -- "read-mostly lookup, sensitive fields
+// masked"). Previously there was no way for an admin to find a user's ID at
+// all short of querying the database directly, which made
+// FlattenHandler.FlattenAll -- described in its own doc comment as "the
+// single most consequential endpoint in this codebase" -- unreachable from
+// the UI: it takes a userId directly and nothing anywhere let an operator
+// obtain one.
+//
+// Matches on email substring only (case-insensitive) -- the one identifier a
+// support conversation reliably starts with. Requires at least 3 characters
+// so a single keystroke doesn't scan the whole users table on every request.
+func (h *AdminHandler) SearchUsers(c *gin.Context) {
+	q := strings.TrimSpace(c.Query("q"))
+	if len(q) < 3 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "q must be at least 3 characters"})
+		return
+	}
+
+	var rows []AdminUserSummary
+	err := database.DB.Table("users").
+		Select(`users.id, users.email,
+		        COALESCE(profiles.full_name, '') AS full_name,
+		        COALESCE(profiles.kyc_status, 'pending') AS kyc_status,
+		        users.mfa_enabled, users.created_at,
+		        COALESCE(user_roles.role, 'user') AS role`).
+		Joins("LEFT JOIN profiles ON profiles.id = users.id").
+		Joins("LEFT JOIN user_roles ON user_roles.user_id = users.id").
+		Where("users.email ILIKE ?", "%"+q+"%").
+		Order("users.created_at DESC").
+		Limit(25).
+		Scan(&rows).Error
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to search users"})
+		return
+	}
+	c.JSON(http.StatusOK, rows)
 }
 
 // GetSystemStats backs the admin System tab. Every value here is read from
@@ -139,11 +227,20 @@ func (h *AdminHandler) HaltAutomations(c *gin.Context) {
 		Find(&affected)
 
 	now := time.Now()
+	// Deliberately does NOT touch suspended_reason. An automation swept in
+	// here from "suspended" (a real drawdown breach the Risk Engine
+	// recorded) used to have that reason blanked as part of this update --
+	// losing the record of WHY it was suspended for as long as the platform
+	// halt lasted, and ResumeAutomations below returns it straight to
+	// "running" with no way to tell it apart from one that was simply
+	// running normally when the halt hit. Leaving the column alone preserves
+	// that explanation through the halt/resume cycle; an automation that was
+	// never suspended already has it empty, so this changes nothing for that
+	// case.
 	res := database.DB.Model(&models.Automation{}).
 		Where("status IN ?", []string{models.AutomationRunning, models.AutomationSuspended}).
 		Updates(map[string]any{
 			"status":             models.AutomationPaused,
-			"suspended_reason":   "",
 			"halted_by_admin_at": now,
 		})
 	if res.Error != nil {
@@ -186,11 +283,19 @@ func (h *AdminHandler) ResumeAutomations(c *gin.Context) {
 		Where("status = ? AND halted_by_admin_at IS NOT NULL", models.AutomationPaused).
 		Find(&affected)
 
+	// Clears suspended_reason on the way back to "running", same as a user's
+	// own UpdateStatus resume does -- see this function's own doc comment on
+	// why HaltAutomations no longer blanks it going IN: the field is meant to
+	// explain a CURRENT "suspended" status, and now that it survives the
+	// halt, it needs clearing here instead, once the automation is actually
+	// back to running, or it would linger as stale text nothing point to
+	// anymore.
 	res := database.DB.Model(&models.Automation{}).
 		Where("status = ? AND halted_by_admin_at IS NOT NULL", models.AutomationPaused).
 		Updates(map[string]any{
 			"status":             models.AutomationRunning,
 			"halted_by_admin_at": nil,
+			"suspended_reason":   "",
 		})
 	if res.Error != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to resume automations"})
@@ -221,9 +326,12 @@ type UpdateSEBIStatusRequest struct {
 	Status string `json:"status" binding:"required,oneof=unregistered pending registered"`
 }
 
-// UpdateSEBIStatus is record-keeping, not enforcement -- see the doc
-// comment on models.Strategy.SEBIRegistrationStatus for why nothing in the
-// trading path currently reads this value.
+// UpdateSEBIStatus records an operator attestation, not a verified fact --
+// see the doc comment on models.Strategy.SEBIRegistrationStatus. It is,
+// however, a real enforcement gate: automation.go's Create refuses to
+// deploy mode "live" for any strategy whose status isn't "registered". This
+// endpoint is the only way that value ever changes, which is why every
+// change here is audit-logged below.
 func (h *AdminHandler) UpdateSEBIStatus(c *gin.Context) {
 	id := c.Param("id")
 

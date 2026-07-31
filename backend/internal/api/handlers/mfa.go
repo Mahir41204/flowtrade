@@ -13,6 +13,8 @@ import (
 	"flowtrade/internal/models"
 	"fmt"
 	"net/http"
+	"sync"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
@@ -185,6 +187,90 @@ type VerifyMFARequest struct {
 	Code            string `json:"code" binding:"required"`
 }
 
+// ---------------------------------------------------------------------------
+// MFA VERIFICATION ATTEMPT LIMITING
+// ---------------------------------------------------------------------------
+// Before this, the only guard on VerifyMFALogin was the shared 10/minute/IP
+// bucket covering the entire /api/auth group (see routes.go) -- trivial to
+// sidestep for a targeted attack by spreading guesses across IPs, since
+// nothing here was keyed on the ACCOUNT being attacked. Worse, every failed
+// guess walked up to 8 bcrypt-cost-12 backup-code comparisons regardless (see
+// consumeBackupCode), which made repeatedly guessing wrong here a cheap way
+// to spend this single-instance process's CPU, not just a login attempt.
+//
+// In-memory and keyed by userID (not by the pending token, which is
+// per-login-attempt -- a brute force doesn't need to reuse one token, just
+// the same account across several). Single-instance, same accepted tradeoff
+// as middleware.RateLimit for the same reason: correct and free for the one
+// process this API runs as today; revisit with a shared store if this is
+// ever horizontally scaled.
+// ---------------------------------------------------------------------------
+
+// maxMFAAttempts bounds failed TOTP/backup-code guesses per user within
+// mfaAttemptWindow before VerifyMFALogin refuses outright, forcing a fresh
+// login (a new password check, a new pending token) rather than letting the
+// same challenge be guessed against indefinitely.
+const maxMFAAttempts = 5
+
+type mfaAttemptEntry struct {
+	count      int
+	windowEnds time.Time
+}
+
+var (
+	mfaAttemptsMu sync.Mutex
+	mfaAttempts   = make(map[uuid.UUID]*mfaAttemptEntry)
+)
+
+func init() {
+	// Without this, an entry for every user who ever mistyped an MFA code
+	// stays in the map forever -- the same slow leak middleware.RateLimit's
+	// own cleanup goroutine exists to avoid, applied here too.
+	go func() {
+		ticker := time.NewTicker(auth.MFAPendingTokenTTL)
+		defer ticker.Stop()
+		for now := range ticker.C {
+			mfaAttemptsMu.Lock()
+			for key, e := range mfaAttempts {
+				if now.After(e.windowEnds) {
+					delete(mfaAttempts, key)
+				}
+			}
+			mfaAttemptsMu.Unlock()
+		}
+	}()
+}
+
+func mfaAttemptsExceeded(userID uuid.UUID) bool {
+	mfaAttemptsMu.Lock()
+	defer mfaAttemptsMu.Unlock()
+	e, ok := mfaAttempts[userID]
+	if !ok || time.Now().After(e.windowEnds) {
+		return false
+	}
+	return e.count >= maxMFAAttempts
+}
+
+func recordFailedMFAAttempt(userID uuid.UUID) {
+	mfaAttemptsMu.Lock()
+	defer mfaAttemptsMu.Unlock()
+	e, ok := mfaAttempts[userID]
+	if !ok || time.Now().After(e.windowEnds) {
+		e = &mfaAttemptEntry{windowEnds: time.Now().Add(auth.MFAPendingTokenTTL)}
+		mfaAttempts[userID] = e
+	}
+	e.count++
+}
+
+// clearMFAAttempts resets the counter on a successful verification -- a
+// legitimate user who fumbled a code twice before getting it right should
+// not carry that against a future login.
+func clearMFAAttempts(userID uuid.UUID) {
+	mfaAttemptsMu.Lock()
+	defer mfaAttemptsMu.Unlock()
+	delete(mfaAttempts, userID)
+}
+
 // VerifyMFALogin is the second step of a login for an MFA-enabled account
 // (see AuthHandler.Login's mfa_required branch): the pending token proves
 // the password was already correct, this endpoint checks the TOTP code (or
@@ -202,6 +288,16 @@ func (h *AuthHandler) VerifyMFALogin(c *gin.Context) {
 		return
 	}
 
+	// Checked before the DB read and before either code check -- the whole
+	// point is to stop spending any real work (a query, a decrypt, a bcrypt
+	// comparison) on an account already past its attempt budget.
+	if mfaAttemptsExceeded(claims.UserID) {
+		c.JSON(http.StatusTooManyRequests, gin.H{
+			"error": "too many incorrect codes -- please log in again",
+		})
+		return
+	}
+
 	var user models.User
 	if err := database.DB.First(&user, "id = ?", claims.UserID).Error; err != nil || !user.MFAEnabled {
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "MFA challenge is no longer valid -- please log in again"})
@@ -210,6 +306,7 @@ func (h *AuthHandler) VerifyMFALogin(c *gin.Context) {
 
 	secret, err := crypto.Decrypt(config.AppConfig.CredentialEncryptionKey, user.MFASecretEncrypted)
 	if err == nil && crypto.ValidateTOTPCode(secret, req.Code) {
+		clearMFAAttempts(user.ID)
 		issueSession(c, user, roleFor(user.ID))
 		return
 	}
@@ -219,10 +316,12 @@ func (h *AuthHandler) VerifyMFALogin(c *gin.Context) {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to record backup code use"})
 			return
 		}
+		clearMFAAttempts(user.ID)
 		issueSession(c, user, roleFor(user.ID))
 		return
 	}
 
+	recordFailedMFAAttempt(claims.UserID)
 	c.JSON(http.StatusUnauthorized, gin.H{"error": "incorrect code"})
 }
 

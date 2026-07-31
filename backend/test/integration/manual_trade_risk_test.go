@@ -2,6 +2,7 @@ package integration
 
 import (
 	"net/http"
+	"strings"
 	"testing"
 
 	"flowtrade/test/testutil"
@@ -20,6 +21,7 @@ func TestManualTradeBlockedByKillSwitch(t *testing.T) {
 	r := testutil.NewRouter()
 	testutil.SeedMarketBar(t, db, "RELIANCE", 2500)
 	token, _ := testutil.RegisterAndLogin(t, r, "risk-killswitch@example.com", "correct-horse-battery-staple")
+	testutil.DepositPaper(t, r, token, 1000000)
 
 	settings := validRiskSettingsPayload()
 	settings["kill_switch"] = true
@@ -75,6 +77,7 @@ func TestManualTradeBlockedByPositionSizeCap(t *testing.T) {
 	r := testutil.NewRouter()
 	testutil.SeedMarketBar(t, db, "TCS", 3800)
 	token, _ := testutil.RegisterAndLogin(t, r, "risk-poscap@example.com", "correct-horse-battery-staple")
+	testutil.DepositPaper(t, r, token, 1000000)
 
 	// A 1% single-position cap on a 1,000,000 paper portfolio permits at
 	// most ~Rs.10,000 in one name -- buying 100 shares at Rs.3,800
@@ -86,12 +89,22 @@ func TestManualTradeBlockedByPositionSizeCap(t *testing.T) {
 		t.Fatalf("setting a 1%% position cap: status = %d, want 200, body: %s", wSettings.Code, wSettings.Body.String())
 	}
 
+	var resp struct {
+		Error string `json:"error"`
+	}
 	w := testutil.DoJSON(t, r, http.MethodPost, "/api/trades/manual", map[string]any{
 		"symbol": "TCS", "side": "buy", "qty": 100, "order_type": "market",
-	}, token, nil)
+	}, token, &resp)
 
 	if w.Code != http.StatusUnprocessableEntity {
 		t.Errorf("manual buy exceeding the position-size cap: status = %d, want 422, body: %s", w.Code, w.Body.String())
+	}
+	// Funded well above the notional traded, so a 422 here can only be the
+	// position-size cap -- not (as it was before this account was funded)
+	// the unrelated "Portfolio has no capital allocated" case, which would
+	// have made this test pass without ever exercising max_position_pct at all.
+	if !strings.Contains(strings.ToLower(resp.Error), "position") {
+		t.Errorf("rejection reason = %q, want it to mention the position-size limit", resp.Error)
 	}
 }
 
@@ -104,6 +117,7 @@ func TestManualTradeSellSideOnlyBlockedByKillSwitch(t *testing.T) {
 	r := testutil.NewRouter()
 	testutil.SeedMarketBar(t, db, "INFY", 1500)
 	token, _ := testutil.RegisterAndLogin(t, r, "risk-sellthrough@example.com", "correct-horse-battery-staple")
+	testutil.DepositPaper(t, r, token, 1000000)
 
 	// Buy first, under permissive settings.
 	wBuy := testutil.DoJSON(t, r, http.MethodPost, "/api/trades/manual", map[string]any{

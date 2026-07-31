@@ -143,7 +143,9 @@ type Strategy struct {
 	// SEBIRegistrationStatus is one of the gates on real-money deployment:
 	// unregistered|pending|registered. api/handlers/automation.go's Create
 	// refuses mode "live" unless this reads "registered", alongside verified
-	// KYC, a 14-day paper track record and a connected broker.
+	// KYC, a paper deployment on record for the strategy (see that file's
+	// shadowModeMinDays -- currently 0 by product decision, so this is not
+	// timed) and a connected broker.
 	//
 	// It is an operator attestation, not a verified fact -- an admin sets it
 	// by hand (see admin.go's UpdateSEBIStatus, which is audit-logged). SEBI's

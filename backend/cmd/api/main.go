@@ -64,6 +64,15 @@ func main() {
 			"published list to internal/risk/holidays.go, or the engine will treat its holidays as trading days",
 			zap.Int("covered_through", coverage))
 	}
+	// A year having ANY entry isn't the same as having a COMPLETE one -- see
+	// risk.ThinYears's own doc comment. Checked separately so a half-filled
+	// current/past year is caught even though HolidayCalendarCoverage alone
+	// would call it "covered."
+	if thin := risk.ThinYears(time.Now().Year()); len(thin) > 0 {
+		zap.L().Warn("NSE holiday calendar has a suspiciously thin year on file -- verify it against "+
+			"NSE's published list and fill in whatever's missing in internal/risk/holidays.go",
+			zap.Ints("thin_years", thin))
+	}
 
 	// 4b. Wire up the Broker Adapter Layer. Motilal Oswal is the one real
 	// adapter today (internal/broker/motilaloswal); every other broker code
@@ -86,8 +95,10 @@ func main() {
 
 	// 5a2. Live automation runtime -- real broker orders, gated to "live"
 	// mode automations only (see automation.go's Create: KYC verified,
-	// SEBI-registered strategy, 14-day paper track record, connected
-	// broker). Separate ticker/goroutine from simEngine on purpose -- see
+	// SEBI-registered strategy, a paper deployment on record for that
+	// strategy -- see shadowModeMinDays, currently 0 by product decision, not
+	// a timed holding period -- and a connected broker). Separate
+	// ticker/goroutine from simEngine on purpose -- see
 	// internal/engine/live.go's own doc comment for why a real broker
 	// round-trip must never share a goroutine with the fast simulated loop.
 	liveEngine := engine.NewLiveRuntime(logger)

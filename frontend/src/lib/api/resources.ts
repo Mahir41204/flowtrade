@@ -33,6 +33,9 @@ import type {
   LiveCandle,
   WatchlistItem,
   SymbolMeta,
+  AdminUserSummary,
+  FlattenResult,
+  LivePortfolio,
 } from "./types";
 
 /** Safely parse a field the Go API sends as a raw JSON string (jsonb columns are typed `string` in Go). */
@@ -264,7 +267,21 @@ export const reportsApi = {
 export const portfoliosApi = {
   list: () => apiRequest<Portfolio[]>("/api/portfolios"),
   paper: () => apiRequest<Portfolio>("/api/portfolios/paper"),
-  history: () => apiRequest<PortfolioHistoryPoint[]>("/api/portfolios/history"),
+  /** Real positions/cash across every connected real broker, read fresh on
+   * every call -- there is no stored "live portfolio" row (see
+   * PortfolioHandler.GetLive's own doc comment for why). */
+  live: () => apiRequest<LivePortfolio>("/api/portfolios/live"),
+  /** Server now bounds this to a recent window plus the account's very
+   * first snapshot (for the "return since inception" baseline) -- pass
+   * `mode` to avoid fetching both books' history just to filter client-side. */
+  history: (opts: { mode?: string; limit?: number } = {}) =>
+    apiRequest<PortfolioHistoryPoint[]>("/api/portfolios/history", {
+      query: { mode: opts.mode, limit: opts.limit },
+    }),
+  /** Adds virtual cash to the caller's own paper or live-sim book. "live" isn't
+   * accepted here -- a live portfolio's cash comes from the connected broker. */
+  deposit: (mode: "paper" | "live_sim", amount: number) =>
+    apiRequest<Portfolio>(`/api/portfolios/${mode}/deposit`, { method: "POST", body: { amount } }),
 };
 
 export const positionsApi = {
@@ -468,13 +485,34 @@ export const notificationsApi = {
 
 export const adminApi = {
   dashboard: () => apiRequest<AdminDashboard>("/api/admin/dashboard"),
-  automations: async () =>
-    (await apiRequest<Automation[]>("/api/admin/automations")).map(mapAutomation),
-  trades: async () => (await apiRequest<Trade[]>("/api/admin/trades")).map(mapTrade),
-  brokers: async () =>
-    (await apiRequest<BrokerConnection[]>("/api/admin/brokers")).map(mapBrokerConnection),
-  riskEvents: async () =>
-    (await apiRequest<RiskEvent[]>("/api/admin/risk-events")).map(mapRiskEvent),
+  /** Omit userId for the recent-across-everyone view; pass it (from
+   * searchUsers) to scope to one customer -- see the Customers tab. */
+  automations: async (userId?: string) =>
+    (
+      await apiRequest<Automation[]>("/api/admin/automations", { query: { user_id: userId } })
+    ).map(mapAutomation),
+  trades: async (userId?: string) =>
+    (await apiRequest<Trade[]>("/api/admin/trades", { query: { user_id: userId } })).map(mapTrade),
+  brokers: async (userId?: string) =>
+    (
+      await apiRequest<BrokerConnection[]>("/api/admin/brokers", { query: { user_id: userId } })
+    ).map(mapBrokerConnection),
+  riskEvents: async (userId?: string) =>
+    (
+      await apiRequest<RiskEvent[]>("/api/admin/risk-events", { query: { user_id: userId } })
+    ).map(mapRiskEvent),
+  /** Customer lookup -- email substring, at least 3 characters (enforced
+   * server-side too). See AdminHandler.SearchUsers. */
+  searchUsers: (q: string) => apiRequest<AdminUserSummary[]>("/api/admin/users", { query: { q } }),
+  /** The emergency stop: cancels every resting real-broker order and closes
+   * every open real-broker position for one user. Requires the exact phrase
+   * "FLATTEN ALL POSITIONS" -- see FlattenHandler.FlattenAll's own doc
+   * comment for why this has no lesser confirmation. */
+  flattenAll: (userId: string, confirm: string) =>
+    apiRequest<FlattenResult>(`/api/admin/users/${userId}/flatten`, {
+      method: "POST",
+      body: { confirm },
+    }),
   systemStats: () => apiRequest<AdminSystemStats>("/api/admin/system-stats"),
   kycSubmissions: (status: string = "submitted") =>
     apiRequest<KYCSubmission[]>("/api/admin/kyc", { query: { status } }),

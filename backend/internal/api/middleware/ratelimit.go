@@ -2,6 +2,7 @@ package middleware
 
 import (
 	"net/http"
+	"strconv"
 	"sync"
 	"time"
 
@@ -61,7 +62,18 @@ func RateLimit(limit int, window time.Duration) gin.HandlerFunc {
 		mu.Unlock()
 
 		if count > limit {
-			c.Header("Retry-After", "60")
+			// The real time left in THIS caller's window, not a hardcoded
+			// guess -- a caller throttled on a 10/minute route was previously
+			// told to retry in 60s regardless of the route's actual window
+			// (this one included, and any future caller configured with a
+			// longer or shorter one), which is wrong in both directions: too
+			// short undersells how long the block actually lasts, too long
+			// overstates it.
+			retryAfter := int(b.windowEnds.Sub(now).Seconds())
+			if retryAfter < 1 {
+				retryAfter = 1
+			}
+			c.Header("Retry-After", strconv.Itoa(retryAfter))
 			c.AbortWithStatusJSON(http.StatusTooManyRequests, gin.H{
 				"error": "too many requests, please try again shortly",
 			})

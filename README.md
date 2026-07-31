@@ -12,18 +12,19 @@ See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for the full layout and
 the reasoning behind it (including why this is a modular monolith rather
 than literal microservices, and how live market data is deliberately kept
 separate from the paper-trading engine's synthetic price feed). See
-[`docs/SECURITY.md`](docs/SECURITY.md) for every security issue found and
-fixed across this repo's restructuring passes.
+[`docs/SECURITY.md`](docs/SECURITY.md) for the current security posture --
+auth/session model, encryption at rest, rate limiting, audit logging, and
+the known limitations that come with Phase 0's single-instance deployment.
 
 ## Status
 
 This repo has been through three restructuring passes. The first: removed
 all Lovable.dev-specific tooling from the frontend, merged the
-previously-separate backend codebase into this repo, fixed the security
-issues listed in `docs/SECURITY.md`, added CORS/rate-limiting/security
-headers/token-type separation to the backend, added a test suite for both
-frontend and backend, added Docker + docker-compose + CI, and wrote this
-README.
+previously-separate backend codebase into this repo, fixed a real set of
+security issues (see `docs/SECURITY.md` for the resulting posture), added
+CORS/rate-limiting/security headers/token-type separation to the backend,
+added a test suite for both frontend and backend, added Docker +
+docker-compose + CI, and wrote this README.
 
 The second pass **removed Supabase entirely.** The frontend now talks only
 to the Go backend; the trading simulation runs autonomously server-side
@@ -187,7 +188,7 @@ anywhere.
 
 The app will refuse to start in production (`ENVIRONMENT=production`) if
 `JWT_SECRET` or `DATABASE_URL` is missing or the secret is too short --
-this is deliberate, see `docs/SECURITY.md` item #3.
+this is deliberate, see `docs/SECURITY.md`'s "Production hardening" section.
 
 ## Environment files
 

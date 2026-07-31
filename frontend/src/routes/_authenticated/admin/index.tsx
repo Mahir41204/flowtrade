@@ -1,11 +1,14 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
+import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useAuthUser, useIsAdmin } from "@/lib/use-auth";
 import { adminApi, strategiesApi } from "@/lib/api/resources";
 import { ApiError } from "@/lib/api/http";
+import type { AdminUserSummary } from "@/lib/api/types";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
 import { Button } from "@/components/ui/button";
-import { ArrowLeft, ShieldOff, ShieldCheck } from "lucide-react";
+import { Input } from "@/components/ui/input";
+import { ArrowLeft, ShieldOff, ShieldCheck, Search, Flame } from "lucide-react";
 import { inr, relTime } from "@/lib/format";
 import { toast } from "sonner";
 
@@ -54,6 +57,74 @@ function Admin() {
     queryFn: () => strategiesApi.listPublic(),
     enabled: isAdmin,
   });
+
+  // ---- Customer lookup (see AdminHandler.SearchUsers) --------------------
+  // Previously there was no way for an admin to find a userId at all short
+  // of querying the database directly, which made FlattenAll below --
+  // described in its own doc comment as "the single most consequential
+  // endpoint in this codebase" -- reachable only via curl. selectedUser is
+  // stored as the full row (not just an id) so the detail panel keeps
+  // showing who's selected even after a new search replaces the results list.
+  const [customerQuery, setCustomerQuery] = useState("");
+  const [selectedUser, setSelectedUser] = useState<AdminUserSummary | null>(null);
+  const [flattenConfirm, setFlattenConfirm] = useState("");
+  const [flattening, setFlattening] = useState(false);
+
+  const trimmedQuery = customerQuery.trim();
+  const { data: customerResults, isFetching: searchingCustomers } = useQuery({
+    queryKey: ["adm-user-search", trimmedQuery],
+    queryFn: () => adminApi.searchUsers(trimmedQuery),
+    enabled: isAdmin && trimmedQuery.length >= 3,
+  });
+  const { data: customerAutomations } = useQuery({
+    queryKey: ["adm-automations", selectedUser?.id],
+    queryFn: () => adminApi.automations(selectedUser!.id),
+    enabled: isAdmin && !!selectedUser,
+  });
+  const { data: customerTrades } = useQuery({
+    queryKey: ["adm-trades", selectedUser?.id],
+    queryFn: () => adminApi.trades(selectedUser!.id),
+    enabled: isAdmin && !!selectedUser,
+  });
+  const { data: customerRiskEvents } = useQuery({
+    queryKey: ["adm-risk", selectedUser?.id],
+    queryFn: () => adminApi.riskEvents(selectedUser!.id),
+    enabled: isAdmin && !!selectedUser,
+  });
+  const { data: customerBrokers } = useQuery({
+    queryKey: ["adm-brokers", selectedUser?.id],
+    queryFn: () => adminApi.brokers(selectedUser!.id),
+    enabled: isAdmin && !!selectedUser,
+  });
+
+  const flattenPhrase = "FLATTEN ALL POSITIONS";
+  async function flattenAll() {
+    if (!selectedUser) return;
+    if (flattenConfirm !== flattenPhrase) {
+      toast.error(`Type "${flattenPhrase}" exactly to confirm`);
+      return;
+    }
+    setFlattening(true);
+    try {
+      const result = await adminApi.flattenAll(selectedUser.id, flattenConfirm);
+      if (result.errors > 0) {
+        toast.warning(
+          `${result.positions_closed} position(s) closed, ${result.orders_cancelled} order(s) cancelled -- ${result.errors} error(s), see details below`,
+        );
+      } else {
+        toast.success(
+          `${result.positions_closed} position(s) closed, ${result.orders_cancelled} order(s) cancelled`,
+        );
+      }
+      setFlattenConfirm("");
+      qc.invalidateQueries({ queryKey: ["adm-brokers", selectedUser.id] });
+      qc.invalidateQueries({ queryKey: ["adm-trades", selectedUser.id] });
+    } catch (err) {
+      toast.error(err instanceof ApiError ? err.message : "Flatten failed");
+    } finally {
+      setFlattening(false);
+    }
+  }
 
   async function setSebiStatus(strategyId: string, status: "unregistered" | "pending" | "registered") {
     try {
@@ -182,6 +253,7 @@ function Admin() {
             <TabsTrigger value="kyc">
               KYC{kycQueue && kycQueue.length > 0 ? ` (${kycQueue.length})` : ""}
             </TabsTrigger>
+            <TabsTrigger value="customers">Customers</TabsTrigger>
             <TabsTrigger value="system">System</TabsTrigger>
           </TabsList>
           <TabsContent value="automations" className="mt-4 rounded-xl border border-border bg-card">
@@ -342,6 +414,191 @@ function Admin() {
               <div className="p-6 text-sm text-muted-foreground">No KYC submissions pending review.</div>
             )}
           </TabsContent>
+          <TabsContent value="customers" className="mt-4 space-y-4">
+            <div className="rounded-xl border border-border bg-card p-4">
+              <div className="relative">
+                <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+                <Input
+                  value={customerQuery}
+                  onChange={(e) => setCustomerQuery(e.target.value)}
+                  placeholder="Search by email (3+ characters)"
+                  className="pl-9"
+                />
+              </div>
+              {trimmedQuery.length >= 3 && (
+                <div className="mt-3 divide-y divide-border rounded-md border border-border">
+                  {searchingCustomers && (
+                    <p className="p-3 text-xs text-muted-foreground">Searching…</p>
+                  )}
+                  {!searchingCustomers && (customerResults ?? []).length === 0 && (
+                    <p className="p-3 text-xs text-muted-foreground">No matching accounts.</p>
+                  )}
+                  {(customerResults ?? []).map((u) => (
+                    <button
+                      key={u.id}
+                      onClick={() => {
+                        setSelectedUser(u);
+                        setFlattenConfirm("");
+                      }}
+                      className={`flex w-full items-center justify-between gap-4 p-3 text-left text-sm transition-colors hover:bg-surface-2 ${selectedUser?.id === u.id ? "bg-primary/5" : ""}`}
+                    >
+                      <div className="min-w-0">
+                        <p className="truncate font-medium">{u.email}</p>
+                        <p className="truncate text-xs text-muted-foreground">
+                          {u.full_name || "(no name given)"} · joined {relTime(u.created_at)}
+                        </p>
+                      </div>
+                      <div className="flex shrink-0 items-center gap-2">
+                        {u.role === "admin" && (
+                          <span className="rounded-full bg-primary/10 px-2 py-0.5 text-[10px] uppercase text-primary">
+                            admin
+                          </span>
+                        )}
+                        <span
+                          className={`rounded-full px-2 py-0.5 text-[10px] uppercase ${
+                            u.kyc_status === "verified"
+                              ? "bg-success/10 text-success"
+                              : u.kyc_status === "rejected"
+                                ? "bg-destructive/10 text-destructive"
+                                : "bg-muted text-muted-foreground"
+                          }`}
+                        >
+                          KYC {u.kyc_status}
+                        </span>
+                      </div>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {selectedUser && (
+              <div className="space-y-4">
+                <div className="rounded-xl border border-border bg-card p-4">
+                  <p className="text-sm font-medium">{selectedUser.email}</p>
+                  <p className="mt-1 text-xs text-muted-foreground">
+                    {selectedUser.full_name || "(no name given)"} · role {selectedUser.role} · MFA{" "}
+                    {selectedUser.mfa_enabled ? "enabled" : "not enabled"} · joined{" "}
+                    {relTime(selectedUser.created_at)}
+                  </p>
+                </div>
+
+                <div className="grid gap-4 lg:grid-cols-2">
+                  <div className="rounded-xl border border-border bg-card">
+                    <p className="border-b border-border p-4 text-sm font-medium">
+                      Automations ({(customerAutomations ?? []).length})
+                    </p>
+                    {(customerAutomations ?? []).length > 0 ? (
+                      <ul className="divide-y divide-border">
+                        {(customerAutomations ?? []).map((a) => (
+                          <li key={a.id} className="flex items-center justify-between gap-3 p-3 text-sm">
+                            <span className="min-w-0 truncate">{a.strategies?.name}</span>
+                            <span className="shrink-0 text-xs uppercase text-muted-foreground">
+                              {a.mode} · {a.status}
+                            </span>
+                          </li>
+                        ))}
+                      </ul>
+                    ) : (
+                      <p className="p-4 text-xs text-muted-foreground">No automations.</p>
+                    )}
+                  </div>
+
+                  <div className="rounded-xl border border-border bg-card">
+                    <p className="border-b border-border p-4 text-sm font-medium">
+                      Broker connections ({(customerBrokers ?? []).length})
+                    </p>
+                    {(customerBrokers ?? []).length > 0 ? (
+                      <ul className="divide-y divide-border">
+                        {(customerBrokers ?? []).map((b) => (
+                          <li key={b.id} className="flex items-center justify-between gap-3 p-3 text-sm">
+                            <span>{b.broker}</span>
+                            <span
+                              className={`rounded-full px-2 py-0.5 text-[10px] uppercase ${b.status === "connected" ? "bg-success/10 text-success" : "bg-destructive/10 text-destructive"}`}
+                            >
+                              {b.status}
+                            </span>
+                          </li>
+                        ))}
+                      </ul>
+                    ) : (
+                      <p className="p-4 text-xs text-muted-foreground">No broker connections.</p>
+                    )}
+                  </div>
+
+                  <div className="rounded-xl border border-border bg-card">
+                    <p className="border-b border-border p-4 text-sm font-medium">
+                      Recent trades ({(customerTrades ?? []).length})
+                    </p>
+                    {(customerTrades ?? []).length > 0 ? (
+                      <ul className="max-h-64 divide-y divide-border overflow-y-auto">
+                        {(customerTrades ?? []).map((t) => (
+                          <li key={t.id} className="flex items-center justify-between gap-3 p-3 text-sm">
+                            <span className={t.side === "buy" ? "text-success" : "text-destructive"}>
+                              {t.side.toUpperCase()} {t.symbol}
+                            </span>
+                            <span className="text-xs text-muted-foreground">
+                              {Number(t.qty)} @ ₹{Number(t.price).toFixed(2)}
+                            </span>
+                          </li>
+                        ))}
+                      </ul>
+                    ) : (
+                      <p className="p-4 text-xs text-muted-foreground">No trades.</p>
+                    )}
+                  </div>
+
+                  <div className="rounded-xl border border-border bg-card">
+                    <p className="border-b border-border p-4 text-sm font-medium">
+                      Risk events ({(customerRiskEvents ?? []).length})
+                    </p>
+                    {(customerRiskEvents ?? []).length > 0 ? (
+                      <ul className="max-h-64 divide-y divide-border overflow-y-auto">
+                        {(customerRiskEvents ?? []).map((r) => (
+                          <li key={r.id} className="p-3 text-sm">
+                            <span className="rounded bg-warning/15 px-1.5 py-0.5 text-[10px] uppercase text-warning">
+                              {r.severity}
+                            </span>{" "}
+                            {r.kind}
+                          </li>
+                        ))}
+                      </ul>
+                    ) : (
+                      <p className="p-4 text-xs text-muted-foreground">No risk events.</p>
+                    )}
+                  </div>
+                </div>
+
+                <div className="rounded-xl border border-destructive/40 bg-destructive/5 p-4">
+                  <p className="flex items-center gap-2 text-sm font-medium text-destructive">
+                    <Flame className="h-4 w-4" /> Emergency: flatten all real positions
+                  </p>
+                  <p className="mt-1 text-xs text-muted-foreground">
+                    Cancels every resting real-broker order and closes every open real-broker
+                    position for this user, across every connected broker. Does not touch paper or
+                    live-sim books. This does not pause the user's automations -- halt them first
+                    (or as a follow-up) if you don't want a live strategy re-entering on its next
+                    tick.
+                  </p>
+                  <div className="mt-3 flex flex-wrap items-center gap-2">
+                    <Input
+                      value={flattenConfirm}
+                      onChange={(e) => setFlattenConfirm(e.target.value)}
+                      placeholder={`Type "${flattenPhrase}" to confirm`}
+                      className="max-w-xs"
+                    />
+                    <Button
+                      variant="destructive"
+                      disabled={flattenConfirm !== flattenPhrase || flattening}
+                      onClick={flattenAll}
+                    >
+                      {flattening ? "Flattening…" : "Flatten all positions"}
+                    </Button>
+                  </div>
+                </div>
+              </div>
+            )}
+          </TabsContent>
           <TabsContent value="system" className="mt-4">
             <div className="grid gap-4 md:grid-cols-3">
               {[
@@ -381,9 +638,9 @@ function Admin() {
               <div className="border-b border-border p-4">
                 <p className="text-sm font-medium">SEBI algo-registration status by strategy</p>
                 <p className="mt-1 text-xs text-muted-foreground">
-                  Record-keeping only -- nothing in the trading path is gated on this yet, since no
-                  automation places a real broker order today (every "live-sim" fill is still
-                  simulated). Track actual registration progress here ahead of that changing.
+                  An operator attestation, not a verified fact -- but a real gate: a strategy can't
+                  be deployed in "live" mode (real broker orders) until it's marked "registered"
+                  here.
                 </p>
               </div>
               <table className="w-full text-sm">

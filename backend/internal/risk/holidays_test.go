@@ -54,6 +54,19 @@ func TestHolidayCalendarCoverageIsMaintained(t *testing.T) {
 	}
 }
 
+// A year having ANY entry isn't the same as it being COMPLETE --
+// HolidayCalendarCoverage alone can't tell a fully-published year apart from
+// one that only got a handful of holidays typed in before the rest of NSE's
+// list was available. This is the same signal cmd/api's startup warning
+// checks; asserted here directly so a thin CURRENT/PAST year fails the test
+// suite too, not just a silent log line nobody happens to be watching.
+func TestNoThinYearsUpToNow(t *testing.T) {
+	if thin := ThinYears(time.Now().Year()); len(thin) > 0 {
+		t.Errorf("holidays.go has a suspiciously thin year on file (fewer than %d entries): %v -- "+
+			"verify it against NSE's published list and fill in what's missing", minHolidaysPerYear, thin)
+	}
+}
+
 // Session boundaries are IST, and IST has no DST, so these are exact.
 func TestMarketSessionBoundaries(t *testing.T) {
 	day := func(h, m int) time.Time {

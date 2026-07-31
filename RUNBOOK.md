@@ -227,11 +227,13 @@ docker compose exec -T postgres psql -U flowtrade -d flowtrade < backup-20260101
 For a managed Postgres provider (RDS, Render, Supabase, etc.), use the
 provider's own automated backup/point-in-time-recovery feature instead of
 `pg_dump` on a schedule — it's the more reliable path in production. Given
-the append-only design of `orders`, `trades`, `cash_ledger`, and
-`audit_log` (see `CLAUDE.md`), a restore should never need to reconcile
-conflicting edits to those tables, only replay what happened after the
-backup point — the reconciliation sweep below will surface any resulting
-drift against the broker automatically.
+the append-only design of `orders`, `trades`, `strategy_decisions`, and
+`audit_logs` (see `CLAUDE.md`) — this codebase has no literal `cash_ledger`
+table; the paper/live-sim cash movement these append-only tables record is
+owned by `internal/ledger` and applied to `portfolios.cash` — a restore
+should never need to reconcile conflicting edits to those tables, only
+replay what happened after the backup point — the reconciliation sweep
+below will surface any resulting drift against the broker automatically.
 
 ## Incident checklist
 
@@ -241,7 +243,38 @@ The **per-user kill switch** (`RiskSetting.KillSwitch`, toggled via the
 user's own Risk Settings page or `POST /api/risk`) blocks every new order
 — manual and automated — for that account only. `risk.CheckKillSwitch` is
 the gate; it's checked on both the engine-generated and manual order
-paths.
+paths. It does **not** touch anything already resting or already filled;
+see the flatten entry below for that.
+
+### Emergency: close a user's real positions (flatten-all)
+
+`handlers.FlattenHandler.FlattenAll` — described in its own doc comment as
+"the single most consequential endpoint in this codebase" — cancels every
+resting real-broker order and closes every open real-broker position for
+one user, across every connected broker. It does **not** touch paper or
+live-sim books, and it does **not** pause the user's automations: a live
+automation can re-enter on its very next tick, so halt it first (or
+immediately after) if that's not what you want.
+
+Reachable from the admin UI as of the Customers tab: **Admin → Customers
+→ search by email → select the user → "Emergency: flatten all real
+positions"**, type the exact phrase `FLATTEN ALL POSITIONS`, confirm. Before
+that tab existed this was curl-only:
+
+```bash
+curl -X POST https://api.flowtrade.example/api/admin/users/<userId>/flatten \
+  -H "Authorization: Bearer <admin JWT>" \
+  -H "Content-Type: application/json" \
+  -d '{"confirm": "FLATTEN ALL POSITIONS"}'
+```
+
+Every cancel and close goes through the same broker adapter and Risk Engine
+(`risk.ValidateManual`) any other manual order does — including the kill
+switch, which blocks a flatten's closing sells exactly like it would any
+other sell if the target user's own kill switch is armed. Best-effort per
+connection and per order: one broker call failing doesn't abort the run, and
+the response plus the audit entry (`audit.ActionAdminFlattenAll`) both carry
+a full per-connection breakdown of what closed and what didn't.
 
 ### Stop trading for everyone (platform-wide)
 
@@ -271,11 +304,14 @@ one connection instead of waiting for the next sweep:
 ### Suspicious admin action / "who did that"
 
 Every admin-sensitive action (halt-all, resume-all, KYC approve/reject,
-SEBI status change, min-capital override) writes an `audit_log` row via
-`internal/audit`. Every rejected order and risk-blocked action has a
-queryable reason in `risk_evaluations` / `order_state_transitions` — see
-`CLAUDE.md`'s Explainability rule. There is no code path that fails
-silently by design; if one is found, it's a bug.
+SEBI status change, min-capital override, portfolio deposit) writes an
+`audit_logs` row via `internal/audit`. Every rejected order and risk-blocked
+action has a queryable reason in `risk_events` (the risk engine's own
+approve/reject decisions, with the full stage-by-stage evaluation in its
+`payload` column) and `strategy_decisions` (the trade journal — one row per
+candidate signal a strategy produced, filled or not) — see `CLAUDE.md`'s
+Explainability rule. There is no code path that fails silently by design;
+if one is found, it's a bug.
 
 ### Broker/market-data outage
 

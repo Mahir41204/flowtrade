@@ -44,20 +44,37 @@ func EndOfTradingDay(t time.Time) time.Time {
 // happen after the close (that's what expiry means) -- but only FILLS while
 // the session is open, since a trigger can't be reached by a price that isn't
 // moving.
+// restingOrderFetchLimit caps how many pending orders one tick will load and
+// work. Reaching it (see the warning below) means the oldest 500 got
+// processed and every pending order past that cutoff -- neither filled nor
+// expired -- sat untouched for this tick, silently, with nothing to show it
+// happened.
+const restingOrderFetchLimit = 500
+
 func (s *SimulationRuntime) workRestingOrders(priceOf func(string) float64, now time.Time) {
 	var resting []models.Order
 	if err := database.DB.
 		Where("status = ? AND mode IN ? AND broker_order_id = ''",
 			"pending", []string{"paper", "live_sim"}).
-		Order("created_at asc").Limit(500).Find(&resting).Error; err != nil {
+		Order("created_at asc").Limit(restingOrderFetchLimit).Find(&resting).Error; err != nil {
 		s.logger.Error("failed to load resting orders", zap.Error(err))
 		return
 	}
 	if len(resting) == 0 {
 		return
 	}
+	if len(resting) == restingOrderFetchLimit {
+		s.logger.Warn("resting order queue likely truncated this tick -- some pending orders past the fetch limit were not worked",
+			zap.Int("limit", restingOrderFetchLimit))
+	}
 
 	marketOpen, _ := risk.IsMarketOpen(now)
+
+	// Cached per user for this pass -- several resting orders commonly
+	// belong to the same user, and this is the only risk re-check a resting
+	// order gets between placement and fill (see the kill-switch note
+	// below), so it's worth not re-querying it per order.
+	riskCache := make(map[uuid.UUID]models.RiskSetting)
 
 	for _, order := range resting {
 		if order.ExpiresAt != nil && now.After(*order.ExpiresAt) {
@@ -66,6 +83,23 @@ func (s *SimulationRuntime) workRestingOrders(priceOf func(string) float64, now 
 		}
 		if !marketOpen {
 			continue
+		}
+
+		// The kill switch is the one Risk Engine control that blocks BOTH
+		// directions (see risk.ValidateManual's own doc comment: "it means
+		// stop everything, including getting out") -- but a resting order
+		// was risk-checked once, at placement, and never again. Engaging
+		// the kill switch mid-session previously did nothing to an order
+		// already resting: it would still fill the moment its trigger was
+		// reached. Re-checked here, per order, so a resting fill gets the
+		// same one control every other order path re-verifies.
+		rs, ok := riskCache[order.UserID]
+		if !ok {
+			rs = loadRiskSettings(order.UserID)
+			riskCache[order.UserID] = rs
+		}
+		if blocked, _ := risk.CheckKillSwitch(rs); blocked {
+			continue // stays resting; re-checked next tick
 		}
 
 		price := priceOf(order.Symbol)
@@ -122,30 +156,44 @@ func executionPriceFor(order models.Order, price float64) float64 {
 func (s *SimulationRuntime) fillResting(order models.Order, price float64, priceOf func(string) float64, now time.Time) {
 	execPrice := executionPriceFor(order, price)
 
+	// Claim the order BEFORE any money moves -- the same claim-then-act
+	// pattern the immediate-fill path already uses (manual_trade.go creates
+	// the Order row via ON CONFLICT before calling ApplyFill). This used to
+	// run in the other order: ApplyFill first, this guarded update second,
+	// with a comment claiming the guard meant "only the one that flips it
+	// out of pending proceeds." It didn't -- by the time the guard ran, cash
+	// and the position had already moved. Racing this against
+	// CancelPaperOrder (which flips status pending->cancelled) meant a user
+	// who cancelled between this order being selected and reaching here got
+	// debited anyway: the guarded update found zero rows and returned
+	// silently, with no Trade row, no notification, and an order the UI
+	// showed as "cancelled" while the portfolio had already paid for it.
+	// Claiming first means a losing race here affects zero rows and returns
+	// before ApplyFill is ever called, so a cancelled order can no longer
+	// move money at all.
+	claim := database.DB.Model(&models.Order{}).Where("id = ? AND status = ?", order.ID, "pending").
+		Updates(map[string]any{
+			"status": "filled",
+			"reason": fmt.Sprintf("Triggered at Rs.%.2f", price),
+		})
+	if claim.RowsAffected == 0 {
+		return // cancelled, or already resolved, between selection and this claim
+	}
+
 	fill, err := ledger.ApplyFill(ledger.Fill{
 		UserID: order.UserID, Mode: order.Mode, Symbol: order.Symbol,
 		Side: order.Side, Qty: order.Qty, Price: execPrice, PriceOf: priceOf,
 	})
 	if err != nil {
 		// Cash spent elsewhere, or the position sold from under it, between
-		// the order being placed and its trigger being reached. Reject rather
-		// than leave it resting: the condition won't resolve on its own, and a
-		// silently stuck order is exactly what the order book should not show.
-		database.DB.Model(&models.Order{}).Where("id = ? AND status = ?", order.ID, "pending").
+		// the order being placed and its trigger being reached. Already
+		// claimed as "filled" above; revert to "rejected" since the fill
+		// never actually happened -- the order book must not claim a fill
+		// that isn't real.
+		database.DB.Model(&models.Order{}).Where("id = ?", order.ID).
 			Updates(map[string]any{"status": "rejected", "reason": err.Error()})
 		notify.Create(order.UserID, "trade_rejected",
 			fmt.Sprintf("Resting order could not fill: %s %s", order.Side, order.Symbol), err.Error(), "")
-		return
-	}
-
-	// Guarded on status: if two ticks somehow raced this order, only the one
-	// that flips it out of "pending" proceeds.
-	res := database.DB.Model(&models.Order{}).Where("id = ? AND status = ?", order.ID, "pending").
-		Updates(map[string]any{
-			"status": "filled",
-			"reason": fmt.Sprintf("Triggered at Rs.%.2f", price),
-		})
-	if res.RowsAffected == 0 {
 		return
 	}
 

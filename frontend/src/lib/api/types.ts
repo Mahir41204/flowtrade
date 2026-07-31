@@ -453,6 +453,46 @@ export interface SymbolMeta {
   sector: string;
 }
 
+/** GET /api/portfolios/live -- real positions/cash aggregated fresh across
+ * every connected real broker, never a stored row (see PortfolioHandler.GetLive). */
+export interface LivePortfolio {
+  cash: number;
+  equity_value: number;
+  positions: Array<{ symbol: string; qty: number; avg_cost: number; ltp: number }>;
+  connections_included: number;
+  connection_errors?: string[];
+}
+
+/** One row of GET /api/admin/users -- the customer-lookup search result. */
+export interface AdminUserSummary {
+  id: string;
+  email: string;
+  full_name: string;
+  kyc_status: string;
+  role: string;
+  mfa_enabled: boolean;
+  created_at: string;
+}
+
+/** Response shape of POST /api/admin/users/:userId/flatten -- see
+ * FlattenHandler.FlattenAll. Best-effort per broker connection, so a 207 with
+ * non-zero errors still returns this same shape. */
+export interface FlattenResult {
+  orders_cancelled: number;
+  positions_closed: number;
+  errors: number;
+  connections: Array<{
+    broker_connection_id: string;
+    broker: string;
+    skipped?: string;
+    session_error?: string;
+    orders_cancelled: number;
+    cancel_errors?: string[];
+    positions_closed: number;
+    close_errors?: string[];
+  }>;
+}
+
 /** A quote from GET /api/market/quote(s) -- `source` tells you honestly whether this is real or synthetic. */
 export interface LiveQuote {
   symbol: string;

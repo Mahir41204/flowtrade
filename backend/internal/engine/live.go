@@ -57,6 +57,16 @@ func (s *LiveRuntime) Start() {
 	s.quit = make(chan struct{})
 
 	go func() {
+		// Ticks once immediately, same as SimulationRuntime.Start -- without
+		// this, every boot/restart/cold-wake left real-money automations
+		// unevaluated for a full liveTickInterval (60s) before the first
+		// check ever ran, which is exactly backwards: reconcile.Scheduler
+		// fires immediately on start for the identical reason ("a cold start
+		// is exactly when drift is most likely"), and a live automation
+		// going a minute without its stop-loss/exit logic running is a
+		// bigger real-money gap than the reconciliation sweep it was
+		// inconsistent with.
+		s.tick()
 		for {
 			select {
 			case <-s.ticker.C:
@@ -501,7 +511,14 @@ func (s *LiveRuntime) place(ctx context.Context, b broker.Broker, session broker
 	pos, isHeld := posMap[target.Symbol]
 	var pnl float64
 	if decision.FinalSide == "sell" && isHeld {
-		pnl = (price - pos.AvgCost) * decision.FinalQty
+		// pos.AvgCost here is the BROKER's own reported average cost for
+		// this symbol -- one connection can carry more than one of the
+		// user's automations (or manual trades), and the broker reports one
+		// blended position, not a per-automation lot. Correcting to this
+		// automation's own attributed P&L for the same reason and via the
+		// same reconstruction as engine.go's simulated fill path -- see
+		// attributedRealizedPnL's doc comment.
+		pnl = attributedRealizedPnL(auto.ID, target.Symbol, decision.FinalQty, price, (price-pos.AvgCost)*decision.FinalQty)
 	}
 
 	// Booked at submission, not confirmed fill: MO's placeorder confirms
@@ -652,37 +669,52 @@ func (s *LiveRuntime) placeProtectiveStop(ctx context.Context, b broker.Broker, 
 		fmt.Sprintf("%s -- broker order %s", auto.Strategy.Name, result.BrokerOrderID), "")
 }
 
-// cancelProtectiveStop cancels the resting broker-side stop guarding auto's
-// current position in symbol, if one exists, before a normal strategy exit
-// is submitted. Returns false (meaning: skip this tick's exit, try again
-// next tick) only when a stop exists but its cancellation couldn't be
-// confirmed -- see the comment at this function's call site for why
-// deferring is safe here.
+// cancelProtectiveStop cancels every resting broker-side stop guarding auto's
+// current position in symbol before a normal strategy exit is submitted.
+// Returns false (meaning: skip this tick's exit, try again next tick) if any
+// stop exists but its cancellation couldn't be confirmed -- see the comment
+// at this function's call site for why deferring is safe here.
+//
+// Cancels ALL non-terminal protective_stop orders for this (automation,
+// symbol), not just the most recently placed one. Scaling into a position --
+// two buys, each carrying its own stop-loss via placeProtectiveStop -- leaves
+// TWO resting stops at the broker. This used to select only the newest
+// (ORDER BY created_at DESC, LIMIT 1 via First()), so a normal strategy exit
+// cancelled one and left the other resting: an orphaned broker-side sell
+// order against a position this same exit was about to close by market order
+// too. If that orphan triggered on its own afterward, it's a naked short on
+// a long-only platform, unattended.
 func (s *LiveRuntime) cancelProtectiveStop(ctx context.Context, b broker.Broker, session broker.Session,
 	auto models.Automation, symbol string) bool {
 
-	var stop models.Order
-	err := database.DB.Where("automation_id = ? AND symbol = ? AND purpose = ?", auto.ID, symbol, "protective_stop").
-		Order("created_at desc").First(&stop).Error
-	if err != nil {
-		return true // no protective stop on file -- nothing to cancel
-	}
-	if protectiveStopDoneStatuses[strings.ToLower(stop.Status)] {
-		return true // already resolved (filled/cancelled/etc) -- reconcile already accounted for it
-	}
-	if stop.BrokerOrderID == "" {
-		return true
-	}
-
-	if err := b.CancelOrder(ctx, session, stop.BrokerOrderID); err != nil {
-		s.logger.Warn("live: could not cancel protective stop before strategy exit -- skipping this exit attempt to avoid double-selling",
-			zap.String("automation_id", auto.ID.String()), zap.String("symbol", symbol),
-			zap.String("stop_order_id", stop.ID.String()), zap.Error(err))
-		notify.Create(auto.UserID, "trade_rejected",
-			fmt.Sprintf("Couldn't cancel protective stop for %s before exiting", symbol),
-			"Your strategy wants to exit this position, but FlowTrade couldn't confirm the broker-side protective stop was cancelled first. Skipping this attempt rather than risking a double sell -- it will retry next tick.", "")
+	var stops []models.Order
+	if err := database.DB.Where("automation_id = ? AND symbol = ? AND purpose = ?", auto.ID, symbol, "protective_stop").
+		Order("created_at desc").Find(&stops).Error; err != nil {
+		s.logger.Warn("live: failed to load protective stops before strategy exit -- skipping this exit attempt to avoid an uncancelled stop",
+			zap.String("automation_id", auto.ID.String()), zap.String("symbol", symbol), zap.Error(err))
 		return false
 	}
-	database.DB.Model(&models.Order{}).Where("id = ?", stop.ID).Update("status", "cancelled")
-	return true
+
+	allConfirmed := true
+	for _, stop := range stops {
+		if protectiveStopDoneStatuses[strings.ToLower(stop.Status)] {
+			continue // already resolved (filled/cancelled/etc) -- reconcile already accounted for it
+		}
+		if stop.BrokerOrderID == "" {
+			continue
+		}
+
+		if err := b.CancelOrder(ctx, session, stop.BrokerOrderID); err != nil {
+			s.logger.Warn("live: could not cancel a protective stop before strategy exit -- skipping this exit attempt to avoid double-selling",
+				zap.String("automation_id", auto.ID.String()), zap.String("symbol", symbol),
+				zap.String("stop_order_id", stop.ID.String()), zap.Error(err))
+			notify.Create(auto.UserID, "trade_rejected",
+				fmt.Sprintf("Couldn't cancel a protective stop for %s before exiting", symbol),
+				"Your strategy wants to exit this position, but FlowTrade couldn't confirm every broker-side protective stop was cancelled first. Skipping this attempt rather than risking a double sell -- it will retry next tick.", "")
+			allConfirmed = false
+			continue // still try to cancel any other resting stop rather than stopping at the first failure
+		}
+		database.DB.Model(&models.Order{}).Where("id = ?", stop.ID).Update("status", "cancelled")
+	}
+	return allConfirmed
 }

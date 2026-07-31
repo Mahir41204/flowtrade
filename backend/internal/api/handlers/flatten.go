@@ -10,6 +10,7 @@ import (
 	"flowtrade/internal/risk"
 	"fmt"
 	"net/http"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
@@ -206,11 +207,36 @@ func (h *FlattenHandler) FlattenAll(c *gin.Context) {
 				continue
 			}
 
+			// Day-scoped (not a bare user+connection+symbol key): without a
+			// time component, closing this symbol today would permanently
+			// block ever flattening a genuinely NEW position opened in the
+			// same symbol on a later day -- the key would collide with
+			// today's already-used one forever.
+			idemKey := fmt.Sprintf("%s:flatten:%s:%s:%s", targetUserID, conn.ID, p.Symbol, time.Now().Format("2006-01-02"))
+
+			// Checked BEFORE calling the broker -- same reasoning as
+			// manual_trade.go's placeViaBroker: the ON CONFLICT clause below
+			// only protects the LOCAL row from a duplicate insert, and by
+			// itself does nothing to stop a retried flatten call (a client
+			// retry after a timeout, a second admin click) from reaching
+			// b.PlaceOrder a second time and closing the same position twice
+			// at the broker. This used to have no pre-check at all: the
+			// broker call ran unconditionally, and only the resulting
+			// INSERT's ON CONFLICT DO NOTHING silently swallowed the
+			// duplicate, leaving a second real order with no local record of
+			// it ever happening.
+			if existing, found := findOrderByIdemKey(targetUserID, idemKey); found {
+				res.PositionsClosed++
+				totalClosed++
+				zap.L().Info("flatten: symbol already closed earlier in this run or a retried call, not re-closing",
+					zap.String("symbol", p.Symbol), zap.String("existing_order_id", existing.ID.String()))
+				continue
+			}
+
 			orderReq := broker.OrderRequest{
 				Symbol: p.Symbol, Side: decision.FinalSide, Qty: decision.FinalQty,
 				OrderType: "market", Product: "DELIVERY",
 			}
-			idemKey := targetUserID.String() + ":flatten:" + conn.ID.String() + ":" + p.Symbol
 			result, err := b.PlaceOrder(ctx, session, orderReq)
 			if err != nil {
 				res.CloseErrors = append(res.CloseErrors, fmt.Sprintf("%s: %s", p.Symbol, err.Error()))

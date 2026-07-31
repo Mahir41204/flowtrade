@@ -201,7 +201,22 @@ function Marketplace() {
                       </p>
                     </div>
                   </div>
-                ) : (
+                ) : null}
+                {backtested && (
+                  // Backtest figures are real replays against stored history,
+                  // but sized directly off TargetWeight -- the Risk Engine's
+                  // position/sector/correlation/drawdown limits are NOT
+                  // applied during a backtest (see internal/backtest's own
+                  // Assumptions list, shown in full on the strategy's Details
+                  // page). A deployment goes through those gates and will
+                  // come out smaller and slower than this. Surfaced here,
+                  // not just on Details, since these are the numbers someone
+                  // decides from before ever opening that page.
+                  <p className="mt-1.5 text-[10px] text-muted-foreground">
+                    Backtested without Risk Engine limits -- see Details for what's not modeled
+                  </p>
+                )}
+                {!backtested && (
                   <p className="mt-4 border-t border-border pt-4 text-xs text-muted-foreground">
                     Not backtested yet
                   </p>

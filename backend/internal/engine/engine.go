@@ -60,6 +60,14 @@ func (s *SimulationRuntime) Stop() {
 // bars under (see its "1day" call in Collector.collectOnce).
 const dailyBarInterval = "1day"
 
+// intradayBarInterval mirrors handlers.executionPrice's own hardcoded
+// preference (that function's doc comment explains why: during market hours
+// the daily bar is a stale open-to-now aggregate while the intraday bar is
+// minutes old) -- referencePrice below checks this same interval so an
+// automated fill and a manual order for the same symbol at the same instant
+// price against the same bar rather than two different ones.
+const intradayBarInterval = "5min"
+
 // minCandlesForSignal is only the logging threshold below, not a hard gate --
 // every strategy and risk check already enforces its own minimum lookback
 // (e.g. Momentum12_1 wants 260, risk.CheckVolatility wants 30) and simply
@@ -174,20 +182,44 @@ const (
 )
 
 // referencePrice returns the price a decision should be evaluated and filled
-// against: the most recent real close for the symbol.
+// against: the most recent real price for the symbol.
 //
-// This replaces marketdata.PriceAtAny for the execution path. That helper is
-// the synthetic GBM generator, so while candles came from a feed, every fill
-// was still being booked at a fabricated price -- which makes recorded P&L,
-// and any slippage measured against it, meaningless. Falls back to the
-// synthetic price only when there's genuinely no bar (asset-class proxies on
-// a cold boot), and reports which happened so callers can refuse to trade on
-// it -- see tradeablePrice.
+// candles is the DAILY series buildUniverseCandles loaded for signal
+// generation -- strategies deliberately reason over daily bars only (see
+// pacing.go's header), and that stays unchanged here. But the FILL price is
+// a separate question from the signal, and this used to answer it by
+// reading the same daily candle: during market hours that is a stale
+// open-to-now aggregate, while handlers.executionPrice (the manual-order
+// path) prefers the freshest intraday bar. Two paths pricing the identical
+// symbol at the identical instant differently, purely because of which one
+// happened to trade it, made recorded fills and any slippage measured
+// against them incomparable across the two. Checked first here, and only
+// used when it's actually fresher than the daily candle already in hand --
+// a stale or gapped intraday feed must not win over a genuinely newer daily
+// close.
+//
+// Falls back to the synthetic price only when there's genuinely no real bar
+// at all (asset-class proxies on a cold boot) -- this replaces
+// marketdata.PriceAtAny for the execution path, since that helper is the
+// synthetic GBM generator and a fill booked against it has a fabricated
+// price. Reports which happened so callers can refuse to trade on it -- see
+// tradeablePrice.
 func referencePrice(candles []marketdata.Candle, symbol string, now time.Time) (price float64, source string, barTS *time.Time) {
+	var dailyTS time.Time
+	if n := len(candles); n > 0 {
+		dailyTS = time.UnixMilli(candles[n-1].Ts).UTC()
+	}
+
+	if bars, err := marketfeed.LoadBars(symbol, intradayBarInterval, 1); err == nil && len(bars) > 0 {
+		if bar := bars[len(bars)-1]; bar.Close > 0 && bar.TS.After(dailyTS) {
+			ts := bar.TS
+			return bar.Close, PriceSourceStoredBar, &ts
+		}
+	}
+
 	if n := len(candles); n > 0 {
 		last := candles[n-1]
-		ts := time.UnixMilli(last.Ts).UTC()
-		return last.Close, PriceSourceStoredBar, &ts
+		return last.Close, PriceSourceStoredBar, &dailyTS
 	}
 	return marketdata.PriceAtAny(symbol, now.UnixMilli()), PriceSourceSynthetic, nil
 }
@@ -687,6 +719,12 @@ func (s *SimulationRuntime) tick() {
 				continue
 			}
 			pnl := fill.RealizedPnL
+			if decision.FinalSide == "sell" {
+				// Correct the shared ledger's blended-cost figure to this
+				// automation's own attributed P&L -- see
+				// attributedRealizedPnL's doc comment.
+				pnl = attributedRealizedPnL(auto.ID, target.Symbol, decision.FinalQty, price, pnl)
+			}
 			portfolio = fill.Portfolio
 			if fill.PositionClosed {
 				delete(posMap, target.Symbol)
@@ -832,4 +870,39 @@ func exitableSymbols(automationID uuid.UUID, held map[string]models.Position) ma
 		}
 	}
 	return out
+}
+
+// attributedRealizedPnL returns what THIS automation should be credited or
+// blamed for on a sell, computed from its OWN reconstructed average buy
+// price (risk.HeldLots) rather than whatever blended figure the caller
+// already computed against a shared position.
+//
+// Positions are shared per (portfolio, symbol) by design (see this file's
+// checkDataGate/exitableSymbols neighbors and CLAUDE.md's ledger-ownership
+// note) -- a symbol two automations both hold is ONE row with one blended
+// average cost. ledger.ApplyFill's RealizedPnL, and live.go's own
+// broker-position-based calc, both compute a sell's P&L against that shared
+// blended cost and the caller then stamps it onto a Trade tagged with
+// whichever automation happens to be selling -- attributing gains or losses
+// to an automation regardless of whether ITS OWN buys are what actually
+// built the cost basis being closed. HeldLots already exists to reconstruct
+// one automation's own lots from its own trade history for exactly this
+// kind of per-automation accounting (the risk budget and drawdown checks
+// already rely on it); this applies that same reconstruction to the number
+// that ends up on the Trade row.
+//
+// Called BEFORE this sell's own Trade row is inserted, so HeldLots' query
+// over automation_id's trade history reflects every PRIOR trade only, never
+// double-counting the sell being recorded right now.
+//
+// Falls back to `fallback` (the caller's own blended figure) when this
+// automation has no lot on file for the symbol -- shouldn't happen given the
+// exitable-symbols/liveTrackedSymbols guards upstream, but degrading to the
+// previous behavior is safer than fabricating a number from nothing.
+func attributedRealizedPnL(automationID uuid.UUID, symbol string, qty, price, fallback float64) float64 {
+	lot, held := risk.HeldLots(automationID)[symbol]
+	if !held || lot.Qty <= 0 {
+		return fallback
+	}
+	return (price - lot.AvgBuyPrice) * qty
 }

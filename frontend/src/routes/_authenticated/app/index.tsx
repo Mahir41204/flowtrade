@@ -1,6 +1,6 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   portfoliosApi,
   positionsApi,
@@ -11,14 +11,25 @@ import {
   marketApi,
   riskApi,
 } from "@/lib/api/resources";
+import { ApiError } from "@/lib/api/http";
 import { useAuthUser } from "@/lib/use-auth";
 import { PageHeader, PageBody, StatCard, Section, Empty } from "@/components/rf/primitives";
 import { inr, pct, relTime, dateTime } from "@/lib/format";
 import { AreaChart, Area, ResponsiveContainer, PieChart, Pie, Cell, Tooltip } from "recharts";
 import { LivePriceSpark } from "@/components/rf/charts";
-import { ArrowRight, Bot, ShieldCheck, TrendingUp, Star } from "lucide-react";
+import { ArrowRight, Bot, ShieldCheck, TrendingUp, Star, Wallet } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import {
+  Dialog,
+  DialogContent,
+  DialogHeader,
+  DialogTitle,
+  DialogDescription,
+  DialogFooter,
+} from "@/components/ui/dialog";
 import { cn } from "@/lib/utils";
+import { toast } from "sonner";
 
 export const Route = createFileRoute("/_authenticated/app/")({
   component: Dashboard,
@@ -37,21 +48,75 @@ const ENGINE_TICK_MS = 8000;
 // curve directly beneath it, labelled "Paper portfolio", was drawn from both
 // modes' snapshots interleaved by timestamp and visibly zig-zagged between
 // them. Positions now carry a mode and the API can filter on it.
-type BookMode = "paper" | "live_sim";
+//
+// "live" is a THIRD, structurally different book: paper/live_sim are rows
+// this app's own ledger owns (internal/ledger), but a live position is never
+// stored locally at all (CLAUDE.md's rule -- broker-derived, never assumed)
+// -- so portfoliosApi.live() reads it fresh from the connected broker on
+// every call instead of the local /api/portfolios + /api/positions pair the
+// other two modes use. See the bookCash/bookPositions unification below.
+type BookMode = "paper" | "live_sim" | "live";
+
+function bookModeLabel(m: BookMode): string {
+  return m === "paper" ? "Paper" : m === "live_sim" ? "Live-sim" : "Live";
+}
 
 function Dashboard() {
   const { user } = useAuthUser();
+  const qc = useQueryClient();
   const [mode, setMode] = useState<BookMode>("paper");
+
+  // Add-funds dialog. Exists because registration seeds both the paper and
+  // live-sim portfolios at zero cash on purpose (no fabricated demo
+  // balance) -- so without this there was no path to a fundable account
+  // short of editing the database directly. See backend's
+  // ledger.Deposit for why "live" isn't an option here: that book's cash
+  // comes from the connected broker, never from this app's own ledger.
+  const [depositOpen, setDepositOpen] = useState(false);
+  const [depositAmount, setDepositAmount] = useState("");
+  const [depositing, setDepositing] = useState(false);
+
+  async function addFunds() {
+    if (mode === "live") return; // the trigger button is hidden for this mode; belt-and-braces
+    const amount = Number(depositAmount);
+    if (!Number.isFinite(amount) || amount <= 0) {
+      toast.error("Enter an amount greater than zero");
+      return;
+    }
+    setDepositing(true);
+    try {
+      await portfoliosApi.deposit(mode, amount);
+      qc.invalidateQueries({ queryKey: ["portfolios"] });
+      qc.invalidateQueries({ queryKey: ["portfolio-history"] });
+      toast.success(`${inr(amount)} added to your ${bookModeLabel(mode).toLowerCase()} account`);
+      setDepositOpen(false);
+      setDepositAmount("");
+    } catch (err) {
+      toast.error(err instanceof ApiError ? err.message : "Failed to add funds");
+    } finally {
+      setDepositing(false);
+    }
+  }
+
+  const isLive = mode === "live";
 
   const portfolios = useQuery({
     queryKey: ["portfolios", user?.id],
     queryFn: () => portfoliosApi.list(),
     enabled: !!user,
   });
+  // Structurally empty for mode "live" (no Position row is ever written for
+  // it -- see the BookMode doc comment), so skip the request entirely there.
   const positions = useQuery({
     queryKey: ["positions", user?.id, mode],
     queryFn: () => positionsApi.list({ mode }),
-    enabled: !!user,
+    enabled: !!user && !isLive,
+  });
+  const live = useQuery({
+    queryKey: ["portfolio-live", user?.id],
+    queryFn: () => portfoliosApi.live(),
+    enabled: !!user && isLive,
+    refetchInterval: ENGINE_TICK_MS,
   });
   const automations = useQuery({
     queryKey: ["automations", user?.id],
@@ -85,10 +150,12 @@ function Dashboard() {
     enabled: !!user,
     refetchInterval: ENGINE_TICK_MS,
   });
+  // No history exists for "live" either -- equity snapshots are only ever
+  // written for the local paper/live_sim ledger (see engine.snapshotEquity).
   const history = useQuery({
-    queryKey: ["portfolio-history", user?.id],
-    queryFn: () => portfoliosApi.history(),
-    enabled: !!user,
+    queryKey: ["portfolio-history", user?.id, mode],
+    queryFn: () => portfoliosApi.history({ mode }),
+    enabled: !!user && !isLive,
   });
   const watchlist = useQuery({
     queryKey: ["watchlist", user?.id],
@@ -113,42 +180,63 @@ function Dashboard() {
     enabled: !!user,
     staleTime: 60 * 60_000, // static metadata, no need to refetch often
   });
+  // Not needed for "live" -- portfoliosApi.live() already returns each
+  // position's LTP straight from the broker, no separate quote call needed.
   const positionSymbols = [...new Set((positions.data ?? []).map((p) => p.symbol))];
   const positionQuotes = useQuery({
     queryKey: ["position-quotes-dash", positionSymbols.join(",")],
     queryFn: () => marketApi.quotes(positionSymbols),
-    enabled: positionSymbols.length > 0,
+    enabled: !isLive && positionSymbols.length > 0,
     refetchInterval: 15_000,
   });
 
   const runningAutomations = (automations.data ?? []).filter((a) => a.status === "running");
   const recentNotifications = (notifications.data ?? []).slice(0, 5);
 
+  // Unifies the two structurally different sources behind one shape so
+  // everything below (equity, unrealized P/L, allocation) is computed once
+  // rather than branching per mode -- paper/live_sim read this app's own
+  // ledger (positions + a local Portfolio.cash row); "live" reads
+  // portfoliosApi.live(), which has no local row at all (see the BookMode
+  // doc comment) and already carries each position's LTP from the broker
+  // directly, so it needs no separate quote lookup.
+  const bookPositions: Array<{ symbol: string; qty: number; avgCost: number }> = isLive
+    ? (live.data?.positions ?? []).map((p) => ({ symbol: p.symbol, qty: p.qty, avgCost: p.avg_cost }))
+    : (positions.data ?? []).map((p) => ({
+        symbol: p.symbol,
+        qty: Number(p.qty),
+        avgCost: Number(p.avg_cost),
+      }));
+
   // Live price per position, falling back to cost basis only when no quote
   // has come back yet (first render, or a symbol outside the tracked
   // universe) -- not a fabricated price, just "best known so far."
   function livePriceFor(symbol: string, fallback: number): number {
+    if (isLive) {
+      const p = live.data?.positions.find((p) => p.symbol === symbol);
+      return p && p.ltp > 0 ? p.ltp : fallback;
+    }
     return positionQuotes.data?.[symbol]?.price ?? fallback;
   }
-  const liveEquity = (positions.data ?? []).reduce(
-    (sum, p) => sum + Number(p.qty) * livePriceFor(p.symbol, Number(p.avg_cost)),
+  const liveEquity = bookPositions.reduce(
+    (sum, p) => sum + p.qty * livePriceFor(p.symbol, p.avgCost),
     0,
   );
   // One mode's cash, not every mode's summed together.
-  const book = (portfolios.data ?? []).find((p) => p.mode === mode);
-  const totalCash = Number(book?.cash ?? 0);
+  const totalCash = isLive
+    ? (live.data?.cash ?? 0)
+    : Number((portfolios.data ?? []).find((p) => p.mode === mode)?.cash ?? 0);
   const totalValue = totalCash + liveEquity;
-  const costBasis = (positions.data ?? []).reduce(
-    (sum, p) => sum + Number(p.qty) * Number(p.avg_cost),
-    0,
-  );
+  const costBasis = bookPositions.reduce((sum, p) => sum + p.qty * p.avgCost, 0);
   const unrealized = liveEquity - costBasis;
 
   // Return % needs a real starting point -- the oldest recorded equity
   // snapshot, not an invented constant. With no history yet, there's
   // nothing honest to show, so the delta is simply omitted (see StatCard
   // below) rather than showing a return against a made-up baseline.
-  const modeHistory = (history.data ?? []).filter((h) => h.mode === mode);
+  // Filtered server-side now (see portfoliosApi.history), which also caps
+  // how much history a long-lived account ships on every dashboard load.
+  const modeHistory = history.data ?? [];
   const oldestEquity = modeHistory.length > 0 ? Number(modeHistory[0].equity) : null;
   const totalReturnPct =
     oldestEquity && oldestEquity > 0 ? ((totalValue - oldestEquity) / oldestEquity) * 100 : null;
@@ -163,9 +251,9 @@ function Dashboard() {
     .reduce((sum, t) => sum + Number(t.pnl), 0);
 
   // allocation by sector, using the same live prices as totalValue above
-  const positionsBySector = (positions.data ?? []).reduce<Record<string, number>>((acc, p) => {
+  const positionsBySector = bookPositions.reduce<Record<string, number>>((acc, p) => {
     const sector = symbolMeta.data?.find((s) => s.ticker === p.symbol)?.sector ?? "Other";
-    acc[sector] = (acc[sector] ?? 0) + Number(p.qty) * livePriceFor(p.symbol, Number(p.avg_cost));
+    acc[sector] = (acc[sector] ?? 0) + p.qty * livePriceFor(p.symbol, p.avgCost);
     return acc;
   }, {});
   const allocData = Object.entries(positionsBySector).map(([name, value]) => ({ name, value }));
@@ -203,7 +291,7 @@ function Dashboard() {
             {/* Which book everything below describes. Previously there was no
                 such choice and the two were silently added together. */}
             <div className="flex items-center rounded-md border border-border bg-surface p-0.5 text-xs">
-              {(["paper", "live_sim"] as const).map((m) => (
+              {(["paper", "live_sim", "live"] as const).map((m) => (
                 <button
                   key={m}
                   onClick={() => setMode(m)}
@@ -213,10 +301,22 @@ function Dashboard() {
                       : "text-muted-foreground hover:text-foreground"
                   }`}
                 >
-                  {m === "paper" ? "Paper" : "Live-sim"}
+                  {bookModeLabel(m)}
                 </button>
               ))}
             </div>
+            {/* Live cash comes from the connected broker, never a deposit
+                here (see ledger.Deposit) -- nothing to click for that mode. */}
+            {!isLive && (
+              <Button
+                variant="outline"
+                size="sm"
+                className="gap-2"
+                onClick={() => setDepositOpen(true)}
+              >
+                <Wallet className="h-4 w-4" /> Add funds
+              </Button>
+            )}
             <Link
               to="/app/marketplace"
               className="inline-flex items-center gap-2 rounded-md gradient-primary px-4 py-2 text-sm font-medium text-primary-foreground"
@@ -226,6 +326,36 @@ function Dashboard() {
           </>
         }
       />
+
+      <Dialog open={depositOpen} onOpenChange={setDepositOpen}>
+        <DialogContent className="sm:max-w-sm">
+          <DialogHeader>
+            <DialogTitle>Add funds</DialogTitle>
+            <DialogDescription>
+              Adds virtual cash to your {bookModeLabel(mode).toLowerCase()} account. This
+              is simulated capital -- no real money moves.
+            </DialogDescription>
+          </DialogHeader>
+          <Input
+            type="number"
+            min="0"
+            step="1"
+            placeholder="Amount (Rs.)"
+            value={depositAmount}
+            onChange={(e) => setDepositAmount(e.target.value)}
+            onKeyDown={(e) => e.key === "Enter" && addFunds()}
+            autoFocus
+          />
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setDepositOpen(false)} disabled={depositing}>
+              Cancel
+            </Button>
+            <Button onClick={addFunds} disabled={depositing}>
+              {depositing ? "Adding…" : "Add funds"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
       <PageBody>
         <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-4">
           <StatCard
@@ -235,7 +365,13 @@ function Dashboard() {
             deltaTone={
               totalReturnPct === null ? "muted" : totalReturnPct >= 0 ? "success" : "destructive"
             }
-            hint={`${mode === "paper" ? "Paper" : "Live-sim"} book, marked to live prices`}
+            hint={
+              isLive
+                ? live.data && live.data.connections_included === 0
+                  ? "No real broker connected yet"
+                  : "Real broker positions, marked to LTP"
+                : `${bookModeLabel(mode)} book, marked to live prices`
+            }
           />
           <StatCard
             label="Unrealized P/L"
@@ -270,7 +406,9 @@ function Dashboard() {
         <div className="grid gap-6 lg:grid-cols-3">
           <Section
             title="Equity curve"
-            subtitle={`${mode === "paper" ? "Paper" : "Live-sim"} portfolio over time`}
+            subtitle={
+              isLive ? "No snapshot history for real broker positions" : `${bookModeLabel(mode)} portfolio over time`
+            }
             className="lg:col-span-2"
           >
             {equityCurve.length >= 2 ? (
