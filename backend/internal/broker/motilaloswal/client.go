@@ -142,6 +142,13 @@ type moEnvelope struct {
 // (see this package's Config.ClientIP/ClientDeviceID doc comment) -- flagged
 // in docs/motilal-oswal-openapi-reference.md as thin on enforcement
 // specifics; adjust here first if MO's server starts rejecting these.
+//
+// Confirmed live: MacAddress must be SHAPED like a MAC address
+// (XX:XX:XX:XX:XX:XX), not merely non-empty -- an arbitrary hex string or
+// UUID passes the config.go presence check but gets rejected by MO's
+// actual API with "MacAddress is Invalid In Header Parameter (code
+// MO2008)". See config.go's MOClientDeviceID doc comment for how to
+// generate a correctly-shaped one.
 func (c *Client) commonHeaders(session *broker.Session) http.Header {
 	clientIP := c.cfg.ClientIP
 	if clientIP == "" {

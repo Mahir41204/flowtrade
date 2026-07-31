@@ -58,9 +58,19 @@ type Config struct {
 	// MacAddress headers MO's API requires on every call (see
 	// motilaloswal.Client.commonHeaders). These are an audit-trail
 	// identifier for the exchange's algo-order-flow rules, not a literal
-	// hardware lookup -- MOClientDeviceID doesn't need to be a real NIC MAC,
-	// just a stable identifier for this deployment (generate one with
-	// `uuidgen` or similar and keep it fixed). Left unset, the adapter falls
+	// hardware lookup -- MOClientDeviceID doesn't need to be a real NIC MAC.
+	// It DOES need to be shaped like one: MO's server validates the
+	// MacAddress header's FORMAT, not just that it's non-empty -- a
+	// correctly-non-empty-but-wrongly-shaped value (e.g. a plain hex string
+	// or a UUID, no colons) is accepted at boot here but rejected by MO's
+	// real API with "MacAddress is Invalid In Header Parameter (code
+	// MO2008)" (confirmed against a real hosted-login attempt on
+	// 2026-07-30, logged in broker_connections.last_error -- do NOT
+	// generate this with `uuidgen`, despite what an earlier version of this
+	// comment said). Generate a valid one with, e.g.:
+	//   python3 -c "import secrets; b=bytearray(secrets.token_bytes(6)); b[0]=(b[0]&0xFC)|0x02; print(':'.join(f'{x:02X}' for x in b))"
+	// (the |0x02 sets the locally-administered bit so it can't collide with
+	// a real vendor's OUI) and keep it fixed. Left unset, the adapter falls
 	// back to an honest 127.0.0.1/00:00:... placeholder that's fine for UAT
 	// but must never reach production silently -- see the production-only
 	// startup check in LoadConfig.
