@@ -56,6 +56,12 @@ export function StrategyDetailBody({ strategyId }: { strategyId: string }) {
   // "not backtested", not as real zeros (a 0.00 Sharpe reads as a verified
   // bad result, not as "nobody's checked yet").
   const backtested = stats.cagr !== undefined && stats.sharpe !== undefined;
+  // A third state, distinct from "backtested" and "not backtested yet": the
+  // daily-bar harness structurally cannot price this strategy, so a result
+  // will never arrive however many times anyone clicks. Offering the same
+  // "Run backtest now" button under copy promising results "once a backtest
+  // exists" would be a small lie that only resolves into an error toast.
+  const backtestNotApplicable = stats.backtest_status === "not_applicable";
   const latestRun = history?.[0];
 
   return (
@@ -85,6 +91,24 @@ export function StrategyDetailBody({ strategyId }: { strategyId: string }) {
           </div>
           <BacktestDetail run={latestRun} onRerun={runBacktest} running={running} />
         </div>
+      ) : backtestNotApplicable ? (
+        <Section title="Backtest">
+          <div className="space-y-4 p-5">
+            <Empty
+              title="Can't be backtested here"
+              body={
+                stats.backtest_note ??
+                "This strategy makes decisions inside a trading session, and the backtester replays one daily bar at a time. Running it would produce a number that looks like a result but measures nothing."
+              }
+            />
+            <p className="text-xs leading-relaxed text-muted-foreground">
+              This is a limit of the backtester, not a verdict on the strategy -- measuring it
+              properly needs an intraday replay, which doesn't exist yet. Paper-trade it instead:
+              every decision it makes is journalled with its reasoning, the same as a backtested
+              strategy.
+            </p>
+          </div>
+        </Section>
       ) : (
         <Section title="Backtest">
           <div className="space-y-4 p-5">

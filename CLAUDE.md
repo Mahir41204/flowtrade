@@ -62,6 +62,13 @@ These hold at every phase, including MVP. Don't relax them for convenience:
   `marketdata.PriceAtAny` — that's a seeded random walk kept for cold-boot
   charts. `engine.tradeablePrice` and `handlers.executionPrice` are the guards;
   no real bar means no order.
+- **Reference series are inputs, never holdings.** `marketdata.ReferenceSeries`
+  (today the US indices `US500`/`USTECH`) is real collected data that exists
+  only so a rule can read it — `engine.GlobalCueGap` needs to know what
+  happened overnight. These keys are deliberately absent from `NSESymbols` and
+  `AssetClasses` so `SymbolMap`/`IsAssetKey` miss them, and `engine.splitTargets`
+  drops any target naming one. Don't "fix" that by adding one to the tradeable
+  universe — they aren't instruments this platform can buy.
 - **Whole shares.** NSE cash equity has no fractional quantity. Quantities are
   floored in the Risk Engine (`risk.RoundBuyQty` / `RoundSellQty`), never at
   the display layer.

@@ -3,6 +3,7 @@ package livemarket
 import (
 	"context"
 	"encoding/json"
+	"flowtrade/internal/marketdata"
 	"fmt"
 	"io"
 	"net/http"
@@ -42,6 +43,10 @@ func NewYahooClient() *YahooClient {
 
 // yahooSymbol qualifies a bare ticker for Yahoo's NSE listing
 // ("RELIANCE" -> "RELIANCE.NS"). Index symbols use their own caret form.
+//
+// The default `.NS` suffix is why non-NSE series need an explicit case here
+// rather than just being added to a symbol list somewhere: without one, the
+// reference series below would be requested as "US500.NS" and 404.
 func yahooSymbol(ticker string) string {
 	t := strings.ToUpper(strings.TrimSpace(ticker))
 	switch t {
@@ -49,6 +54,14 @@ func yahooSymbol(ticker string) string {
 		return "^NSEI"
 	case "BANKNIFTY", "NIFTY BANK":
 		return "^NSEBANK"
+	// Signal-only reference series -- real US index data this app collects
+	// for engine.GlobalCueGap and never trades. Defined in
+	// marketdata.ReferenceSeriesList, whose Upstream field pins these exact
+	// mappings by test (see reference_test.go).
+	case marketdata.RefUSLargeCap:
+		return "^GSPC"
+	case marketdata.RefUSTech:
+		return "^IXIC"
 	}
 	return t + ".NS"
 }

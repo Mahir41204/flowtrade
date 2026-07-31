@@ -82,6 +82,21 @@ func (c StrategyConfig) Bool(key string, def bool) bool {
 	return def
 }
 
+// String reads a string-valued parameter. Used by GlobalCueGap to pick which
+// overnight reference series it reads (marketdata.RefUSLargeCap vs
+// RefUSTech), which is the first tunable in this app that names something
+// rather than sizing it. An empty stored value falls back to def rather than
+// being returned as "" -- a blank config entry means "unset", not "look up
+// the series named nothing".
+func (c StrategyConfig) String(key, def string) string {
+	if v, ok := c[key]; ok {
+		if s, ok2 := v.(string); ok2 && s != "" {
+			return s
+		}
+	}
+	return def
+}
+
 // StrategyContext is everything a strategy function needs to make a decision.
 // It's built ONCE per tick in engine.go (not once per automation) and reused
 // across every automation running that strategy, so 200 users all running

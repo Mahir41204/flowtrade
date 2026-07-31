@@ -122,6 +122,14 @@ type Result struct {
 // backtest, not a bug in the harness.
 var ErrNoUsableHistory = fmt.Errorf("backtest: no usable market history for this strategy yet")
 
+// ErrNotBacktestable means this harness cannot honestly price the strategy.
+// Distinct from ErrNoUsableHistory: there is plenty of data, it's the wrong
+// SHAPE of data, and no amount of collecting more will fix it. Which
+// strategies, and why, is models.BacktestUnsupported -- kept there rather
+// than here because the seed needs the same fact to mark the marketplace row
+// before a user ever clicks Run.
+var ErrNotBacktestable = fmt.Errorf("backtest: this strategy cannot be evaluated by a daily-bar backtest")
+
 // Run executes cfg against whatever real daily history marketfeed has
 // stored. See the package doc comment for what this deliberately does not
 // model.
@@ -129,6 +137,9 @@ func Run(cfg Config) (Result, error) {
 	stratFn, ok := engine.StrategyRegistry[cfg.EngineKey]
 	if !ok {
 		return Result{}, fmt.Errorf("backtest: no strategy registered for engine key %q", cfg.EngineKey)
+	}
+	if why, refuse := models.BacktestUnsupportedReason(cfg.EngineKey); refuse {
+		return Result{}, fmt.Errorf("%w: %s", ErrNotBacktestable, why)
 	}
 	if cfg.Capital <= 0 {
 		cfg.Capital = 100000

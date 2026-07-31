@@ -257,7 +257,15 @@ export interface StrategyStats {
   max_dd?: number;
   win_rate?: number;
   avg_hold_days?: number;
+  /**
+   * "pending" (seeded, nobody has run one yet), "completed", or
+   * "not_applicable" -- the last meaning the daily-bar harness structurally
+   * cannot price this strategy and never will, so no button should offer to
+   * try. See models.BacktestUnsupported on the backend.
+   */
   backtest_status?: string;
+  /** Why a "not_applicable" strategy can't be backtested, in plain English. */
+  backtest_note?: string;
 }
 
 export interface StrategyConfig {

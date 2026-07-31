@@ -7,7 +7,7 @@ import (
 	"go.uber.org/zap"
 )
 
-// seedStrategy describes one of the twenty-two marketplace strategies for the
+// seedStrategy describes one of the twenty-five marketplace strategies for the
 // initial DB seed. Config carries every user-tunable parameter the engine
 // (internal/engine/strategies.go) actually reads -- nothing here is
 // decorative. Stats is deliberately left as {"backtest_status":"pending"}
@@ -43,7 +43,7 @@ var seedStrategies = []seedStrategy{
 		Config: map[string]interface{}{
 			"holdings": 8, "trendFilter": true, "maxSingleWeight": 0.20, "rebalanceMinutes": 43200,
 		},
-		RiskLevel: "high", HoldingPeriod: "swing", MinCapital: 100000,
+		RiskLevel: "high", HoldingPeriod: "swing", MinCapital: 5000,
 	},
 	{
 		Name:            "Trend Guardian",
@@ -54,7 +54,7 @@ var seedStrategies = []seedStrategy{
 		Config: map[string]interface{}{
 			"smaLength": 200, "rebalanceMinutes": 43200,
 		},
-		RiskLevel: "low", HoldingPeriod: "position", MinCapital: 10000,
+		RiskLevel: "low", HoldingPeriod: "position", MinCapital: 5000,
 	},
 	{
 		Name:            "Quick Rebound",
@@ -65,7 +65,7 @@ var seedStrategies = []seedStrategy{
 		Config: map[string]interface{}{
 			"rsiEntry": 10, "rsiExit": 70, "positionSize": 0.08, "maxPositions": 6,
 		},
-		RiskLevel: "medium", HoldingPeriod: "intraday", MinCapital: 200000,
+		RiskLevel: "medium", HoldingPeriod: "intraday", MinCapital: 5000,
 	},
 	{
 		Name:            "Breakout Rider",
@@ -76,7 +76,7 @@ var seedStrategies = []seedStrategy{
 		Config: map[string]interface{}{
 			"entryChannel": 20, "exitChannel": 10, "atrStopMultiple": 2.0, "maxSingleWeight": 0.15, "sizingModel": "atr",
 		},
-		RiskLevel: "high", HoldingPeriod: "swing", MinCapital: 300000,
+		RiskLevel: "high", HoldingPeriod: "swing", MinCapital: 5000,
 	},
 	{
 		Name:            "Magic Formula",
@@ -87,7 +87,7 @@ var seedStrategies = []seedStrategy{
 		Config: map[string]interface{}{
 			"holdings": 10, "rebalanceMinutes": 525600,
 		},
-		RiskLevel: "medium", HoldingPeriod: "position", MinCapital: 300000,
+		RiskLevel: "medium", HoldingPeriod: "position", MinCapital: 5000,
 		DataQuality: models.DataQualitySimulatedFundamentals,
 	},
 	{
@@ -99,7 +99,7 @@ var seedStrategies = []seedStrategy{
 		Config: map[string]interface{}{
 			"minFScore": 8, "rebalanceMinutes": 525600,
 		},
-		RiskLevel: "medium-high", HoldingPeriod: "position", MinCapital: 300000,
+		RiskLevel: "medium-high", HoldingPeriod: "position", MinCapital: 5000,
 		DataQuality: models.DataQualitySimulatedFundamentals,
 	},
 	{
@@ -111,7 +111,7 @@ var seedStrategies = []seedStrategy{
 		Config: map[string]interface{}{
 			"sectorsHeld": 3, "rebalanceMinutes": 43200,
 		},
-		RiskLevel: "medium-high", HoldingPeriod: "swing", MinCapital: 100000,
+		RiskLevel: "medium-high", HoldingPeriod: "swing", MinCapital: 5000,
 	},
 	{
 		Name:            "Calm Compounder",
@@ -122,7 +122,7 @@ var seedStrategies = []seedStrategy{
 		Config: map[string]interface{}{
 			"holdings": 10, "inverseVolWeighting": true, "rebalanceMinutes": 131040, "sizingModel": "fixed_fractional",
 		},
-		RiskLevel: "low", HoldingPeriod: "position", MinCapital: 50000,
+		RiskLevel: "low", HoldingPeriod: "position", MinCapital: 5000,
 	},
 	{
 		Name:            "Dual Momentum Allocator",
@@ -133,7 +133,7 @@ var seedStrategies = []seedStrategy{
 		Config: map[string]interface{}{
 			"rebalanceMinutes": 43200,
 		},
-		RiskLevel: "medium", HoldingPeriod: "position", MinCapital: 10000,
+		RiskLevel: "medium", HoldingPeriod: "position", MinCapital: 5000,
 	},
 	{
 		Name:            "All-Weather Core",
@@ -144,7 +144,7 @@ var seedStrategies = []seedStrategy{
 		Config: map[string]interface{}{
 			"rebalanceBandPct": 5.0, "rebalanceMinutes": 131040,
 		},
-		RiskLevel: "very-low", HoldingPeriod: "position", MinCapital: 10000,
+		RiskLevel: "very-low", HoldingPeriod: "position", MinCapital: 5000,
 	},
 	// -------------------------------------------------------------------
 	// Second batch (11-20). All price/volume-based, deliberately -- see
@@ -160,7 +160,7 @@ var seedStrategies = []seedStrategy{
 		Config: map[string]interface{}{
 			"fastLength": 50, "slowLength": 200, "positionSize": 0.10, "rebalanceMinutes": 1440,
 		},
-		RiskLevel: "medium", HoldingPeriod: "position", MinCapital: 100000,
+		RiskLevel: "medium", HoldingPeriod: "position", MinCapital: 5000,
 	},
 	{
 		Name:            "Momentum Shift",
@@ -171,7 +171,7 @@ var seedStrategies = []seedStrategy{
 		Config: map[string]interface{}{
 			"fastPeriod": 12, "slowPeriod": 26, "signalPeriod": 9, "positionSize": 0.10, "rebalanceMinutes": 1440,
 		},
-		RiskLevel: "medium-high", HoldingPeriod: "swing", MinCapital: 100000,
+		RiskLevel: "medium-high", HoldingPeriod: "swing", MinCapital: 5000,
 	},
 	{
 		Name:            "Band Snapback",
@@ -182,7 +182,7 @@ var seedStrategies = []seedStrategy{
 		Config: map[string]interface{}{
 			"period": 20, "stdDev": 2.0, "positionSize": 0.08, "maxPositions": 6, "trendFilterLength": 50,
 		},
-		RiskLevel: "medium", HoldingPeriod: "intraday", MinCapital: 150000,
+		RiskLevel: "medium", HoldingPeriod: "intraday", MinCapital: 5000,
 	},
 	{
 		Name:            "New High Club",
@@ -193,7 +193,7 @@ var seedStrategies = []seedStrategy{
 		Config: map[string]interface{}{
 			"lookbackDays": 252, "entryWithinPct": 5.0, "exitBelowPct": 15.0, "positionSize": 0.10, "maxPositions": 8, "rebalanceMinutes": 43200,
 		},
-		RiskLevel: "high", HoldingPeriod: "swing", MinCapital: 150000,
+		RiskLevel: "high", HoldingPeriod: "swing", MinCapital: 5000,
 	},
 	{
 		Name:            "Triple Trend Confirm",
@@ -204,7 +204,7 @@ var seedStrategies = []seedStrategy{
 		Config: map[string]interface{}{
 			"shortLength": 10, "midLength": 30, "longLength": 100, "positionSize": 0.10, "rebalanceMinutes": 1440,
 		},
-		RiskLevel: "low", HoldingPeriod: "position", MinCapital: 100000,
+		RiskLevel: "low", HoldingPeriod: "position", MinCapital: 5000,
 	},
 	{
 		Name:            "Contrarian Rotation",
@@ -215,7 +215,7 @@ var seedStrategies = []seedStrategy{
 		Config: map[string]interface{}{
 			"lookbackDays": 5, "holdings": 6, "minHistory": 260, "rebalanceMinutes": 10080,
 		},
-		RiskLevel: "high", HoldingPeriod: "intraday", MinCapital: 150000,
+		RiskLevel: "high", HoldingPeriod: "intraday", MinCapital: 5000,
 	},
 	{
 		Name:            "Volatility Throttle",
@@ -226,7 +226,7 @@ var seedStrategies = []seedStrategy{
 		Config: map[string]interface{}{
 			"targetVolPct": 15.0, "volLookbackDays": 20, "maxEquityWeight": 1.0, "rebalanceMinutes": 10080,
 		},
-		RiskLevel: "low", HoldingPeriod: "position", MinCapital: 10000,
+		RiskLevel: "low", HoldingPeriod: "position", MinCapital: 5000,
 	},
 	{
 		Name:            "Volatility Breakout",
@@ -237,7 +237,7 @@ var seedStrategies = []seedStrategy{
 		Config: map[string]interface{}{
 			"smaLength": 20, "atrLength": 20, "atrMultiple": 2.0, "positionSize": 0.10, "sizingModel": "atr",
 		},
-		RiskLevel: "high", HoldingPeriod: "swing", MinCapital: 150000,
+		RiskLevel: "high", HoldingPeriod: "swing", MinCapital: 5000,
 	},
 	{
 		Name:            "Hot Streak",
@@ -248,7 +248,7 @@ var seedStrategies = []seedStrategy{
 		Config: map[string]interface{}{
 			"minStreakDays": 4, "positionSize": 0.08, "maxPositions": 6, "trendFilterLength": 100,
 		},
-		RiskLevel: "high", HoldingPeriod: "intraday", MinCapital: 150000,
+		RiskLevel: "high", HoldingPeriod: "intraday", MinCapital: 5000,
 	},
 	{
 		Name:            "Confirmed Breakout",
@@ -259,7 +259,7 @@ var seedStrategies = []seedStrategy{
 		Config: map[string]interface{}{
 			"breakoutLength": 20, "volumeMultiple": 1.5, "exitLength": 10, "positionSize": 0.10,
 		},
-		RiskLevel: "high", HoldingPeriod: "swing", MinCapital: 150000,
+		RiskLevel: "high", HoldingPeriod: "swing", MinCapital: 5000,
 	},
 	// -------------------------------------------------------------------
 	// Third batch (21-22). Built from an actual research pass (30y of
@@ -278,7 +278,7 @@ var seedStrategies = []seedStrategy{
 		Config: map[string]interface{}{
 			"targetVolPct": 13.0, "volLookbackDays": 60, "maxWeight": 1.0, "rebalanceBandPct": 7.5, "rebalanceMinutes": 10080,
 		},
-		RiskLevel: "medium", HoldingPeriod: "position", MinCapital: 50000,
+		RiskLevel: "medium", HoldingPeriod: "position", MinCapital: 5000,
 	},
 	{
 		Name:            "Silver Vol-Target",
@@ -289,18 +289,100 @@ var seedStrategies = []seedStrategy{
 		Config: map[string]interface{}{
 			"targetVolPct": 22.0, "volLookbackDays": 60, "maxWeight": 1.0, "rebalanceBandPct": 7.5, "rebalanceMinutes": 10080,
 		},
-		RiskLevel: "high", HoldingPeriod: "position", MinCapital: 50000,
+		RiskLevel: "high", HoldingPeriod: "position", MinCapital: 5000,
+	},
+	// -------------------------------------------------------------------
+	// Fourth batch (23-25) -- session-timed strategies. Unlike everything
+	// above, these care what TIME of day it is, not just what the price
+	// series says. See internal/engine/session_strategies.go's header for
+	// the execution constraint that bounds all three: the engine can only
+	// act 09:15-15:30 IST, so neither the 09:00-09:15 pre-open auction nor
+	// the 15:40-16:00 post-close session is reachable, and each strategy
+	// works around that differently. Every LongDescription below states its
+	// own version of that limit -- a user deciding whether to deploy one of
+	// these needs to know it before they click, not after.
+	// -------------------------------------------------------------------
+	{
+		Name:            "Pre-Open Gap Fade",
+		EngineKey:       "preopen_gap_fade",
+		Category:        "Mean Reversion",
+		Description:     "Buys stocks that the pre-open auction priced sharply below yesterday's close, once they start recovering.",
+		LongDescription: "NSE's 09:00-09:15 pre-open call auction sets the opening price by matching the whole accumulated order book at once -- so the opening print is a considered equilibrium price, not just the first trade. This buys a stock whose auction price came in 0.75-3% BELOW yesterday's close, but only after it has traded back above that auction price (confirmation the sellers are done) and only while it holds above its 100-day average. The target is the gap itself: it exits when price reaches yesterday's close, stops out 1% below the auction price, and always flattens by 15:10 -- it never holds overnight. Gap size is what drives the odds here: small Nifty gaps have been reported filling within 90 minutes about 62% of the time while 1%+ gaps filled the same session only about 29% of the time, which is why the band is capped at the top as well as the bottom. TWO LIMITS TO KNOW. This app cannot place orders during the pre-open window itself, so it reads what that auction produced rather than participating in it; and it only trades gap-DOWNS, because fading a gap UP -- the better-evidenced half of this effect -- means shorting, which this platform does not do.",
+		Config: map[string]interface{}{
+			"minGapDownPct": 0.75, "maxGapDownPct": 3.0,
+			"entryFromMinutes": 30, "entryToMinutes": 75, "flattenAfterMinutes": 355,
+			"stopBelowOpenPct": 1.0, "positionSize": 0.08, "maxPositions": 4,
+			"trendFilterLength": 100, "sizingModel": "atr",
+			// 5 rather than the 15-minute default: the entry window is only
+			// 45 minutes wide, and a 15-minute floor would give it three
+			// chances to see a setup that resolves in minutes.
+			"minDecisionMinutes": 5,
+			// The default 60-minute symbol cooldown would block a re-entry
+			// after a stop-out, which is fine, but it also outlives the whole
+			// trade. 0 lets the strategy's own rules govern instead.
+			"symbolCooldownMinutes": 0,
+		},
+		RiskLevel: "high", HoldingPeriod: "intraday", MinCapital: 200000,
+	},
+	{
+		Name:            "Overnight Drift",
+		EngineKey:       "overnight_drift",
+		Category:        "Session Timing",
+		Description:     "Holds the Nifty index only across the overnight gap -- in near the close, out near the next open, flat all day.",
+		LongDescription: "Since 2011 the Indian index's returns have accrued overnight while its intraday returns have averaged negative -- a split that dates to October 2010, when NSE introduced the pre-open call auction and moved price discovery out of the continuous session and into the gap. The same effect is documented globally (AQR measured S&P 500 overnight returns averaging ~0.04%/day from 1990-2020 against roughly zero intraday), with the usual explanation being that macro news, results and global moves land while the market is shut, so holding across the gap is compensated risk-bearing. This buys a Nifty 50 ETF into the close and sells it the next morning, every session, with a 200-day trend filter so it isn't holding leveraged-to-100% overnight exposure through a bear market (turn that off to run the effect exactly as published). READ BEFORE DEPLOYING: the published figures are close-to-open, and this can only enter around 15:20 and exit around 09:20 -- a strict subset of that window, and the difference is real. NSE's official closing price is also a 15:00-15:30 VWAP rather than the last trade. Most importantly the effect is a few basis points a day while this trades every single day, so brokerage, STT and slippage on a daily round trip can plausibly exceed the entire edge on a small account. Paper-trade it and compare against the costs your broker actually charges before committing money.",
+		Config: map[string]interface{}{
+			"symbol": "NIFTYBEES", "equityWeight": 1.0,
+			"entryFromMinutes": 355, "entryToMinutes": 375,
+			"requireUptrend": true, "trendFilterLength": 200,
+			// The entry window is 20 minutes wide and the morning exit wants
+			// to fire as soon as the collector has today's bar -- a 15-minute
+			// floor would routinely miss both.
+			"minDecisionMinutes": 5,
+			// Must be 0: this strategy re-enters the same symbol every single
+			// afternoon, and any cooldown at all would skip days.
+			"symbolCooldownMinutes": 0,
+		},
+		RiskLevel: "medium", HoldingPeriod: "intraday", MinCapital: 50000,
+	},
+	{
+		Name:            "Global Cue Follow-Through",
+		EngineKey:       "global_cue_gap",
+		Category:        "Session Timing",
+		Description:     "Buys the Nifty when a strong overnight move in US markets was only partly priced into India's opening auction.",
+		LongDescription: "The offshore Nifty contract (SGX Nifty until July 2023, GIFT Nifty since) is watched every morning because it prices the overnight global move before India opens. But by 09:15 the pre-open auction has already absorbed that signal -- so this strategy does not trade the cue, and does not trade the gap. It trades the difference between them. The published correlation work is consistent that DIRECTION transmits reliably (a >0.5% offshore gap confirms at the Indian open far more often than a <0.2% one, most reliably when the overnight US move exceeded 0.5%) while MAGNITUDE routinely does not. So: when the overnight US session closed up more than 0.5% and India's auction transmitted less than half of it, this buys a Nifty 50 ETF at the open and holds for the session, exiting at the level the cue implies or flattening by 15:10 either way. It refuses the trade when India gapped DOWN against a positive global cue -- that is domestic news overriding the global one, exactly the case the research names as least reliable. DATA SUBSTITUTION, IMPORTANT: this does not read GIFT Nifty, which is not available from any data source this app has (it trades on NSE International Exchange; the free chart feed does not carry it and the connected broker is NSE-only). It reads the completed overnight US cash session instead -- the dominant input to what GIFT Nifty is pricing overnight, and one whose trading hours fall entirely between India's close and India's next open. That is an honest proxy, not the real thing: it misses the hours between the US close and the Indian open that the offshore contract does cover. Being long-only, it also gets only the upside half of a two-sided signal -- a negative cue means standing aside, not selling.",
+		Config: map[string]interface{}{
+			"symbol": "NIFTYBEES", "referenceSeries": "US500", "equityWeight": 1.0,
+			"minCuePct": 0.5, "transmissionFloor": 0.5,
+			"entryFromMinutes": 10, "entryToMinutes": 60, "flattenAfterMinutes": 355,
+			"minDecisionMinutes": 5, "symbolCooldownMinutes": 0,
+		},
+		RiskLevel: "high", HoldingPeriod: "intraday", MinCapital: 100000,
 	},
 }
 
-// SeedStrategies upserts the twenty-two marketplace strategies by EngineKey, so it's
+// SeedStrategies upserts the twenty-five marketplace strategies by EngineKey, so it's
 // safe to call on every startup: existing rows are updated (in case Config
 // defaults changed), nothing is duplicated, and no user-created strategies
 // (AuthorID != nil, once that feature exists) are touched.
 func SeedStrategies() {
 	for _, s := range seedStrategies {
 		configJSON, _ := json.Marshal(s.Config)
-		statsJSON, _ := json.Marshal(map[string]interface{}{"backtest_status": "pending"})
+
+		// "pending" promises a backtest that simply hasn't been run yet, which
+		// is true for twenty-two of these and false for the three session
+		// strategies -- the daily-bar harness can never price them (see
+		// models.BacktestUnsupported). Saying "pending" there would leave the
+		// strategy detail page offering a "Run backtest now" button whose only
+		// possible outcome is an error, under copy promising results that will
+		// never arrive. Marking it here means the page can say so up front.
+		stats := map[string]interface{}{"backtest_status": "pending"}
+		if why, unsupported := models.BacktestUnsupportedReason(s.EngineKey); unsupported {
+			stats = map[string]interface{}{
+				"backtest_status": models.BacktestStatusNotApplicable,
+				"backtest_note":   why,
+			}
+		}
+		statsJSON, _ := json.Marshal(stats)
 
 		dataQuality := s.DataQuality
 		if dataQuality == "" {
@@ -339,6 +421,16 @@ func SeedStrategies() {
 		existing.HoldingPeriod = s.HoldingPeriod
 		existing.MinCapital = s.MinCapital
 		existing.DataQuality = dataQuality
+		// Stats is otherwise deliberately NOT overwritten on update: it holds
+		// real backtest output once someone has run one, and re-seeding on
+		// every boot must not wipe that. The exception is a strategy the
+		// harness can never price, where by definition there is no real
+		// result to protect and any stored "pending" is a promise that cannot
+		// be kept -- including on rows seeded before this was known, which is
+		// the case this branch exists to repair.
+		if _, unsupported := models.BacktestUnsupportedReason(s.EngineKey); unsupported {
+			existing.Stats = string(statsJSON)
+		}
 		if err := DB.Save(&existing).Error; err != nil {
 			zap.L().Error("failed to update seeded strategy", zap.String("engineKey", s.EngineKey), zap.Error(err))
 		}

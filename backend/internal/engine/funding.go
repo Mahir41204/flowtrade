@@ -2,6 +2,7 @@ package engine
 
 import (
 	"flowtrade/internal/database"
+	"flowtrade/internal/marketdata"
 	"flowtrade/internal/models"
 	"flowtrade/internal/notify"
 	"flowtrade/internal/risk"
@@ -149,6 +150,20 @@ func recordFundingEvent(auto models.Automation, severity, decision, reason strin
 // halt that precedes it in the target list.
 func splitTargets(targets []TargetPosition, positions map[string]models.Position) (exits, entries []TargetPosition) {
 	for _, t := range targets {
+		// A signal-only reference series can never become an order, whatever
+		// a strategy asks for. These are real US index bars collected purely
+		// as a rule INPUT (see marketdata.ReferenceSeriesList) and are not
+		// instruments this platform can buy at all -- the manual-order path
+		// already rejects them via marketdata.SymbolMap, and this is the
+		// matching guard on the automated path. Enforced centrally rather
+		// than trusted to each strategy, because the cost of one strategy
+		// getting it wrong is an order for something that doesn't trade here.
+		if marketdata.IsReferenceSeries(t.Symbol) {
+			zap.L().Error("engine: strategy emitted a target for a signal-only reference series, refusing it",
+				zap.String("symbol", t.Symbol), zap.String("rule", t.TriggeredRule))
+			continue
+		}
+
 		_, held := positions[t.Symbol]
 		if t.TargetWeight <= 0 && held {
 			exits = append(exits, t)

@@ -133,17 +133,26 @@ func Tickers() []string {
 }
 
 // CollectorSymbols is the full set of tickers the background feed
-// (internal/marketfeed) should poll: every NSESymbols ticker plus every
-// asset-class FeedSymbol, deduplicated. Kept as one function rather than
-// letting each caller in cmd/api/main.go concatenate Tickers() and
-// AssetFeedSymbols() itself, because as of GOLDBEES those two lists now
-// overlap (AssetGold's Key and one NSESymbols ticker are the same real
-// instrument -- see NSESymbols' doc comment) -- an un-deduplicated
-// concatenation would poll it twice every cycle for identical data, wasting
-// a call against the collector's fixed daily budget for nothing.
+// (internal/marketfeed) should poll: every NSESymbols ticker, every
+// asset-class FeedSymbol, and every signal-only ReferenceSeries key,
+// deduplicated. Kept as one function rather than letting each caller in
+// cmd/api/main.go concatenate Tickers() and AssetFeedSymbols() itself,
+// because as of GOLDBEES those two lists now overlap (AssetGold's Key and one
+// NSESymbols ticker are the same real instrument -- see NSESymbols' doc
+// comment) -- an un-deduplicated concatenation would poll it twice every
+// cycle for identical data, wasting a call against the collector's fixed
+// daily budget for nothing.
+//
+// The reference keys being in here is what gets them collected AND deep-
+// backfilled (cmd/api/main.go feeds this same list to marketfeed.DeepBackfill),
+// which matters because GlobalCueGap wants years of US history to be worth
+// deploying, not the ~300-bar rolling window the routine poll keeps. Note the
+// collector only runs during NSE hours, when the US cash session is shut --
+// that's harmless and in fact exactly right: it means the US bar on hand
+// during an Indian session is always the previous US session's COMPLETED one.
 func CollectorSymbols() []string {
-	seen := make(map[string]bool, len(NSESymbols)+len(AssetClasses))
-	out := make([]string, 0, len(NSESymbols)+len(AssetClasses))
+	seen := make(map[string]bool, len(NSESymbols)+len(AssetClasses)+len(ReferenceSeriesList))
+	out := make([]string, 0, len(NSESymbols)+len(AssetClasses)+len(ReferenceSeriesList))
 	add := func(sym string) {
 		if sym == "" || seen[sym] {
 			return
@@ -156,6 +165,9 @@ func CollectorSymbols() []string {
 	}
 	for _, sym := range AssetFeedSymbols() {
 		add(sym)
+	}
+	for _, key := range ReferenceSeriesKeys() {
+		add(key)
 	}
 	return out
 }

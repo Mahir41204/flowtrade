@@ -37,40 +37,55 @@ Metrics (Prometheus text format, needs `METRICS_TOKEN` set locally):
 
 ### Production
 
-**Current status:** frontend is live at https://flowtrade.wystone.tech
-(Cloudflare Worker + Custom Domain). Backend is built and configured on
-**two** paths but **not deployed on either yet**:
+**Current status: all three tiers are live** (re-verified 2026-07-31, HTTP
+200 from each):
 
-1. **Render** (current pick, 2026-07-29) — `render.yaml` at the repo root
-   is a ready-to-go Blueprint for `backend/Dockerfile`, unmodified. Blocked
-   on account creation: Claude can't sign up for a new service on your
-   behalf (even a free tier) — that step needs you. Once you have a Render
-   account: dashboard → "New +" → "Blueprint" → connect this repo → Render
-   reads `render.yaml` and prompts for every `sync: false` env var (paste
-   from `backend/.env.production`, gitignored, never commit or paste its
-   values into `render.yaml` itself). Free tier caveat: Render's free web
-   services spin down after ~15 min idle and cold-start (~30-60s) on the
-   next request — same practical limitation as Cloudflare Containers'
-   `sleepAfter`, i.e. the background schedulers (8s engine tick,
-   reconciliation, reports) pause during idle stretches rather than
-   running truly continuously, unless/until upgraded to a paid instance.
-2. **Cloudflare Containers** (`cloudflare/backend/`) — fully built and
-   `wrangler deploy --dry-run`-verified, but blocked on the account
-   needing the Workers Paid plan (Containers requires it; this account is
-   on Free). Left in place as a documented alternative, not actively
-   being pursued right now. See the git history around 2026-07-29 for the
-   full reasoning if reviving this path.
+| Tier | URL | Host |
+|---|---|---|
+| Frontend | https://flowtrade.wystone.tech | Cloudflare Worker + Custom Domain |
+| Backend | https://api.flowtrade.wystone.tech | Render (`flowtrade-backend`) |
+| Backend (direct) | https://flowtrade-backend.onrender.com | Render, bypasses the CNAME |
 
-Either way, `https://api.flowtrade.wystone.tech` won't resolve and the
-live site's login/trading features won't work until one of these
-completes — the marketing/legal pages work regardless, since those are
-fully static.
+**How each redeploys:**
+
+- **Backend** — Render service `flowtrade-backend`
+  (`srv-d9l49hdg1s2s7382uhng`) builds `backend/Dockerfile` from the
+  `main` branch of https://github.com/Mahir41204/flowtrade with
+  `autoDeploy: yes`. **Any push to `main` redeploys it**; there is no
+  separate command to run. `render.yaml` at the repo root describes the
+  same service as a Blueprint, kept in sync for disaster recovery — it is
+  not what's driving the live deploy.
+- **Frontend** — not automatic, and there is no `deploy` npm script. From
+  `frontend/`:
+  ```
+  VITE_API_BASE_URL=https://api.flowtrade.wystone.tech npm run build
+  npx wrangler deploy
+  ```
+  `VITE_API_BASE_URL` is a Vite variable, so it is baked in at BUILD time
+  — setting it on the Worker afterwards does nothing. `wrangler deploy`
+  reads `frontend/wrangler.jsonc`, which Nitro's cloudflare-module preset
+  merges with the build output; the `flowtrade.wystone.tech` Custom Domain
+  is declared there, so Cloudflare re-provisions DNS/TLS on each deploy.
+
+Free-tier caveat that still applies: Render's free web services spin down
+after ~15 min idle and cold-start (~30-60s) on the next request, so the
+background schedulers (8s engine tick, reconciliation, reports) pause
+during idle stretches rather than running continuously. That matters most
+for the session-timed strategies, which need to be evaluated inside
+specific minutes of the NSE session — see the note in
+`internal/engine/session_strategies.go`. A paid instance is the fix.
+
+**Cloudflare Containers** (`cloudflare/backend/`) remains in the repo as a
+fully built, `wrangler deploy --dry-run`-verified alternative backend
+path, abandoned once the account turned out to be on the Free plan
+(Containers needs Workers Paid). Not deleted, not active. See the git
+history around 2026-07-29 if reviving it.
 
 **Database**: both paths point at the same Supabase Postgres project via
 the **Supavisor pooler** (`aws-1-ap-northeast-2.pooler.supabase.com:5432`),
 not the direct `db.<ref>.supabase.co` host — that one is IPv6-only and
 won't resolve from most IPv4-only environments (confirmed against this
-session's own sandboxed environment). Migrations + all 22 strategies
+session's own sandboxed environment). Migrations + all 25 strategies
 already ran successfully against it.
 
 **Motilal Oswal — live, via a dedicated static-IP relay.** Real production

@@ -80,7 +80,12 @@ func (h *BacktestHandler) Run(c *gin.Context) {
 		database.DB.Create(&run)
 
 		status := http.StatusInternalServerError
-		if errors.Is(err, backtest.ErrNoUsableHistory) {
+		// Both of these mean "we can't answer this", not "we broke" -- the
+		// first because the data isn't deep enough yet, the second because
+		// this harness is structurally unable to price a session-timed
+		// strategy (see backtest.ErrNotBacktestable). Neither is a server
+		// fault, and both carry a message written to be read by the user.
+		if errors.Is(err, backtest.ErrNoUsableHistory) || errors.Is(err, backtest.ErrNotBacktestable) {
 			status = http.StatusUnprocessableEntity
 		}
 		c.JSON(status, gin.H{"error": err.Error(), "run": run})

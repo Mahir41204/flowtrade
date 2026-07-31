@@ -140,6 +140,29 @@ func buildUniverseCandles() map[string][]marketdata.Candle {
 		}
 		out[a.Key] = candlesFromBars(bars)
 	}
+
+	// Signal-only reference series (marketdata.ReferenceSeriesList) -- real
+	// US index bars GlobalCueGap reads to know what happened overnight.
+	//
+	// NO synthetic fallback, unlike the asset-class loop directly above. That
+	// loop tolerates one because its keys are fixed-weight portfolio sleeves,
+	// where an empty leg silently zeroes out part of an allocation. A
+	// reference series is the opposite case: it is an INPUT to a rule, never
+	// a holding, so an absent one must make the strategy abstain rather than
+	// hand it a random walk to infer a global market move from. Leaving the
+	// key out of the map entirely is what produces that abstention -- see
+	// GlobalCueGap's own handling of a missing/short series.
+	for _, r := range marketdata.ReferenceSeriesList {
+		bars, err := marketfeed.LoadBars(r.Key, dailyBarInterval, 400)
+		if err != nil {
+			zap.L().Debug("engine: failed to load stored bars for reference series",
+				zap.String("reference", r.Key), zap.String("upstream", r.Upstream), zap.Error(err))
+		}
+		if len(bars) == 0 {
+			continue
+		}
+		out[r.Key] = candlesFromBars(bars)
+	}
 	return out
 }
 
