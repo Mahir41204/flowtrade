@@ -98,6 +98,32 @@ func currentNotional(req EvalRequest) float64 {
 	return pos.Qty * PriceFor(req)
 }
 
+// automationNotional is currentNotional scoped to what THIS automation
+// itself bought, reconstructed from its own trade history (see HeldLots),
+// rather than the blended position a symbol held by more than one
+// automation actually has on record.
+//
+// Positions are shared per (portfolio, symbol) by design -- one row, one
+// blended qty, however many automations have traded it (see
+// engine.exitableSymbols' own doc comment). That's the right model for the
+// exposure/correlation/volatility/budget checks in validateIncrease, which
+// are about how much risk the WHOLE account is carrying and must see every
+// automation's contribution. It is the WRONG number for deciding whether
+// THIS signal is even a buy or a sell, or how much to sell: comparing this
+// automation's own target weight against a position inflated by another
+// automation's shares can flip a genuine "add to my own position" signal
+// into a spurious "sell" one, and -- the reported symptom this exists to
+// fix -- can size an exit larger than what this automation ever bought,
+// closing out shares a different automation is still holding. See
+// Validate's use of this vs currentNotional for exactly where each belongs.
+func automationNotional(req EvalRequest) float64 {
+	lot, ok := HeldLots(req.Automation.ID)[req.Signal.Symbol]
+	if !ok {
+		return 0
+	}
+	return lot.Qty * PriceFor(req)
+}
+
 func sectorNotionalHeld(req EvalRequest, universe []marketdata.Symbol, sector string) float64 {
 	bySymbol := map[string]string{}
 	for _, s := range universe {

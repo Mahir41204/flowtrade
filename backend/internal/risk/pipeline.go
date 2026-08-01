@@ -43,26 +43,38 @@ func Validate(req EvalRequest, universe []marketdata.Symbol) Decision {
 			Stages: []StageResult{{Stage: "price_check", Status: "reject", Reason: "No price available"}}})
 	}
 
-	currentHeld := currentNotional(req)
+	// The buy-vs-sell direction decision compares this automation's own
+	// target weight against what IT holds (automationNotional), not the
+	// blended position -- see that function's doc comment. validateIncrease
+	// below still gets the blended figure, because its own exposure/
+	// correlation/volatility/budget checks are correctly account-wide.
+	ownHeld := automationNotional(req)
+	blendedHeld := currentNotional(req)
 	proposedTotal := req.Signal.PreliminaryWeight * req.Automation.Capital
-	delta := proposedTotal - currentHeld
+	delta := proposedTotal - ownHeld
 	epsilon := req.Automation.Capital * reduceEpsilonFraction
 
 	if delta < -epsilon {
-		return validateReduce(req, price, currentHeld, proposedTotal)
+		return validateReduce(req, price, ownHeld, proposedTotal)
 	}
 	if delta <= epsilon {
 		// Already at target -- a legitimate no-op, not a rejection.
 		stages := []StageResult{{Stage: "no_action", Status: "pass", Reason: "Already at target weight"}}
 		return auditAndReturn(req, Decision{Approved: true, FinalSide: "", FinalQty: 0, Reason: "No change needed", Stages: stages})
 	}
-	return validateIncrease(req, universe, price, currentHeld, epsilon)
+	return validateIncrease(req, universe, price, blendedHeld, epsilon)
 }
 
 // validateReduce handles sell/exit signals: only the kill switch (a true
 // stop-everything control) can block reducing risk. Suspension, exposure,
 // correlation, volatility, and risk-budget checks are skipped entirely --
 // they exist to stop risk from growing, not to trap a user in a position.
+//
+// currentHeld here is this automation's OWN notional (automationNotional),
+// not the symbol's blended position -- see Validate. The qty cap below
+// mirrors that: it's bounded by this automation's own reconstructed lot
+// (HeldLots), never by the shared Position row, so an exit can never sell
+// shares a different automation bought into the same symbol.
 func validateReduce(req EvalRequest, price, currentHeld, proposedTotal float64) Decision {
 	var stages []StageResult
 	if blocked, reason := CheckKillSwitch(req.RiskSettings); blocked {
@@ -73,8 +85,8 @@ func validateReduce(req EvalRequest, price, currentHeld, proposedTotal float64) 
 
 	reduceNotional := currentHeld - proposedTotal
 	held := 0.0
-	if pos, ok := req.CurrentPositions[req.Signal.Symbol]; ok {
-		held = pos.Qty
+	if lot, ok := HeldLots(req.Automation.ID)[req.Signal.Symbol]; ok {
+		held = lot.Qty
 	}
 	// Whole shares, capped at the holding -- see RoundSellQty, which also
 	// handles a full exit of a legacy fractional position exactly rather than
