@@ -96,6 +96,7 @@ func TestManualTradingBlockedRestrictionBlocksBuyNotSell(t *testing.T) {
 }
 
 func TestImposeRestrictionRejectsDuplicateActiveKind(t *testing.T) {
+	testutil.RequireDB(t)
 	r := testutil.NewRouter()
 	tokenAdmin, _ := adminTokenFor(t, r, "restrict-dup-admin-"+uuid.NewString()[:8]+"@example.com")
 	_, userID := testutil.RegisterAndLogin(t, r, "restrict-dup-user-"+uuid.NewString()[:8]+"@example.com", "correct-horse-battery-staple")
@@ -114,6 +115,7 @@ func TestImposeRestrictionRejectsDuplicateActiveKind(t *testing.T) {
 }
 
 func TestLiftRestrictionRejectsAlreadyLifted(t *testing.T) {
+	testutil.RequireDB(t)
 	r := testutil.NewRouter()
 	tokenAdmin, _ := adminTokenFor(t, r, "restrict-relift-admin-"+uuid.NewString()[:8]+"@example.com")
 	_, userID := testutil.RegisterAndLogin(t, r, "restrict-relift-user-"+uuid.NewString()[:8]+"@example.com", "correct-horse-battery-staple")
@@ -187,6 +189,7 @@ func TestPerUserHaltOnlyAffectsThatUser(t *testing.T) {
 }
 
 func TestAlertAcknowledgeFlow(t *testing.T) {
+	testutil.RequireDB(t)
 	r := testutil.NewRouter()
 	tokenAdmin, _ := adminTokenFor(t, r, "alert-ack-admin-"+uuid.NewString()[:8]+"@example.com")
 
@@ -319,6 +322,7 @@ func TestDrawdownAutoSuspendRaisesAnOpsAlert(t *testing.T) {
 }
 
 func TestRestrictionAndAlertRoutesRequireAdmin(t *testing.T) {
+	testutil.RequireDB(t)
 	r := testutil.NewRouter()
 	token, userID := testutil.RegisterAndLogin(t, r, "restrict-noadmin-"+uuid.NewString()[:8]+"@example.com", "correct-horse-battery-staple")
 
@@ -348,6 +352,7 @@ func TestRestrictionAndAlertRoutesRequireAdmin(t *testing.T) {
 // this test process, since main.go's scheduler is never started here), so
 // this stays fast regardless of how long a real sweep would take.
 func TestRecomputeBacktestsAcceptsAndReturnsImmediately(t *testing.T) {
+	testutil.RequireDB(t)
 	r := testutil.NewRouter()
 	tokenAdmin, _ := adminTokenFor(t, r, "backtest-recompute-admin-"+uuid.NewString()[:8]+"@example.com")
 

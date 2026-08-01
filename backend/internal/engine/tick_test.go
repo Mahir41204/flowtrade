@@ -1,18 +1,16 @@
 package engine
 
 import (
-	"os"
 	"testing"
 	"time"
 
 	"flowtrade/internal/database"
 	"flowtrade/internal/models"
+	"flowtrade/internal/testdb"
 
 	"github.com/google/uuid"
 	"go.uber.org/zap"
-	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
-	"gorm.io/gorm/logger"
 )
 
 // requireTestDB connects to TEST_DATABASE_URL and points database.DB at it,
@@ -21,21 +19,10 @@ import (
 // package's router.go pulls in internal/api, which imports internal/engine
 // (see api/handlers/backtest.go's ResolveUniverse use) -- an internal test
 // file (package engine, not engine_test) importing anything that imports
-// engine back is a real import cycle, not just a style question. This
-// duplicates only the handful of lines actually needed.
+// engine back is a real import cycle, not just a style question.
 func requireTestDB(t *testing.T) *gorm.DB {
 	t.Helper()
-	dsn := os.Getenv("TEST_DATABASE_URL")
-	if dsn == "" {
-		t.Skip("TEST_DATABASE_URL is not set -- skipping DB-backed engine test")
-	}
-	db, err := gorm.Open(postgres.Open(dsn), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
-	if err != nil {
-		t.Fatalf("failed to connect to TEST_DATABASE_URL: %v", err)
-	}
-	if err := models.Migrate(db); err != nil {
-		t.Fatalf("failed to migrate test database: %v", err)
-	}
+	db := testdb.RequireDB(t, "engine")
 	database.DB = db
 	return db
 }

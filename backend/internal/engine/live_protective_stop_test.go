@@ -3,18 +3,16 @@ package engine
 import (
 	"context"
 	"errors"
-	"os"
 	"testing"
 
 	"flowtrade/internal/broker"
 	"flowtrade/internal/database"
 	"flowtrade/internal/models"
+	"flowtrade/internal/testdb"
 
 	"github.com/google/uuid"
 	"go.uber.org/zap"
-	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
-	"gorm.io/gorm/logger"
 )
 
 // requireEngineTestDB is a minimal, local stand-in for test/testutil.RequireDB
@@ -23,17 +21,7 @@ import (
 // engine_test) to reach LiveRuntime's unexported cancelProtectiveStop.
 func requireEngineTestDB(t *testing.T) *gorm.DB {
 	t.Helper()
-	dsn := os.Getenv("TEST_DATABASE_URL")
-	if dsn == "" {
-		t.Skip("TEST_DATABASE_URL is not set -- skipping")
-	}
-	db, err := gorm.Open(postgres.Open(dsn), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
-	if err != nil {
-		t.Fatalf("failed to connect to TEST_DATABASE_URL: %v", err)
-	}
-	if err := models.Migrate(db); err != nil {
-		t.Fatalf("failed to migrate test database: %v", err)
-	}
+	db := testdb.RequireDB(t, "engine")
 	database.DB = db
 	return db
 }

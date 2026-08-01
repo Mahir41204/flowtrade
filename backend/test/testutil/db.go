@@ -16,12 +16,11 @@ import (
 	"flowtrade/internal/database"
 	"flowtrade/internal/livemarket"
 	"flowtrade/internal/models"
+	"flowtrade/internal/testdb"
 
 	"github.com/google/uuid"
-	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
-	"gorm.io/gorm/logger"
 )
 
 // RequireDB connects to TEST_DATABASE_URL, migrates the schema, and returns
@@ -42,16 +41,7 @@ func RequireDB(t *testing.T) *gorm.DB {
 			"Run `docker compose up -d postgres` and set TEST_DATABASE_URL to run these; see backend/test/README.md.")
 	}
 
-	db, err := gorm.Open(postgres.Open(dsn), &gorm.Config{
-		Logger: logger.Default.LogMode(logger.Silent),
-	})
-	if err != nil {
-		t.Fatalf("failed to connect to TEST_DATABASE_URL: %v", err)
-	}
-
-	if err := models.Migrate(db); err != nil {
-		t.Fatalf("failed to migrate test database: %v", err)
-	}
+	db := testdb.RequireDB(t, "integration")
 
 	database.DB = db
 	if config.AppConfig.JWTSecret == "" {

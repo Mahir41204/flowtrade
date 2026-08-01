@@ -6,13 +6,14 @@
   "type": "module",
   "scripts": {
     "dev": "vite dev",
+    "generate-routes": "node ./scripts/generate-route-tree.mjs",
     "build": "vite build",
     "build:dev": "vite build --mode development",
     "preview": "vite preview",
     "lint": "eslint .",
     "format": "prettier --write .",
-    "typecheck": "tsc --noEmit",
-    "test": "vitest run",
+    "typecheck": "npm run generate-routes && tsc --noEmit",
+    "test": "npm run generate-routes && vitest run",
     "test:watch": "vitest"
   },
   "dependencies": {
