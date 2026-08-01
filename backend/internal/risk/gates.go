@@ -46,8 +46,16 @@ func automationDrawdownPct(automationID uuid.UUID, capital float64, priceOf func
 		return 0, 0
 	}
 
+	// Column is "pn_l", not "pnl": GORM's default namer splits models.Trade's
+	// PnL field on the lowercase-to-uppercase transition inside the word
+	// (Pn|L), same as it would for any other embedded-capital acronym. This
+	// silently broke automatic drawdown suspension entirely -- Select on a
+	// nonexistent "pnl" column makes the query error, and this call site
+	// never checked it, so `trades` was always empty and dd was always 0,
+	// with no automation ever auto-suspending regardless of real losses.
+	// Confirmed against the actual schema: `\d trades` shows `pn_l`.
 	var trades []models.Trade
-	database.DB.Select("pnl", "executed_at").
+	database.DB.Select("pn_l", "executed_at").
 		Where("automation_id = ?", automationID).
 		Order("executed_at asc").Find(&trades)
 
@@ -121,7 +129,7 @@ func CheckAndUpdateSuspension(auto models.Automation, rs models.RiskSetting, pri
 		"drawdownPct":  dd,
 		"thresholdPct": threshold,
 	})
-	database.DB.Create(&models.RiskEvent{
+	event := models.RiskEvent{
 		ID:            uuid.New(),
 		UserID:        auto.UserID,
 		AutomationID:  &auto.ID,
@@ -132,8 +140,24 @@ func CheckAndUpdateSuspension(auto models.Automation, rs models.RiskSetting, pri
 		Decision:      "suspended",
 		Reason:        reason,
 		Payload:       string(payload),
-	})
+	}
+	database.DB.Create(&event)
 	notify.Create(auto.UserID, "strategy_paused", "Automation paused automatically", reason, "")
+
+	// Promoted to an OpsAlert -- the only current source of severity
+	// "critical" -- so it surfaces on the admin Alerts tab needing
+	// acknowledgment, not just buried in the high-volume risk_events log
+	// every routine decision also writes to. See models.OpsAlert's own doc
+	// comment for why the two are kept separate.
+	database.DB.Create(&models.OpsAlert{
+		ID:          uuid.New(),
+		Severity:    models.AlertSeverityCritical,
+		Source:      models.AlertSourceRiskEngine,
+		Title:       "Automation auto-suspended on drawdown breach",
+		Body:        reason,
+		UserID:      &auto.UserID,
+		RiskEventID: &event.ID,
+	})
 
 	return true, reason
 }

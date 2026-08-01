@@ -8,7 +8,17 @@ import type { AdminUserSummary } from "@/lib/api/types";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { ArrowLeft, ShieldOff, ShieldCheck, Search, Flame } from "lucide-react";
+import {
+  ArrowLeft,
+  ShieldOff,
+  ShieldCheck,
+  Search,
+  Flame,
+  Bell,
+  BellOff,
+  Pause,
+  Play,
+} from "lucide-react";
 import { inr, relTime } from "@/lib/format";
 import { toast } from "sonner";
 
@@ -58,6 +68,42 @@ function Admin() {
     enabled: isAdmin,
   });
 
+  // ---- Alerts (SPEC.md's Phase 1 "basic incident/alert flow") -----------
+  const [alertFilter, setAlertFilter] = useState<"unacknowledged" | "all">("unacknowledged");
+  const { data: alerts } = useQuery({
+    queryKey: ["adm-alerts", alertFilter],
+    queryFn: () => adminApi.alerts(alertFilter === "unacknowledged"),
+    enabled: isAdmin,
+    refetchInterval: 30_000,
+  });
+  const { data: unacknowledgedAlerts } = useQuery({
+    queryKey: ["adm-alerts", "unacknowledged"],
+    queryFn: () => adminApi.alerts(true),
+    enabled: isAdmin,
+    refetchInterval: 30_000,
+  });
+
+  async function acknowledgeAlert(id: string) {
+    const note = window.prompt("Optional note (what was done about this):") ?? "";
+    try {
+      await adminApi.acknowledgeAlert(id, note);
+      qc.invalidateQueries({ queryKey: ["adm-alerts"] });
+      toast.success("Alert acknowledged");
+    } catch (err) {
+      toast.error(err instanceof ApiError ? err.message : "Failed to acknowledge alert");
+    }
+  }
+
+  async function raiseTestAlert() {
+    try {
+      await adminApi.raiseTestAlert();
+      qc.invalidateQueries({ queryKey: ["adm-alerts"] });
+      toast.success("Test alert raised");
+    } catch (err) {
+      toast.error(err instanceof ApiError ? err.message : "Failed to raise test alert");
+    }
+  }
+
   // ---- Customer lookup (see AdminHandler.SearchUsers) --------------------
   // Previously there was no way for an admin to find a userId at all short
   // of querying the database directly, which made FlattenAll below --
@@ -96,6 +142,76 @@ function Admin() {
     queryFn: () => adminApi.brokers(selectedUser!.id),
     enabled: isAdmin && !!selectedUser,
   });
+  const { data: customerRestrictions } = useQuery({
+    queryKey: ["adm-restrictions", selectedUser?.id],
+    queryFn: () => adminApi.userRestrictions(selectedUser!.id),
+    enabled: isAdmin && !!selectedUser,
+  });
+  const activeRestrictionKinds = new Set(
+    (customerRestrictions ?? []).filter((r) => !r.lifted_at).map((r) => r.kind),
+  );
+  const [restrictionKind, setRestrictionKind] = useState("manual_trading_blocked");
+  const [restrictionReason, setRestrictionReason] = useState("");
+  const [imposingRestriction, setImposingRestriction] = useState(false);
+  const [haltingUser, setHaltingUser] = useState(false);
+
+  async function imposeRestriction() {
+    if (!selectedUser) return;
+    if (!restrictionReason.trim()) {
+      toast.error("A reason is required -- it's shown to the user and kept on record");
+      return;
+    }
+    setImposingRestriction(true);
+    try {
+      await adminApi.imposeRestriction(selectedUser.id, restrictionKind, restrictionReason.trim());
+      qc.invalidateQueries({ queryKey: ["adm-restrictions", selectedUser.id] });
+      setRestrictionReason("");
+      toast.success("Restriction imposed");
+    } catch (err) {
+      toast.error(err instanceof ApiError ? err.message : "Failed to impose restriction");
+    } finally {
+      setImposingRestriction(false);
+    }
+  }
+
+  async function liftRestriction(id: string) {
+    if (!selectedUser) return;
+    try {
+      await adminApi.liftRestriction(id);
+      qc.invalidateQueries({ queryKey: ["adm-restrictions", selectedUser.id] });
+      toast.success("Restriction lifted");
+    } catch (err) {
+      toast.error(err instanceof ApiError ? err.message : "Failed to lift restriction");
+    }
+  }
+
+  async function haltThisUser() {
+    if (!selectedUser) return;
+    setHaltingUser(true);
+    try {
+      const res = await adminApi.haltUser(selectedUser.id);
+      qc.invalidateQueries({ queryKey: ["adm-automations", selectedUser.id] });
+      toast.success(`${res.paused} automation(s) paused for this user`);
+    } catch (err) {
+      toast.error(err instanceof ApiError ? err.message : "Failed to halt this user's automations");
+    } finally {
+      setHaltingUser(false);
+    }
+  }
+
+  async function resumeThisUser() {
+    if (!selectedUser) return;
+    setHaltingUser(true);
+    try {
+      const res = await adminApi.resumeUser(selectedUser.id);
+      qc.invalidateQueries({ queryKey: ["adm-automations", selectedUser.id] });
+      toast.success(`${res.resumed} automation(s) resumed for this user`);
+    } catch (err) {
+      toast.error(err instanceof ApiError ? err.message : "Failed to resume this user's automations");
+    } finally {
+      setHaltingUser(false);
+    }
+  }
 
   const flattenPhrase = "FLATTEN ALL POSITIONS";
   async function flattenAll() {
@@ -252,6 +368,12 @@ function Admin() {
             <TabsTrigger value="risk">Risk events</TabsTrigger>
             <TabsTrigger value="kyc">
               KYC{kycQueue && kycQueue.length > 0 ? ` (${kycQueue.length})` : ""}
+            </TabsTrigger>
+            <TabsTrigger value="alerts">
+              Alerts
+              {unacknowledgedAlerts && unacknowledgedAlerts.length > 0
+                ? ` (${unacknowledgedAlerts.length})`
+                : ""}
             </TabsTrigger>
             <TabsTrigger value="customers">Customers</TabsTrigger>
             <TabsTrigger value="system">System</TabsTrigger>
@@ -414,6 +536,75 @@ function Admin() {
               <div className="p-6 text-sm text-muted-foreground">No KYC submissions pending review.</div>
             )}
           </TabsContent>
+          <TabsContent value="alerts" className="mt-4 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-card p-4">
+              <div className="flex gap-2">
+                <Button
+                  size="sm"
+                  variant={alertFilter === "unacknowledged" ? "default" : "outline"}
+                  onClick={() => setAlertFilter("unacknowledged")}
+                >
+                  Unacknowledged
+                </Button>
+                <Button
+                  size="sm"
+                  variant={alertFilter === "all" ? "default" : "outline"}
+                  onClick={() => setAlertFilter("all")}
+                >
+                  All
+                </Button>
+              </div>
+              <Button size="sm" variant="outline" onClick={raiseTestAlert}>
+                <Bell className="mr-1 h-3.5 w-3.5" /> Raise test alert
+              </Button>
+            </div>
+            <div className="rounded-xl border border-border bg-card">
+              {(alerts ?? []).length > 0 ? (
+                <ul className="divide-y divide-border">
+                  {(alerts ?? []).map((a) => (
+                    <li key={a.id} className="flex items-start justify-between gap-4 p-4 text-sm">
+                      <div className="min-w-0">
+                        <p className="flex items-center gap-2">
+                          <span
+                            className={`rounded px-2 py-0.5 text-[10px] uppercase ${
+                              a.severity === "critical"
+                                ? "bg-destructive/15 text-destructive"
+                                : a.severity === "warning"
+                                  ? "bg-warning/15 text-warning"
+                                  : "bg-muted text-muted-foreground"
+                            }`}
+                          >
+                            {a.severity}
+                          </span>
+                          <span className="font-medium">{a.title}</span>
+                        </p>
+                        <p className="mt-1 text-xs text-muted-foreground">{a.body}</p>
+                        <p className="mt-1 text-[10px] text-muted-foreground">
+                          {a.source} · {relTime(a.created_at)}
+                          {a.acknowledged_at && (
+                            <>
+                              {" "}
+                              · acknowledged {relTime(a.acknowledged_at)}
+                              {a.acknowledged_note ? `: "${a.acknowledged_note}"` : ""}
+                            </>
+                          )}
+                        </p>
+                      </div>
+                      {!a.acknowledged_at && (
+                        <Button size="sm" variant="outline" className="shrink-0" onClick={() => acknowledgeAlert(a.id)}>
+                          <BellOff className="mr-1 h-3.5 w-3.5" /> Acknowledge
+                        </Button>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <div className="p-6 text-sm text-muted-foreground">
+                  {alertFilter === "unacknowledged" ? "Nothing needs attention." : "No alerts yet."}
+                </div>
+              )}
+            </div>
+          </TabsContent>
           <TabsContent value="customers" className="mt-4 space-y-4">
             <div className="rounded-xl border border-border bg-card p-4">
               <div className="relative">
@@ -566,6 +757,95 @@ function Admin() {
                     ) : (
                       <p className="p-4 text-xs text-muted-foreground">No risk events.</p>
                     )}
+                  </div>
+                </div>
+
+                <div className="rounded-xl border border-warning/40 bg-warning/5 p-4">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <p className="text-sm font-medium text-warning">Automations (this user)</p>
+                      <p className="mt-1 text-xs text-muted-foreground">
+                        Pauses every running/suspended automation for just this account, without
+                        stopping the platform for anyone else. Mirrors the platform-wide halt
+                        above, scoped to one user.
+                      </p>
+                    </div>
+                    <div className="flex shrink-0 gap-2">
+                      <Button size="sm" variant="outline" disabled={haltingUser} onClick={resumeThisUser}>
+                        <Play className="mr-1 h-3.5 w-3.5" /> Resume
+                      </Button>
+                      <Button size="sm" variant="destructive" disabled={haltingUser} onClick={haltThisUser}>
+                        <Pause className="mr-1 h-3.5 w-3.5" /> Halt
+                      </Button>
+                    </div>
+                  </div>
+
+                  <div className="mt-4 border-t border-warning/20 pt-4">
+                    <p className="text-sm font-medium text-warning">Restrictions</p>
+                    <p className="mt-1 text-xs text-muted-foreground">
+                      Narrower than halting: each kind blocks one specific NEW action while
+                      leaving everything else (existing automations, existing positions) alone.
+                      Reducing risk is never restricted -- selling out of a position always works.
+                    </p>
+
+                    {(customerRestrictions ?? []).length > 0 && (
+                      <ul className="mt-3 divide-y divide-border rounded-md border border-border bg-card">
+                        {(customerRestrictions ?? []).map((r) => (
+                          <li key={r.id} className="flex items-center justify-between gap-3 p-3 text-sm">
+                            <div className="min-w-0">
+                              <p className="font-medium">
+                                {r.kind === "manual_trading_blocked"
+                                  ? "Manual buy orders blocked"
+                                  : "New automation deployments blocked"}
+                                {r.lifted_at && (
+                                  <span className="ml-2 text-xs uppercase text-muted-foreground">
+                                    lifted
+                                  </span>
+                                )}
+                              </p>
+                              <p className="truncate text-xs text-muted-foreground">
+                                {r.reason} · imposed {relTime(r.imposed_at)}
+                                {r.lifted_at ? ` · lifted ${relTime(r.lifted_at)}` : ""}
+                              </p>
+                            </div>
+                            {!r.lifted_at && (
+                              <Button size="sm" variant="outline" className="shrink-0" onClick={() => liftRestriction(r.id)}>
+                                Lift
+                              </Button>
+                            )}
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+
+                    <div className="mt-3 flex flex-wrap items-center gap-2">
+                      <select
+                        value={restrictionKind}
+                        onChange={(e) => setRestrictionKind(e.target.value)}
+                        className="rounded-md border border-border bg-surface px-2 py-2 text-sm"
+                      >
+                        <option value="manual_trading_blocked" disabled={activeRestrictionKinds.has("manual_trading_blocked")}>
+                          Block manual buy orders
+                        </option>
+                        <option value="deployments_blocked" disabled={activeRestrictionKinds.has("deployments_blocked")}>
+                          Block new automation deployments
+                        </option>
+                      </select>
+                      <Input
+                        value={restrictionReason}
+                        onChange={(e) => setRestrictionReason(e.target.value)}
+                        placeholder="Reason (shown to the user)"
+                        className="max-w-xs"
+                      />
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={imposingRestriction || activeRestrictionKinds.has(restrictionKind)}
+                        onClick={imposeRestriction}
+                      >
+                        Impose
+                      </Button>
+                    </div>
                   </div>
                 </div>
 

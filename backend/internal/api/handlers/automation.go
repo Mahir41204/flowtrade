@@ -108,6 +108,16 @@ func paperTrackRecordAge(userID, strategyID uuid.UUID) (age time.Duration, everP
 func (h *AutomationHandler) Create(c *gin.Context) {
 	userID, _ := c.Get("user_id")
 
+	// Checked before anything else: an admin-imposed deployments_blocked
+	// restriction is a precaution while an account is under review, and
+	// should turn away a new deployment before any other validation runs --
+	// see models.UserRestriction's own doc comment. Automations already
+	// running are never touched by this; only NEW ones are refused.
+	if blocked, reason := activeRestriction(userID.(uuid.UUID), models.RestrictionDeploymentsBlocked); blocked {
+		c.JSON(http.StatusForbidden, gin.H{"error": "New automation deployments are currently restricted on this account: " + reason})
+		return
+	}
+
 	var req CreateAutomationRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})

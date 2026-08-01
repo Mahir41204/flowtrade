@@ -236,6 +236,21 @@ func SetupRoutes(r *gin.Engine) {
 				adminGroup.GET("/system-stats", adminHandler.GetSystemStats)
 				adminGroup.POST("/halt-automations", adminHandler.HaltAutomations)
 				adminGroup.POST("/resume-automations", adminHandler.ResumeAutomations)
+				// Per-user halt/resume -- HaltAutomations/ResumeAutomations
+				// above scoped to one account, for an operator investigating
+				// a single user rather than stopping the whole platform.
+				adminGroup.POST("/users/:userId/halt", adminHandler.HaltUserAutomations)
+				adminGroup.POST("/users/:userId/resume", adminHandler.ResumeUserAutomations)
+				// Restrictions -- narrower than halt/resume, see
+				// models.UserRestriction's own doc comment for what each
+				// kind actually gates.
+				adminGroup.GET("/users/:userId/restrictions", adminHandler.ListUserRestrictions)
+				adminGroup.POST("/users/:userId/restrictions", adminHandler.ImposeRestriction)
+				adminGroup.POST("/restrictions/:id/lift", adminHandler.LiftRestriction)
+				// Alerts -- SPEC.md's Phase 1 "basic incident/alert flow".
+				adminGroup.GET("/alerts", adminHandler.ListAlerts)
+				adminGroup.POST("/alerts/:id/acknowledge", adminHandler.AcknowledgeAlert)
+				adminGroup.POST("/alerts/test", adminHandler.RaiseTestAlert)
 				adminGroup.GET("/kyc", kycHandler.ListKYCSubmissions)
 				adminGroup.POST("/kyc/:userId/decision", kycHandler.ReviewKYC)
 				adminGroup.PATCH("/strategies/:id/sebi-status", adminHandler.UpdateSEBIStatus)

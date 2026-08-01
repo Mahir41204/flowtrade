@@ -37,6 +37,8 @@ import type {
   FlattenResult,
   LivePortfolio,
   TradeStats,
+  OpsAlert,
+  UserRestriction,
 } from "./types";
 
 /** Safely parse a field the Go API sends as a raw JSON string (jsonb columns are typed `string` in Go). */
@@ -550,6 +552,41 @@ export const adminApi = {
   /** Pairs with haltAutomations -- resumes only what the platform-wide halt paused, never an automation a user paused themselves. */
   resumeAutomations: () =>
     apiRequest<{ success: boolean; resumed: number }>("/api/admin/resume-automations", { method: "POST" }),
+  /** HaltAutomations/ResumeAutomations scoped to one user -- see
+   * AdminHandler.HaltUserAutomations. */
+  haltUser: (userId: string) =>
+    apiRequest<{ success: boolean; paused: number }>(`/api/admin/users/${userId}/halt`, {
+      method: "POST",
+    }),
+  resumeUser: (userId: string) =>
+    apiRequest<{ success: boolean; resumed: number }>(`/api/admin/users/${userId}/resume`, {
+      method: "POST",
+    }),
+  /** Full history (active and lifted) for one user -- see
+   * models.UserRestriction's own doc comment for what each kind gates. */
+  userRestrictions: (userId: string) =>
+    apiRequest<UserRestriction[]>(`/api/admin/users/${userId}/restrictions`),
+  imposeRestriction: (userId: string, kind: string, reason: string) =>
+    apiRequest<UserRestriction>(`/api/admin/users/${userId}/restrictions`, {
+      method: "POST",
+      body: { kind, reason },
+    }),
+  liftRestriction: (id: string) =>
+    apiRequest<UserRestriction>(`/api/admin/restrictions/${id}/lift`, { method: "POST" }),
+  /** SPEC.md's Phase 1 "basic incident/alert flow". Omit unacknowledgedOnly
+   * to see everything, acknowledged history included. */
+  alerts: (unacknowledgedOnly?: boolean) =>
+    apiRequest<OpsAlert[]>("/api/admin/alerts", {
+      query: unacknowledgedOnly ? { unacknowledged: "true" } : undefined,
+    }),
+  acknowledgeAlert: (id: string, note?: string) =>
+    apiRequest<OpsAlert>(`/api/admin/alerts/${id}/acknowledge`, {
+      method: "POST",
+      body: { note: note ?? "" },
+    }),
+  /** Raises a synthetic alert with no real operational meaning -- the
+   * deliberate way to verify the alert + acknowledgment flow end to end. */
+  raiseTestAlert: () => apiRequest<OpsAlert>("/api/admin/alerts/test", { method: "POST" }),
 };
 
 export const marketApi = {

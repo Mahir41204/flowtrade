@@ -748,6 +748,82 @@ type RiskEvent struct {
 	CreatedAt     time.Time  `gorm:"default:now();not null;index:idx_riskevent_user_created" json:"created_at"`
 }
 
+// OpsAlert is an admin-facing operational alert requiring human attention --
+// deliberately distinct from RiskEvent, which logs every single risk
+// decision (thousands of routine approvals/rejections a day). An OpsAlert is
+// raised only when something needs a person to look at it: a RiskEvent
+// severe enough to warrant escalation (see gates.go's drawdown auto-suspend,
+// the one place that currently raises severity "critical"), or a manually
+// raised test alert used to verify this flow actually works end to end.
+type OpsAlert struct {
+	ID uuid.UUID `gorm:"type:uuid;primaryKey;default:gen_random_uuid()" json:"id"`
+	// Severity: info | warning | critical. Kept as free text like
+	// RiskEvent.Severity rather than a native enum, per CLAUDE.md's
+	// online-migration-safe convention for this kind of column.
+	Severity string `gorm:"type:text;not null;default:'info'" json:"severity"`
+	// Source: risk_engine | manual_test -- where this alert came from, so the
+	// admin UI can label it honestly and a future source can be added without
+	// changing the shape.
+	Source string `gorm:"type:text;not null" json:"source"`
+	Title  string `gorm:"type:text;not null" json:"title"`
+	Body   string `gorm:"type:text;not null" json:"body"`
+	// UserID is nil for a platform-wide alert (e.g. a manually raised test
+	// alert isn't about any one customer).
+	UserID      *uuid.UUID `gorm:"type:uuid;index" json:"user_id"`
+	RiskEventID *uuid.UUID `gorm:"type:uuid" json:"risk_event_id"`
+	CreatedAt   time.Time  `gorm:"default:now();not null;index:idx_opsalert_created" json:"created_at"`
+	// Acknowledged* stay nil/empty until an admin acts (see
+	// handlers.AdminHandler.AcknowledgeAlert). Mutated in place, like
+	// Strategy.SEBIRegistrationStatus -- this is operational status, not a
+	// financial or audit record, so CLAUDE.md's append-only rule doesn't
+	// apply; the change itself is still recorded separately in the
+	// immutable audit log.
+	AcknowledgedBy   *uuid.UUID `gorm:"type:uuid" json:"acknowledged_by"`
+	AcknowledgedAt   *time.Time `json:"acknowledged_at"`
+	AcknowledgedNote string     `gorm:"type:text" json:"acknowledged_note"`
+}
+
+const (
+	AlertSeverityInfo     = "info"
+	AlertSeverityWarning  = "warning"
+	AlertSeverityCritical = "critical"
+
+	AlertSourceRiskEngine = "risk_engine"
+	AlertSourceManualTest = "manual_test"
+)
+
+// UserRestriction is an admin-imposed limit on one user's account, narrower
+// than pausing their automations (see AdminHandler.HaltUserAutomations):
+// each Kind maps to exactly one enforcement point, so what a restriction
+// actually does is never ambiguous. Modeled as a log (ImposedAt/LiftedAt)
+// rather than a boolean flag on User/Profile so a lifted restriction's
+// history survives -- "was this account ever restricted, by whom, and why"
+// has to stay answerable after the fact, the same reasoning behind every
+// other admin action this codebase now audits.
+//
+// Both kinds are increase-only gates, deliberately mirroring the Risk
+// Engine's own "reducing risk is never blocked" philosophy (see
+// risk/pipeline.go's doc comment): ManualTradingBlocked stops NEW manual buy
+// orders but not sells, and DeploymentsBlocked stops NEW automations but
+// never touches ones already running. A restriction is a precaution while
+// something is reviewed, not a trap that strands a user's existing
+// position or automation.
+type UserRestriction struct {
+	ID        uuid.UUID  `gorm:"type:uuid;primaryKey;default:gen_random_uuid()" json:"id"`
+	UserID    uuid.UUID  `gorm:"type:uuid;not null;index:idx_restriction_user_active" json:"user_id"`
+	Kind      string     `gorm:"type:text;not null" json:"kind"`
+	Reason    string     `gorm:"type:text;not null" json:"reason"`
+	ImposedBy uuid.UUID  `gorm:"type:uuid;not null" json:"imposed_by"`
+	ImposedAt time.Time  `gorm:"default:now();not null" json:"imposed_at"`
+	LiftedBy  *uuid.UUID `gorm:"type:uuid" json:"lifted_by"`
+	LiftedAt  *time.Time `json:"lifted_at"`
+}
+
+const (
+	RestrictionManualTradingBlocked = "manual_trading_blocked"
+	RestrictionDeploymentsBlocked   = "deployments_blocked"
+)
+
 type RiskSetting struct {
 	UserID                        uuid.UUID `gorm:"type:uuid;primaryKey" json:"user_id"`
 	RiskProfile                   string    `gorm:"type:text;default:'balanced';not null" json:"risk_profile"`
@@ -848,6 +924,8 @@ func Migrate(db *gorm.DB) error {
 		&Trade{},
 		&Notification{},
 		&RiskEvent{},
+		&OpsAlert{},
+		&UserRestriction{},
 		&RiskSetting{},
 		&PortfolioHistory{},
 		&WatchlistItem{},

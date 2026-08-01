@@ -137,6 +137,17 @@ func (h *ManualTradeHandler) Place(c *gin.Context) {
 		return
 	}
 
+	// manual_trading_blocked is a buy-side-only gate, same "reducing risk is
+	// never blocked" reasoning as everywhere else in this codebase -- an
+	// account under review can still exit a position, just not open a new
+	// one. See models.UserRestriction's own doc comment.
+	if req.Side == "buy" {
+		if blocked, reason := activeRestriction(userID, models.RestrictionManualTradingBlocked); blocked {
+			c.JSON(http.StatusForbidden, gin.H{"error": "Manual buy orders are currently restricted on this account: " + reason})
+			return
+		}
+	}
+
 	if _, ok := marketdata.SymbolMap[req.Symbol]; !ok {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "unknown symbol"})
 		return

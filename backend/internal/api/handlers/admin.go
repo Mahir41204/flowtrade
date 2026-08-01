@@ -322,6 +322,288 @@ func (h *AdminHandler) ResumeAutomations(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"success": true, "resumed": res.RowsAffected})
 }
 
+// HaltUserAutomations is HaltAutomations scoped to one user -- an operator
+// tool for a single account under review, rather than the platform-wide
+// emergency stop. Same HaltedByAdminAt marker and the same
+// suspended_reason-preserving behavior, just filtered to one user_id.
+func (h *AdminHandler) HaltUserAutomations(c *gin.Context) {
+	userID, err := uuid.Parse(c.Param("userId"))
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid user id"})
+		return
+	}
+
+	res := database.DB.Model(&models.Automation{}).
+		Where("user_id = ? AND status IN ?", userID, []string{models.AutomationRunning, models.AutomationSuspended}).
+		Updates(map[string]any{
+			"status":             models.AutomationPaused,
+			"halted_by_admin_at": time.Now(),
+		})
+	if res.Error != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to halt this user's automations"})
+		return
+	}
+
+	audit.Record(c, audit.Entry{
+		Action: audit.ActionAdminHaltUser, TargetType: "user", TargetID: userID.String(),
+		Summary: fmt.Sprintf("automations halted for user %s: %d paused", userID, res.RowsAffected),
+		After:   map[string]any{"paused_count": res.RowsAffected},
+	})
+
+	if res.RowsAffected > 0 {
+		notify.Create(userID, "automation_paused",
+			"Your automations have been paused by FlowTrade",
+			"An administrator paused your automations. Your positions are untouched. You can resume from the Automations page once the notice is lifted.", "")
+	}
+
+	c.JSON(http.StatusOK, gin.H{"success": true, "paused": res.RowsAffected})
+}
+
+// ResumeUserAutomations reverses HaltUserAutomations: every automation this
+// admin group's own halt paused for this user (marked via HaltedByAdminAt),
+// and only those.
+func (h *AdminHandler) ResumeUserAutomations(c *gin.Context) {
+	userID, err := uuid.Parse(c.Param("userId"))
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid user id"})
+		return
+	}
+
+	res := database.DB.Model(&models.Automation{}).
+		Where("user_id = ? AND status = ? AND halted_by_admin_at IS NOT NULL", userID, models.AutomationPaused).
+		Updates(map[string]any{
+			"status":             models.AutomationRunning,
+			"halted_by_admin_at": nil,
+			"suspended_reason":   "",
+		})
+	if res.Error != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to resume this user's automations"})
+		return
+	}
+
+	audit.Record(c, audit.Entry{
+		Action: audit.ActionAdminResumeUser, TargetType: "user", TargetID: userID.String(),
+		Summary: fmt.Sprintf("automations resumed for user %s: %d resumed", userID, res.RowsAffected),
+		After:   map[string]any{"resumed_count": res.RowsAffected},
+	})
+
+	if res.RowsAffected > 0 {
+		notify.Create(userID, "automation_resumed",
+			"Your automations have been resumed",
+			"An administrator lifted the pause on your automations. They're evaluating again.", "")
+	}
+
+	c.JSON(http.StatusOK, gin.H{"success": true, "resumed": res.RowsAffected})
+}
+
+var validRestrictionKinds = map[string]bool{
+	models.RestrictionManualTradingBlocked: true,
+	models.RestrictionDeploymentsBlocked:   true,
+}
+
+type ImposeRestrictionRequest struct {
+	Kind   string `json:"kind" binding:"required"`
+	Reason string `json:"reason" binding:"required"`
+}
+
+// ListUserRestrictions returns every restriction ever imposed on one user,
+// most recent first -- active ones (LiftedAt nil) and lifted ones alike, so
+// the customer detail screen can show the full history, not just the
+// current state.
+func (h *AdminHandler) ListUserRestrictions(c *gin.Context) {
+	userID, err := uuid.Parse(c.Param("userId"))
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid user id"})
+		return
+	}
+	var rows []models.UserRestriction
+	if err := database.DB.Where("user_id = ?", userID).Order("imposed_at desc").Find(&rows).Error; err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to fetch restrictions"})
+		return
+	}
+	c.JSON(http.StatusOK, rows)
+}
+
+// ImposeRestriction creates a new active restriction on a user's account.
+// Refuses a duplicate active restriction of the same kind rather than
+// creating a second one that a single lift-action couldn't tell apart from
+// the first -- lift the existing one first if the reason has changed.
+func (h *AdminHandler) ImposeRestriction(c *gin.Context) {
+	userID, err := uuid.Parse(c.Param("userId"))
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid user id"})
+		return
+	}
+	var req ImposeRestrictionRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	if !validRestrictionKinds[req.Kind] {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "kind must be \"manual_trading_blocked\" or \"deployments_blocked\""})
+		return
+	}
+	if blocked, _ := activeRestriction(userID, req.Kind); blocked {
+		c.JSON(http.StatusConflict, gin.H{"error": "this user already has an active restriction of this kind -- lift it first to change the reason"})
+		return
+	}
+
+	var actorID uuid.UUID
+	if v, ok := c.Get("user_id"); ok {
+		actorID, _ = v.(uuid.UUID)
+	}
+
+	restriction := models.UserRestriction{
+		ID: uuid.New(), UserID: userID, Kind: req.Kind, Reason: req.Reason,
+		ImposedBy: actorID,
+	}
+	if err := database.DB.Create(&restriction).Error; err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to impose restriction"})
+		return
+	}
+
+	audit.Record(c, audit.Entry{
+		Action: audit.ActionAdminRestrictionImpose, TargetType: "user", TargetID: userID.String(),
+		Summary: fmt.Sprintf("restriction imposed on user %s: %s", userID, req.Kind),
+		After:   map[string]any{"kind": req.Kind, "reason": req.Reason},
+	})
+	notify.Create(userID, "account_restricted",
+		"An account restriction was applied",
+		fmt.Sprintf("%s. Contact support if you believe this is a mistake.", req.Reason), "")
+
+	c.JSON(http.StatusCreated, restriction)
+}
+
+// LiftRestriction reverses one restriction by ID. Idempotent-ish: lifting an
+// already-lifted restriction 404s rather than silently succeeding a second
+// time, since a second lift would overwrite who/when the FIRST lift happened.
+func (h *AdminHandler) LiftRestriction(c *gin.Context) {
+	id, err := uuid.Parse(c.Param("id"))
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid restriction id"})
+		return
+	}
+	var restriction models.UserRestriction
+	if err := database.DB.Where("id = ? AND lifted_at IS NULL", id).First(&restriction).Error; err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "no active restriction with this id"})
+		return
+	}
+
+	var actorID uuid.UUID
+	if v, ok := c.Get("user_id"); ok {
+		actorID, _ = v.(uuid.UUID)
+	}
+	now := time.Now()
+	restriction.LiftedBy = &actorID
+	restriction.LiftedAt = &now
+	if err := database.DB.Save(&restriction).Error; err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to lift restriction"})
+		return
+	}
+
+	audit.Record(c, audit.Entry{
+		Action: audit.ActionAdminRestrictionLift, TargetType: "user", TargetID: restriction.UserID.String(),
+		Summary: fmt.Sprintf("restriction lifted for user %s: %s", restriction.UserID, restriction.Kind),
+		Before:  map[string]any{"kind": restriction.Kind, "reason": restriction.Reason},
+	})
+	notify.Create(restriction.UserID, "account_restriction_lifted",
+		"An account restriction was lifted",
+		fmt.Sprintf("The restriction imposed on %s has been lifted.", restriction.ImposedAt.Format("2 Jan 2006")), "")
+
+	c.JSON(http.StatusOK, restriction)
+}
+
+// ListAlerts backs the admin Alerts tab -- SPEC.md's Phase 1 "basic
+// incident/alert flow". ?unacknowledged=true scopes to alerts still needing
+// action; omitted, returns everything (acknowledged included) so history is
+// still reviewable. Optional ?user_id= scopes to one customer, same
+// convention as every other admin list endpoint.
+func (h *AdminHandler) ListAlerts(c *gin.Context) {
+	query := database.DB.Order("created_at desc").Limit(200)
+	if c.Query("unacknowledged") == "true" {
+		query = query.Where("acknowledged_at IS NULL")
+	}
+	if userID := c.Query("user_id"); userID != "" {
+		query = query.Where("user_id = ?", userID)
+	}
+	var alerts []models.OpsAlert
+	if err := query.Find(&alerts).Error; err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to fetch alerts"})
+		return
+	}
+	c.JSON(http.StatusOK, alerts)
+}
+
+type AcknowledgeAlertRequest struct {
+	Note string `json:"note"`
+}
+
+// AcknowledgeAlert records that an admin has seen and dealt with one alert.
+// Refuses a re-acknowledge of an already-acknowledged alert for the same
+// reason LiftRestriction refuses a double-lift: a second write would
+// overwrite who/when it was FIRST handled.
+func (h *AdminHandler) AcknowledgeAlert(c *gin.Context) {
+	id, err := uuid.Parse(c.Param("id"))
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid alert id"})
+		return
+	}
+	var req AcknowledgeAlertRequest
+	// Note is optional -- ShouldBindJSON on an empty body is fine, only a
+	// malformed one should reject.
+	_ = c.ShouldBindJSON(&req)
+
+	var alert models.OpsAlert
+	if err := database.DB.Where("id = ? AND acknowledged_at IS NULL", id).First(&alert).Error; err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "no unacknowledged alert with this id"})
+		return
+	}
+
+	var actorID uuid.UUID
+	if v, ok := c.Get("user_id"); ok {
+		actorID, _ = v.(uuid.UUID)
+	}
+	now := time.Now()
+	alert.AcknowledgedBy = &actorID
+	alert.AcknowledgedAt = &now
+	alert.AcknowledgedNote = req.Note
+	if err := database.DB.Save(&alert).Error; err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to acknowledge alert"})
+		return
+	}
+
+	audit.Record(c, audit.Entry{
+		Action: audit.ActionAdminAlertAcknowledge, TargetType: "ops_alert", TargetID: alert.ID.String(),
+		Summary: fmt.Sprintf("alert acknowledged: %s", alert.Title),
+		After:   map[string]any{"note": req.Note},
+	})
+
+	c.JSON(http.StatusOK, alert)
+}
+
+// RaiseTestAlert creates a synthetic, platform-wide (UserID nil) alert with
+// no real operational meaning -- the deliberate way to verify the alert +
+// acknowledgment flow actually works end to end, without waiting for a real
+// drawdown breach to test it against.
+func (h *AdminHandler) RaiseTestAlert(c *gin.Context) {
+	alert := models.OpsAlert{
+		ID: uuid.New(), Severity: models.AlertSeverityInfo, Source: models.AlertSourceManualTest,
+		Title: "Test alert",
+		Body:  fmt.Sprintf("Manually raised at %s to verify the alert flow. Safe to acknowledge.", time.Now().Format("15:04:05 MST on 2 Jan 2006")),
+	}
+	if err := database.DB.Create(&alert).Error; err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to raise test alert"})
+		return
+	}
+
+	audit.Record(c, audit.Entry{
+		Action: audit.ActionAdminAlertTestRaised, TargetType: "ops_alert", TargetID: alert.ID.String(),
+		Summary: "test alert raised",
+	})
+
+	c.JSON(http.StatusCreated, alert)
+}
+
 type UpdateSEBIStatusRequest struct {
 	Status string `json:"status" binding:"required,oneof=unregistered pending registered"`
 }

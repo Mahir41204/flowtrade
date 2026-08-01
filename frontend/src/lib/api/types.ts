@@ -512,6 +512,35 @@ export interface AdminUserSummary {
   created_at: string;
 }
 
+/** An operational alert needing admin attention -- distinct from RiskEvent,
+ * which logs every routine risk decision. See models.OpsAlert. */
+export interface OpsAlert {
+  id: string;
+  severity: "info" | "warning" | "critical" | string;
+  source: "risk_engine" | "manual_test" | string;
+  title: string;
+  body: string;
+  user_id: string | null;
+  risk_event_id: string | null;
+  created_at: string;
+  acknowledged_by: string | null;
+  acknowledged_at: string | null;
+  acknowledged_note: string;
+}
+
+/** An admin-imposed restriction on one user's account. See
+ * models.UserRestriction -- each kind is a narrow, increase-only gate. */
+export interface UserRestriction {
+  id: string;
+  user_id: string;
+  kind: "manual_trading_blocked" | "deployments_blocked" | string;
+  reason: string;
+  imposed_by: string;
+  imposed_at: string;
+  lifted_by: string | null;
+  lifted_at: string | null;
+}
+
 /** Response shape of POST /api/admin/users/:userId/flatten -- see
  * FlattenHandler.FlattenAll. Best-effort per broker connection, so a 207 with
  * non-zero errors still returns this same shape. */
