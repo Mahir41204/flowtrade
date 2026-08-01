@@ -1,13 +1,11 @@
 package handlers
 
 import (
-	"encoding/json"
 	"errors"
 	"flowtrade/internal/backtest"
 	"flowtrade/internal/database"
 	"flowtrade/internal/engine"
 	"flowtrade/internal/models"
-	"math"
 	"net/http"
 
 	"github.com/gin-gonic/gin"
@@ -15,13 +13,6 @@ import (
 )
 
 type BacktestHandler struct{}
-
-// defaultWalkForwardWindows splits the available history into this many
-// equal walk-forward slices alongside the full-period aggregate -- see
-// backtest.Config.Windows. 3 is a compromise: with ~14 months of real
-// history (see backtest package doc comment), more windows would leave too
-// few trading days each to mean anything.
-const defaultWalkForwardWindows = 3
 
 // Run triggers a backtest for a strategy and returns the completed result.
 //
@@ -68,20 +59,21 @@ func (h *BacktestHandler) Run(c *gin.Context) {
 	// the user's watchlist/default rule, same as before UniverseMode existed.
 	universe, universeSource := engine.ResolveUniverse(userID.(uuid.UUID), engine.UniverseModeWatchlist, nil)
 
-	result, err := backtest.Run(backtest.Config{
-		EngineKey:          strategy.EngineKey,
-		Capital:            strategy.MinCapital,
-		StrategyConfigJSON: strategy.Config,
-		Windows:            defaultWalkForwardWindows,
-		Universe:           universe,
-	})
-	if err != nil {
-		run := models.BacktestRun{
-			ID: uuid.New(), StrategyID: strategy.ID, RequestedByUserID: userID.(uuid.UUID),
-			Status: "failed", ErrorMessage: err.Error(), Assumptions: "[]",
-		}
-		database.DB.Create(&run)
+	// Strategy.Stats is the PUBLIC marketplace card every user sees. In
+	// addition to the scheduled canonical sweep (backtest.Scheduler), a
+	// user's OWN run updates it too, but only when their resolved universe
+	// happens to equal the full default (an empty/unresolvable watchlist) --
+	// never a narrowed one. Writing a narrowed run there would let any user
+	// redefine the headline CAGR/Sharpe/max-drawdown every other user sees
+	// simply by narrowing their watchlist to three stocks and clicking "Run
+	// backtest" -- cross-tenant data contamination on the numbers people use
+	// to choose what to deploy, and trivially abusable. A narrowed run is
+	// still saved and still shown to the user who ran it, via BacktestRun
+	// history on the strategy detail page; it just never speaks for everyone.
+	updateMarketplace := universeSource == engine.UniverseDefault
 
+	run, windows, err := backtest.RunAndPersist(strategy, userID.(uuid.UUID), "user", universe, updateMarketplace)
+	if err != nil {
 		status := http.StatusInternalServerError
 		// Both of these mean "we can't answer this", not "we broke" -- the
 		// first because the data isn't deep enough yet, the second because
@@ -95,71 +87,12 @@ func (h *BacktestHandler) Run(c *gin.Context) {
 		return
 	}
 
-	assumptionsJSON, _ := json.Marshal(result.Assumptions)
-	run := models.BacktestRun{
-		ID: uuid.New(), StrategyID: strategy.ID, RequestedByUserID: userID.(uuid.UUID),
-		Status: "completed", BarsAvailable: result.BarsAvailable,
-		StartDate: result.Aggregate.Start, EndDate: result.Aggregate.End,
-		CAGRPct: result.Aggregate.CAGRPct, Sharpe: result.Aggregate.Sharpe,
-		MaxDrawdownPct: result.Aggregate.MaxDrawdownPct, WinRatePct: result.Aggregate.WinRatePct,
-		TotalTrades: result.Aggregate.TotalTrades, AvgHoldDays: result.Aggregate.AvgHoldDays,
-		Assumptions: string(assumptionsJSON),
-	}
-
-	if err := database.DB.Create(&run).Error; err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to save backtest run"})
-		return
-	}
-
-	windows := make([]models.BacktestWindowResult, 0, len(result.Windows))
-	for i, w := range result.Windows {
-		row := models.BacktestWindowResult{
-			ID: uuid.New(), BacktestRunID: run.ID, WindowIndex: i,
-			WindowStart: w.Start, WindowEnd: w.End,
-			CAGRPct: w.CAGRPct, Sharpe: w.Sharpe, MaxDrawdownPct: w.MaxDrawdownPct,
-			WinRatePct: w.WinRatePct, TotalTrades: w.TotalTrades, AvgHoldDays: w.AvgHoldDays,
-		}
-		database.DB.Create(&row)
-		windows = append(windows, row)
-	}
-
-	// Strategy.Stats is the PUBLIC marketplace card every user sees, so it is
-	// only written by a CANONICAL run -- one over the full default universe.
-	//
-	// This handler runs the backtest over the caller's own resolved universe,
-	// which is their watchlist when they have one. Writing that result to the
-	// shared strategy row meant any user could redefine the headline
-	// CAGR/Sharpe/max-drawdown every other user saw, simply by narrowing their
-	// watchlist to three stocks and clicking "Run backtest" -- cross-tenant
-	// data contamination on the numbers people use to choose what to deploy,
-	// and trivially abusable. A user's own narrowed run is still saved and
-	// still shown to them, via BacktestRun history on the strategy detail
-	// page; it just no longer speaks for everyone.
-	if universeSource == engine.UniverseDefault {
-		statsPatch := map[string]interface{}{
-			"backtest_status": "completed",
-			"cagr":            round2(result.Aggregate.CAGRPct),
-			"sharpe":          round2(result.Aggregate.Sharpe),
-			"max_dd":          round2(result.Aggregate.MaxDrawdownPct),
-			"win_rate":        round2(result.Aggregate.WinRatePct),
-			"avg_hold_days":   round2(result.Aggregate.AvgHoldDays),
-			"backtest_run_id": run.ID.String(),
-			"universe_size":   len(universe),
-		}
-		statsJSON, _ := json.Marshal(statsPatch)
-		database.DB.Model(&strategy).Update("stats", string(statsJSON))
-	}
-
 	c.JSON(http.StatusCreated, gin.H{
 		"run": run, "windows": windows,
 		"universe_source":     universeSource,
 		"universe_size":       len(universe),
-		"updated_marketplace": universeSource == engine.UniverseDefault,
+		"updated_marketplace": updateMarketplace,
 	})
-}
-
-func round2(f float64) float64 {
-	return math.Round(f*100) / 100
 }
 
 // History returns this strategy's past backtest runs, newest first, each

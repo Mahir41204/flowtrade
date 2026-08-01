@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"flowtrade/internal/audit"
+	"flowtrade/internal/backtest"
 	"flowtrade/internal/config"
 	"flowtrade/internal/database"
 	"flowtrade/internal/models"
@@ -602,6 +603,27 @@ func (h *AdminHandler) RaiseTestAlert(c *gin.Context) {
 	})
 
 	c.JSON(http.StatusCreated, alert)
+}
+
+// RecomputeBacktests triggers the canonical backtest sweep (see
+// backtest.Scheduler) immediately, in the background, rather than waiting
+// for the next scheduled run -- useful right after the tracked universe
+// changes, or to backfill the marketplace the first time this ships.
+//
+// Runs async and returns 202 immediately: 22 strategies backtested over the
+// full ~500-symbol universe with walk-forward windowing is real CPU, easily
+// past a typical HTTP proxy timeout if run synchronously. The sweep raises
+// an OpsAlert on completion (see backtest.Scheduler.sweep) so the admin who
+// triggered it hears back without polling.
+func (h *AdminHandler) RecomputeBacktests(c *gin.Context) {
+	backtest.TriggerNow()
+
+	audit.Record(c, audit.Entry{
+		Action: audit.ActionAdminBacktestRecompute, TargetType: "strategy", TargetID: "all",
+		Summary: "admin triggered an immediate canonical backtest sweep",
+	})
+
+	c.JSON(http.StatusAccepted, gin.H{"success": true, "message": "Backtest sweep started -- an alert will appear on the Alerts tab when it finishes."})
 }
 
 type UpdateSEBIStatusRequest struct {

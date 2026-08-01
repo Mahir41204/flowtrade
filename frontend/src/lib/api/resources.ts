@@ -587,6 +587,13 @@ export const adminApi = {
   /** Raises a synthetic alert with no real operational meaning -- the
    * deliberate way to verify the alert + acknowledgment flow end to end. */
   raiseTestAlert: () => apiRequest<OpsAlert>("/api/admin/alerts/test", { method: "POST" }),
+  /** Refreshes every public strategy's marketplace backtest stats
+   * immediately instead of waiting for the next scheduled sweep -- runs
+   * async server-side; an alert appears on the Alerts tab when it finishes. */
+  recomputeBacktests: () =>
+    apiRequest<{ success: boolean; message: string }>("/api/admin/backtests/recompute", {
+      method: "POST",
+    }),
 };
 
 export const marketApi = {

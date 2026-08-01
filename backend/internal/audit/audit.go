@@ -43,6 +43,7 @@ const (
 	ActionAdminRestrictionLift   = "admin.user.restriction_lifted"
 	ActionAdminAlertAcknowledge  = "admin.alert.acknowledge"
 	ActionAdminAlertTestRaised   = "admin.alert.test_raised"
+	ActionAdminBacktestRecompute = "admin.backtest.recompute"
 	ActionRiskSettingsUpdate     = "risk.settings.update"
 	ActionAutomationCapital      = "automation.capital.update"
 	ActionPortfolioDeposit       = "portfolio.deposit"

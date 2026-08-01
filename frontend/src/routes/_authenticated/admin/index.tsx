@@ -18,6 +18,7 @@ import {
   BellOff,
   Pause,
   Play,
+  RefreshCw,
 } from "lucide-react";
 import { inr, relTime } from "@/lib/format";
 import { toast } from "sonner";
@@ -101,6 +102,19 @@ function Admin() {
       toast.success("Test alert raised");
     } catch (err) {
       toast.error(err instanceof ApiError ? err.message : "Failed to raise test alert");
+    }
+  }
+
+  const [recomputingBacktests, setRecomputingBacktests] = useState(false);
+  async function recomputeBacktests() {
+    setRecomputingBacktests(true);
+    try {
+      const res = await adminApi.recomputeBacktests();
+      toast.success(res.message);
+    } catch (err) {
+      toast.error(err instanceof ApiError ? err.message : "Failed to start backtest sweep");
+    } finally {
+      setRecomputingBacktests(false);
     }
   }
 
@@ -554,9 +568,14 @@ function Admin() {
                   All
                 </Button>
               </div>
-              <Button size="sm" variant="outline" onClick={raiseTestAlert}>
-                <Bell className="mr-1 h-3.5 w-3.5" /> Raise test alert
-              </Button>
+              <div className="flex gap-2">
+                <Button size="sm" variant="outline" disabled={recomputingBacktests} onClick={recomputeBacktests}>
+                  <RefreshCw className="mr-1 h-3.5 w-3.5" /> Recompute all backtests
+                </Button>
+                <Button size="sm" variant="outline" onClick={raiseTestAlert}>
+                  <Bell className="mr-1 h-3.5 w-3.5" /> Raise test alert
+                </Button>
+              </div>
             </div>
             <div className="rounded-xl border border-border bg-card">
               {(alerts ?? []).length > 0 ? (

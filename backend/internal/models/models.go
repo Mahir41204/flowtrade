@@ -595,16 +595,23 @@ type BacktestRun struct {
 	ID                uuid.UUID `gorm:"type:uuid;primaryKey;default:gen_random_uuid()" json:"id"`
 	StrategyID        uuid.UUID `gorm:"type:uuid;not null;index" json:"strategy_id"`
 	RequestedByUserID uuid.UUID `gorm:"type:uuid;not null" json:"requested_by_user_id"`
-	Status            string    `gorm:"type:text;not null" json:"status"` // completed|failed
-	BarsAvailable     int       `gorm:"not null;default:0" json:"bars_available"`
-	StartDate         time.Time `json:"start_date"`
-	EndDate           time.Time `json:"end_date"`
-	CAGRPct           float64   `gorm:"type:numeric" json:"cagr_pct"`
-	Sharpe            float64   `gorm:"type:numeric" json:"sharpe"`
-	MaxDrawdownPct    float64   `gorm:"type:numeric" json:"max_drawdown_pct"`
-	WinRatePct        float64   `gorm:"type:numeric" json:"win_rate_pct"`
-	TotalTrades       int       `gorm:"not null;default:0" json:"total_trades"`
-	AvgHoldDays       float64   `gorm:"type:numeric" json:"avg_hold_days"`
+	// TriggeredBy: "user" | "scheduled" | "admin". RequestedByUserID is the
+	// zero UUID for the latter two -- there's no real requesting user, and
+	// the column stays NOT NULL without a schema change since the Go zero
+	// value is a valid (all-zero), non-NULL uuid. Defaults to 'user' so
+	// every row written before this field existed keeps its true meaning
+	// (they were, in fact, all user-requested).
+	TriggeredBy    string    `gorm:"type:text;default:'user';not null" json:"triggered_by"`
+	Status         string    `gorm:"type:text;not null" json:"status"` // completed|failed
+	BarsAvailable  int       `gorm:"not null;default:0" json:"bars_available"`
+	StartDate      time.Time `json:"start_date"`
+	EndDate        time.Time `json:"end_date"`
+	CAGRPct        float64   `gorm:"type:numeric" json:"cagr_pct"`
+	Sharpe         float64   `gorm:"type:numeric" json:"sharpe"`
+	MaxDrawdownPct float64   `gorm:"type:numeric" json:"max_drawdown_pct"`
+	WinRatePct     float64   `gorm:"type:numeric" json:"win_rate_pct"`
+	TotalTrades    int       `gorm:"not null;default:0" json:"total_trades"`
+	AvgHoldDays    float64   `gorm:"type:numeric" json:"avg_hold_days"`
 	// Assumptions is a jsonb array of plain-English strings describing what
 	// this run does and doesn't model (see backtest.Result.Assumptions) --
 	// carried onto the row so a result viewed later still shows its own
@@ -790,6 +797,7 @@ const (
 
 	AlertSourceRiskEngine = "risk_engine"
 	AlertSourceManualTest = "manual_test"
+	AlertSourceBacktest   = "backtest"
 )
 
 // UserRestriction is an admin-imposed limit on one user's account, narrower

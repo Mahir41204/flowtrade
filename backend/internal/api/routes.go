@@ -251,6 +251,11 @@ func SetupRoutes(r *gin.Engine) {
 				adminGroup.GET("/alerts", adminHandler.ListAlerts)
 				adminGroup.POST("/alerts/:id/acknowledge", adminHandler.AcknowledgeAlert)
 				adminGroup.POST("/alerts/test", adminHandler.RaiseTestAlert)
+				// Backfills/refreshes every marketplace card's backtest stats
+				// immediately instead of waiting for the next scheduled sweep
+				// (see backtest.Scheduler) -- async, see the handler's own doc
+				// comment for why.
+				adminGroup.POST("/backtests/recompute", adminHandler.RecomputeBacktests)
 				adminGroup.GET("/kyc", kycHandler.ListKYCSubmissions)
 				adminGroup.POST("/kyc/:userId/decision", kycHandler.ReviewKYC)
 				adminGroup.PATCH("/strategies/:id/sebi-status", adminHandler.UpdateSEBIStatus)

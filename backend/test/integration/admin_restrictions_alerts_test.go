@@ -332,11 +332,27 @@ func TestRestrictionAndAlertRoutesRequireAdmin(t *testing.T) {
 		{http.MethodPost, "/api/admin/users/" + userID + "/resume", nil},
 		{http.MethodGet, "/api/admin/alerts", nil},
 		{http.MethodPost, "/api/admin/alerts/test", nil},
+		{http.MethodPost, "/api/admin/backtests/recompute", nil},
 	}
 	for _, tc := range cases {
 		w := testutil.DoJSON(t, r, tc.method, tc.path, tc.body, token, nil)
 		if w.Code != http.StatusForbidden {
 			t.Errorf("%s %s as non-admin: status = %d, want 403", tc.method, tc.path, w.Code)
 		}
+	}
+}
+
+// TestRecomputeBacktestsAcceptsAndReturnsImmediately confirms the admin
+// endpoint responds without waiting for an actual sweep to run --
+// backtest.TriggerNow() no-ops safely when no Scheduler is running (true in
+// this test process, since main.go's scheduler is never started here), so
+// this stays fast regardless of how long a real sweep would take.
+func TestRecomputeBacktestsAcceptsAndReturnsImmediately(t *testing.T) {
+	r := testutil.NewRouter()
+	tokenAdmin, _ := adminTokenFor(t, r, "backtest-recompute-admin-"+uuid.NewString()[:8]+"@example.com")
+
+	w := testutil.DoJSON(t, r, http.MethodPost, "/api/admin/backtests/recompute", nil, tokenAdmin, nil)
+	if w.Code != http.StatusAccepted {
+		t.Errorf("recompute backtests: status = %d, want 202, body: %s", w.Code, w.Body.String())
 	}
 }

@@ -10,6 +10,7 @@ import (
 
 	"flowtrade/internal/api"
 	"flowtrade/internal/api/middleware"
+	"flowtrade/internal/backtest"
 	"flowtrade/internal/broker"
 	"flowtrade/internal/broker/motilaloswal"
 	"flowtrade/internal/broker/upstox"
@@ -199,6 +200,14 @@ func main() {
 	reportScheduler := report.NewScheduler(logger)
 	reportScheduler.Start()
 	defer reportScheduler.Stop()
+
+	// 5f. Background canonical backtest sweep (internal/backtest) -- keeps
+	// every public strategy's marketplace CAGR/Sharpe/Max DD current without
+	// depending on some user happening to run a backtest from an empty
+	// watchlist, the only way that number was ever getting set before this.
+	backtestScheduler := backtest.NewScheduler(logger)
+	backtestScheduler.Start()
+	defer backtestScheduler.Stop()
 
 	// 6. Setup Router
 	if config.AppConfig.Environment == "production" {
