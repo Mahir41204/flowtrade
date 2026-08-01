@@ -1,9 +1,10 @@
 import { createFileRoute } from "@tanstack/react-router";
+import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { tradesApi, positionsApi, marketApi, portfoliosApi } from "@/lib/api/resources";
+import { positionsApi, marketApi, portfoliosApi, tradesApi } from "@/lib/api/resources";
 import { useAuthUser } from "@/lib/use-auth";
 import { PageBody, PageHeader, Section, Empty } from "@/components/rf/primitives";
-import { inr, pct } from "@/lib/format";
+import { inr, pct, dateTime } from "@/lib/format";
 import {
   AreaChart,
   Area,
@@ -22,21 +23,45 @@ export const Route = createFileRoute("/_authenticated/app/analytics")({
   component: Analytics,
 });
 
+// Live trading never writes a local Trade/Position row (broker-derived
+// only, see CLAUDE.md) -- there's nothing for this page's queries to read
+// for that mode, so unlike the dashboard's three-way book selector this one
+// only offers the two books this page can actually analyze.
+type AnalyticsMode = "paper" | "live_sim";
+
+// Drawdown reads the same equity-snapshot table the dashboard does, capped
+// at the server's own maximum (roughly 3 months at the engine's 5-minute
+// snapshot cadence -- see portfolio.go's maxHistoryLimit) rather than the
+// dashboard's smaller default window, since this chart's whole purpose is
+// showing the full run, not just a recent slice.
+const DRAWDOWN_HISTORY_LIMIT = 5000;
+
+function monthLabel(key: string): string {
+  const [year, month] = key.split("-").map(Number);
+  return new Date(year, month - 1, 1).toLocaleDateString("en-IN", { month: "short", year: "2-digit" });
+}
+
 function Analytics() {
   const { user } = useAuthUser();
-  const { data: trades } = useQuery({
-    queryKey: ["a-trades", user?.id],
-    queryFn: () => tradesApi.list(),
+  const [mode, setMode] = useState<AnalyticsMode>("paper");
+
+  // Server-computed over the mode's FULL trade history -- never capped like
+  // a raw trade list would be, so win rate/profit factor/monthly P&L cover
+  // every trade since the first automation of this mode was deployed, not
+  // just a recent page of them. See handlers.TradeHandler.GetStats.
+  const { data: stats } = useQuery({
+    queryKey: ["a-trade-stats", user?.id, mode],
+    queryFn: () => tradesApi.stats(mode),
     enabled: !!user,
   });
   const { data: positions } = useQuery({
-    queryKey: ["a-positions", user?.id],
-    queryFn: () => positionsApi.list(),
+    queryKey: ["a-positions", user?.id, mode],
+    queryFn: () => positionsApi.list({ mode }),
     enabled: !!user,
   });
   const { data: history } = useQuery({
-    queryKey: ["a-history", user?.id],
-    queryFn: () => portfoliosApi.history(),
+    queryKey: ["a-history", user?.id, mode],
+    queryFn: () => portfoliosApi.history({ mode, limit: DRAWDOWN_HISTORY_LIMIT }),
     enabled: !!user,
   });
   const symbols = [...new Set((positions ?? []).map((p) => p.symbol))];
@@ -53,40 +78,20 @@ function Analytics() {
     staleTime: 60 * 60_000,
   });
 
-  const t = trades ?? [];
   // Gross profit and gross loss are shown alongside the net rather than
-  // instead of it. Trade.pnl is signed per closing trade, so summing it
-  // already deducts losses -- but "Realized P/L: +₹4,120" alone doesn't say
-  // whether that's ₹4,120 of pure profit or ₹18,000 of wins against ₹13,880
-  // of losses, and those are very different results.
-  const grossProfit = t.reduce((s, x) => (Number(x.pnl) > 0 ? s + Number(x.pnl) : s), 0);
-  const grossLoss = t.reduce((s, x) => (Number(x.pnl) < 0 ? s + Number(x.pnl) : s), 0);
-  const totalPnl = grossProfit + grossLoss;
-  const winners = t.filter((x) => Number(x.pnl) > 0).length;
-  const losers = t.filter((x) => Number(x.pnl) < 0).length;
-  // Gross profit divided by gross loss -- above 1.0 means wins outweigh
-  // losses. Undefined with no losses yet, which reads honestly as "—".
-  const profitFactor = grossLoss < 0 ? grossProfit / Math.abs(grossLoss) : null;
-  const winRate = winners + losers > 0 ? (winners / (winners + losers)) * 100 : 0;
-  const avgWin =
-    winners > 0
-      ? t.filter((x) => Number(x.pnl) > 0).reduce((s, x) => s + Number(x.pnl), 0) / winners
-      : 0;
-  const avgLoss =
-    losers > 0
-      ? t.filter((x) => Number(x.pnl) < 0).reduce((s, x) => s + Number(x.pnl), 0) / losers
-      : 0;
-
-  // Real monthly realized P/L, grouped from actual closing trades -- not a
-  // % "return" (that needs a stable starting capital per month, which
-  // doesn't exist here), just the sum of what was actually realized.
-  const monthlyPnl = new Map<string, number>();
-  for (const trade of t) {
-    const d = new Date(trade.executed_at);
-    const key = d.toLocaleDateString("en-IN", { month: "short", year: "2-digit" });
-    monthlyPnl.set(key, (monthlyPnl.get(key) ?? 0) + Number(trade.pnl));
-  }
-  const monthly = [...monthlyPnl.entries()].map(([month, pnl]) => ({ month, pnl }));
+  // instead of it. "Realized P/L: +₹4,120" alone doesn't say whether that's
+  // ₹4,120 of pure profit or ₹18,000 of wins against ₹13,880 of losses, and
+  // those are very different results.
+  const grossProfit = stats?.gross_profit ?? 0;
+  const grossLoss = stats?.gross_loss ?? 0;
+  const totalPnl = stats?.net_pnl ?? 0;
+  const winners = stats?.wins ?? 0;
+  const losers = stats?.losses ?? 0;
+  const profitFactor = stats?.profit_factor ?? null;
+  const winRate = stats?.win_rate_pct ?? 0;
+  const avgWin = stats?.avg_win ?? 0;
+  const avgLoss = stats?.avg_loss ?? 0;
+  const monthly = (stats?.monthly ?? []).map((m) => ({ month: monthLabel(m.month), pnl: m.pnl }));
 
   // Real drawdown from recorded equity snapshots: % below the running peak
   // at each point. Needs at least a few snapshots to mean anything.
@@ -118,7 +123,31 @@ function Analytics() {
 
   return (
     <>
-      <PageHeader title="Analytics" subtitle="Performance, risk exposure, and behavioral stats." />
+      <PageHeader
+        title="Analytics"
+        subtitle={
+          stats?.since
+            ? `Full history since ${dateTime(stats.since)} -- ${stats.total_trades} trade(s).`
+            : "Performance, risk exposure, and behavioral stats."
+        }
+        actions={
+          <div className="flex items-center rounded-md border border-border bg-surface p-0.5 text-xs">
+            {(["paper", "live_sim"] as const).map((m) => (
+              <button
+                key={m}
+                onClick={() => setMode(m)}
+                className={`rounded px-3 py-1.5 font-medium transition-colors ${
+                  mode === m
+                    ? "bg-primary/10 text-primary"
+                    : "text-muted-foreground hover:text-foreground"
+                }`}
+              >
+                {m === "paper" ? "Paper" : "Live-sim"}
+              </button>
+            ))}
+          </div>
+        }
+      />
       <PageBody>
         <div className="grid gap-4 md:grid-cols-3">
           <div className="rounded-xl border border-border bg-card p-5">

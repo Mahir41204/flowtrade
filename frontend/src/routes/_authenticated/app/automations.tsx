@@ -129,6 +129,12 @@ function Automations() {
                             {a.mode === "paper" ? "Paper" : a.mode === "live" ? "Live" : "Live-sim"}{" "}
                             · {inr(Number(a.capital))} · started {relTime(a.started_at)}
                           </p>
+                          {a.symbols.length > 0 && (
+                            <p className="text-xs text-muted-foreground" title={a.symbols.join(", ")}>
+                              Own stock list ({a.symbols.length}): {a.symbols.slice(0, 6).join(", ")}
+                              {a.symbols.length > 6 ? ` +${a.symbols.length - 6} more` : ""}
+                            </p>
+                          )}
                           {a.last_tick_at && (
                             <p className="num text-xs text-muted-foreground">
                               Last evaluated {dateTime(a.last_tick_at)}

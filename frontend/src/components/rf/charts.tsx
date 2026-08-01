@@ -128,8 +128,8 @@ export function LivePriceChart({
 }
 
 /**
- * Motilal Oswal-backed chart for the Manual Trade page's NIFTY 50 universe
- * (see routes/_authenticated/app/trade.tsx). Deliberately separate from
+ * Motilal Oswal-backed chart for the Manual Trade page's tracked NSE
+ * universe (see routes/_authenticated/app/trade.tsx). Deliberately separate from
  * LivePriceChart above: that one reads TwelveData/synthetic via
  * GET /api/market/candles, which doesn't carry NSE equities on its free
  * tier -- this reads real data via the connected broker instead

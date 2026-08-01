@@ -28,6 +28,25 @@ import (
 // back up notification delivery for everyone else.
 const webhookTimeout = 5 * time.Second
 
+// emailableKinds is the curated allowlist of notify.Create Kinds that may
+// ever become an email, even for a user who has EmailEnabled -- added
+// 2026-08-01 in response to every one of the ~20 kinds this app creates
+// (trade fills, order rejections, automation pauses, broker connects, ...)
+// emailing identically once a user opted in, with no way to get only the
+// ones that actually matter without losing all of them. Everything NOT
+// listed here still creates the in-app notification (the bell, and
+// notify.Create's own row) exactly as before -- this only gates the email
+// copy. See RUNBOOK.md or ask before adding to this list; it's meant to
+// stay short. Verification/password-reset (handlers.AuthHandler's own
+// direct alerts.SendEmail calls, never routed through here) and this same
+// package's report-attachment email are the other two paths that always
+// email regardless of this list -- both are already singular, high-value
+// triggers, not "one of twenty."
+var emailableKinds = map[string]bool{
+	"kyc_decision": true, // an account-status change significant enough to interrupt someone for
+	"trade_report": true, // the monthly/weekly/daily report notification (see internal/report)
+}
+
 // Dispatch fans a just-created notification out to any channel the user has
 // enabled. Runs synchronously in the caller's goroutine by design -- notify.Create
 // invokes it in a `go` statement, so blocking here never blocks the tick
@@ -38,7 +57,7 @@ func Dispatch(n models.Notification) {
 		return // no preference row -- nothing opted in, nothing to do
 	}
 
-	if pref.EmailEnabled {
+	if pref.EmailEnabled && emailableKinds[n.Kind] {
 		to := pref.EmailAddress
 		if to == "" {
 			var user models.User
@@ -47,7 +66,8 @@ func Dispatch(n models.Notification) {
 			}
 		}
 		if to != "" {
-			if err := SendEmail(to, n.Title, n.Body); err != nil {
+			htmlBody, textBody := RenderEmail(n.Title, []string{n.Body}, "", "")
+			if err := SendEmail(to, n.Title, htmlBody, textBody); err != nil {
 				zap.L().Warn("alerts: failed to send email", zap.String("user_id", n.UserID.String()), zap.Error(err))
 			}
 		}
@@ -60,16 +80,46 @@ func Dispatch(n models.Notification) {
 	}
 }
 
-// SendEmail is a no-op (nil error) when neither Brevo nor SMTP is
-// configured -- callers that want to know delivery was skipped vs. failed
-// should check config.AppConfig themselves; Dispatch treats both the same.
-func SendEmail(to, subject, body string) error {
+// SendEmail sends both an HTML and a plain-text-fallback rendering of the
+// same message -- build both from RenderEmail rather than hand-writing
+// either. A no-op (nil error) when neither Brevo nor SMTP is configured --
+// callers that want to know delivery was skipped vs. failed should check
+// config.AppConfig themselves; Dispatch treats both the same.
+func SendEmail(to, subject, htmlBody, textBody string) error {
 	cfg := config.AppConfig
 	if cfg.BrevoAPIKey != "" {
-		return sendViaBrevoAPI(to, subject, body, nil)
+		return sendViaBrevoAPI(to, subject, htmlBody, textBody, nil)
 	}
 	if cfg.SMTPHost == "" {
 		return nil
+	}
+	return sendViaSMTP(to, subject, htmlBody, textBody, nil)
+}
+
+// sendViaSMTP builds a multipart/alternative message (plain text + HTML) --
+// optionally wrapped in an outer multipart/mixed with one attachment, for
+// SendEmailWithAttachment -- and dials cfg.SMTPHost directly. Shared by
+// SendEmail and SendEmailWithAttachment so there is exactly one place that
+// builds a MIME message by hand.
+func sendViaSMTP(to, subject, htmlBody, textBody string, attachment *smtpAttachment) error {
+	cfg := config.AppConfig
+
+	altBuf, altBoundary, err := buildAlternativePart(textBody, htmlBody)
+	if err != nil {
+		return fmt.Errorf("alerts: building message body: %w", err)
+	}
+
+	var finalBody []byte
+	contentType := fmt.Sprintf("multipart/alternative; boundary=%q", altBoundary)
+	if attachment == nil {
+		finalBody = altBuf.Bytes()
+	} else {
+		mixedBuf, mixedBoundary, err := wrapWithAttachment(altBoundary, altBuf.Bytes(), *attachment)
+		if err != nil {
+			return fmt.Errorf("alerts: building attachment: %w", err)
+		}
+		finalBody = mixedBuf.Bytes()
+		contentType = fmt.Sprintf("multipart/mixed; boundary=%q", mixedBoundary)
 	}
 
 	addr := fmt.Sprintf("%s:%d", cfg.SMTPHost, cfg.SMTPPort)
@@ -78,10 +128,94 @@ func SendEmail(to, subject, body string) error {
 		auth = smtp.PlainAuth("", cfg.SMTPUsername, cfg.SMTPPassword, cfg.SMTPHost)
 	}
 
-	msg := fmt.Sprintf("From: %s\r\nTo: %s\r\nSubject: %s\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=UTF-8\r\n\r\n%s\r\n",
-		cfg.SMTPFrom, to, subject, body)
+	msg := fmt.Sprintf("From: %s\r\nTo: %s\r\nSubject: %s\r\nMIME-Version: 1.0\r\nContent-Type: %s\r\n\r\n%s",
+		cfg.SMTPFrom, to, subject, contentType, finalBody)
 
 	return smtp.SendMail(addr, auth, cfg.SMTPFrom, []string{to}, []byte(msg))
+}
+
+type smtpAttachment struct {
+	Filename    string
+	ContentType string
+	Data        []byte
+}
+
+// buildAlternativePart returns a multipart/alternative body (plain text,
+// then HTML -- RFC 2046 says list the "best" rendering last, and an HTML
+// client should prefer the later, richer part) and the boundary it used.
+func buildAlternativePart(textBody, htmlBody string) (*bytes.Buffer, string, error) {
+	var buf bytes.Buffer
+	mw := multipart.NewWriter(&buf)
+
+	textHeader := textproto.MIMEHeader{}
+	textHeader.Set("Content-Type", "text/plain; charset=UTF-8")
+	textPart, err := mw.CreatePart(textHeader)
+	if err != nil {
+		return nil, "", err
+	}
+	if _, err := textPart.Write([]byte(textBody)); err != nil {
+		return nil, "", err
+	}
+
+	htmlHeader := textproto.MIMEHeader{}
+	htmlHeader.Set("Content-Type", "text/html; charset=UTF-8")
+	htmlPart, err := mw.CreatePart(htmlHeader)
+	if err != nil {
+		return nil, "", err
+	}
+	if _, err := htmlPart.Write([]byte(htmlBody)); err != nil {
+		return nil, "", err
+	}
+
+	boundary := mw.Boundary()
+	if err := mw.Close(); err != nil {
+		return nil, "", err
+	}
+	return &buf, boundary, nil
+}
+
+// wrapWithAttachment nests an already-built multipart/alternative part
+// (innerBody, at innerBoundary) inside a new multipart/mixed envelope
+// alongside one base64-encoded attachment part.
+func wrapWithAttachment(innerBoundary string, innerBody []byte, att smtpAttachment) (*bytes.Buffer, string, error) {
+	var buf bytes.Buffer
+	mw := multipart.NewWriter(&buf)
+
+	altHeader := textproto.MIMEHeader{}
+	altHeader.Set("Content-Type", fmt.Sprintf("multipart/alternative; boundary=%q", innerBoundary))
+	altPart, err := mw.CreatePart(altHeader)
+	if err != nil {
+		return nil, "", err
+	}
+	if _, err := altPart.Write(innerBody); err != nil {
+		return nil, "", err
+	}
+
+	attHeader := textproto.MIMEHeader{}
+	attHeader.Set("Content-Type", att.ContentType)
+	attHeader.Set("Content-Transfer-Encoding", "base64")
+	attHeader.Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, att.Filename))
+	attPart, err := mw.CreatePart(attHeader)
+	if err != nil {
+		return nil, "", err
+	}
+	encoded := base64.StdEncoding.EncodeToString(att.Data)
+	const lineLen = 76 // standard MIME base64 line wrap
+	for i := 0; i < len(encoded); i += lineLen {
+		end := i + lineLen
+		if end > len(encoded) {
+			end = len(encoded)
+		}
+		if _, err := attPart.Write([]byte(encoded[i:end] + "\r\n")); err != nil {
+			return nil, "", err
+		}
+	}
+
+	boundary := mw.Boundary()
+	if err := mw.Close(); err != nil {
+		return nil, "", err
+	}
+	return &buf, boundary, nil
 }
 
 // brevoAttachment mirrors the shape Brevo's transactional email API expects
@@ -96,6 +230,7 @@ type brevoEmailRequest struct {
 	To          []brevoContact    `json:"to"`
 	Subject     string            `json:"subject"`
 	TextContent string            `json:"textContent"`
+	HTMLContent string            `json:"htmlContent"`
 	Attachment  []brevoAttachment `json:"attachment,omitempty"`
 }
 
@@ -112,13 +247,17 @@ var brevoAPIURL = "https://api.brevo.com/v3/smtp/email"
 // sendViaBrevoAPI posts to Brevo's HTTPS transactional email API
 // (api.brevo.com/v3/smtp/email) instead of dialing an SMTP relay directly --
 // see config.Config.BrevoAPIKey's doc comment for why this exists at all.
-func sendViaBrevoAPI(to, subject, body string, attachments []brevoAttachment) error {
+// Sends both textContent and htmlContent -- Brevo (like every other
+// transactional provider) renders the HTML version when the recipient's
+// client supports it and falls back to text otherwise.
+func sendViaBrevoAPI(to, subject, htmlBody, textBody string, attachments []brevoAttachment) error {
 	cfg := config.AppConfig
 	reqBody, err := json.Marshal(brevoEmailRequest{
 		Sender:      brevoContact{Email: cfg.SMTPFrom},
 		To:          []brevoContact{{Email: to}},
 		Subject:     subject,
-		TextContent: body,
+		TextContent: textBody,
+		HTMLContent: htmlBody,
 		Attachment:  attachments,
 	})
 	if err != nil {
@@ -153,10 +292,10 @@ func sendViaBrevoAPI(to, subject, body string, attachments []brevoAttachment) er
 // site (Dispatch) never has an attachment, and a multipart body has real
 // per-message construction cost (base64 encoding, boundary handling) not
 // worth paying by default. Same "no SMTP/Brevo configured" no-op as SendEmail.
-func SendEmailWithAttachment(to, subject, body, filename, contentType string, attachment []byte) error {
+func SendEmailWithAttachment(to, subject, htmlBody, textBody, filename, contentType string, attachment []byte) error {
 	cfg := config.AppConfig
 	if cfg.BrevoAPIKey != "" {
-		return sendViaBrevoAPI(to, subject, body, []brevoAttachment{{
+		return sendViaBrevoAPI(to, subject, htmlBody, textBody, []brevoAttachment{{
 			Content: base64.StdEncoding.EncodeToString(attachment),
 			Name:    filename,
 		}})
@@ -164,54 +303,9 @@ func SendEmailWithAttachment(to, subject, body, filename, contentType string, at
 	if cfg.SMTPHost == "" {
 		return nil
 	}
-
-	var buf bytes.Buffer
-	mw := multipart.NewWriter(&buf)
-
-	textHeader := textproto.MIMEHeader{}
-	textHeader.Set("Content-Type", "text/plain; charset=UTF-8")
-	textPart, err := mw.CreatePart(textHeader)
-	if err != nil {
-		return fmt.Errorf("alerts: building email text part: %w", err)
-	}
-	if _, err := textPart.Write([]byte(body)); err != nil {
-		return err
-	}
-
-	attHeader := textproto.MIMEHeader{}
-	attHeader.Set("Content-Type", contentType)
-	attHeader.Set("Content-Transfer-Encoding", "base64")
-	attHeader.Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, filename))
-	attPart, err := mw.CreatePart(attHeader)
-	if err != nil {
-		return fmt.Errorf("alerts: building email attachment part: %w", err)
-	}
-	encoded := base64.StdEncoding.EncodeToString(attachment)
-	const lineLen = 76 // standard MIME base64 line wrap
-	for i := 0; i < len(encoded); i += lineLen {
-		end := i + lineLen
-		if end > len(encoded) {
-			end = len(encoded)
-		}
-		if _, err := attPart.Write([]byte(encoded[i:end] + "\r\n")); err != nil {
-			return err
-		}
-	}
-
-	if err := mw.Close(); err != nil {
-		return fmt.Errorf("alerts: closing multipart writer: %w", err)
-	}
-
-	addr := fmt.Sprintf("%s:%d", cfg.SMTPHost, cfg.SMTPPort)
-	var auth smtp.Auth
-	if cfg.SMTPUsername != "" {
-		auth = smtp.PlainAuth("", cfg.SMTPUsername, cfg.SMTPPassword, cfg.SMTPHost)
-	}
-
-	msg := fmt.Sprintf("From: %s\r\nTo: %s\r\nSubject: %s\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=%q\r\n\r\n%s",
-		cfg.SMTPFrom, to, subject, mw.Boundary(), buf.String())
-
-	return smtp.SendMail(addr, auth, cfg.SMTPFrom, []string{to}, []byte(msg))
+	return sendViaSMTP(to, subject, htmlBody, textBody, &smtpAttachment{
+		Filename: filename, ContentType: contentType, Data: attachment,
+	})
 }
 
 // webhookPayload is the JSON body posted to a user's webhook URL --

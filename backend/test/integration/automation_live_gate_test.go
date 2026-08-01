@@ -82,7 +82,12 @@ func TestCreateLiveAutomationRequiresPaperTrackRecord(t *testing.T) {
 func TestCreateLiveAutomationRequiresKYC(t *testing.T) {
 	db := testutil.RequireDB(t)
 	r := testutil.NewRouter()
-	token, userID := testutil.RegisterAndLogin(t, r, "livegate-kyc-"+uuid.NewString()[:8]+"@example.com", "correct-horse-battery-staple")
+	// A non-admin would be turned away by the admin-only rollout gate before
+	// ever reaching this check, which would make the 403 this test asserts
+	// come from the wrong gate -- see the two tests below for the same
+	// reasoning spelled out. An admin identity keeps this test honest about
+	// what it's actually verifying.
+	token, userID := adminTokenFor(t, r, "livegate-kyc-"+uuid.NewString()[:8]+"@example.com")
 	uid, _ := uuid.Parse(userID)
 	strategyID := seedRegisteredStrategy(t, db, "registered")
 	seedPaperTrackRecord(t, db, uid, strategyID, 30)
@@ -103,7 +108,11 @@ func TestCreateLiveAutomationRequiresKYC(t *testing.T) {
 func TestCreateLiveAutomationRequiresSEBIRegistration(t *testing.T) {
 	db := testutil.RequireDB(t)
 	r := testutil.NewRouter()
-	token, userID := testutil.RegisterAndLogin(t, r, "livegate-sebi-"+uuid.NewString()[:8]+"@example.com", "correct-horse-battery-staple")
+	// Live mode is admin-only during rollout (see automation.go's Create) --
+	// an admin identity is needed here so the request actually reaches the
+	// SEBI check this test is about, rather than being turned away earlier
+	// by that rollout gate.
+	token, userID := adminTokenFor(t, r, "livegate-sebi-"+uuid.NewString()[:8]+"@example.com")
 	uid, _ := uuid.Parse(userID)
 	// Strategy explicitly NOT SEBI-registered.
 	strategyID := seedRegisteredStrategy(t, db, "unregistered")
@@ -125,7 +134,8 @@ func TestCreateLiveAutomationRequiresSEBIRegistration(t *testing.T) {
 func TestCreateLiveAutomationRequiresBrokerConnection(t *testing.T) {
 	db := testutil.RequireDB(t)
 	r := testutil.NewRouter()
-	token, userID := testutil.RegisterAndLogin(t, r, "livegate-broker-"+uuid.NewString()[:8]+"@example.com", "correct-horse-battery-staple")
+	// Same rollout-gate reasoning as TestCreateLiveAutomationRequiresSEBIRegistration.
+	token, userID := adminTokenFor(t, r, "livegate-broker-"+uuid.NewString()[:8]+"@example.com")
 	uid, _ := uuid.Parse(userID)
 	strategyID := seedRegisteredStrategy(t, db, "registered")
 	seedPaperTrackRecord(t, db, uid, strategyID, 30)

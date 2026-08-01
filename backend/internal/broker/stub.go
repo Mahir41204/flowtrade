@@ -81,7 +81,6 @@ func (s *stubBroker) OrderBook(ctx context.Context, session Session) ([]OrderRes
 var stubDisplayNames = map[string]string{
 	"zerodha":  "Zerodha",
 	"groww":    "Groww",
-	"upstox":   "Upstox",
 	"angelone": "Angel One",
 	"dhan":     "Dhan",
 }

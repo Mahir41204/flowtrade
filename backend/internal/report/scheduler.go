@@ -2,6 +2,7 @@ package report
 
 import (
 	"flowtrade/internal/alerts"
+	"flowtrade/internal/config"
 	"flowtrade/internal/database"
 	"flowtrade/internal/models"
 	"flowtrade/internal/notify"
@@ -146,7 +147,8 @@ func (s *Scheduler) deliver(userID uuid.UUID, cadence string, from, to time.Time
 			}
 		}
 		if to != "" {
-			if err := alerts.SendEmailWithAttachment(to, title, body, file.Filename, file.ContentType, html); err != nil {
+			htmlBody, textBody := alerts.RenderEmail(title, []string{body}, "Open FlowTrade", config.AppConfig.PublicAppURL+"/app")
+			if err := alerts.SendEmailWithAttachment(to, title, htmlBody, textBody, file.Filename, file.ContentType, html); err != nil {
 				s.logger.Warn("report: failed to email report", zap.String("user_id", userID.String()), zap.Error(err))
 			}
 		}

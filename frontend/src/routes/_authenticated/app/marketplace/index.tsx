@@ -7,7 +7,7 @@ import { PageBody, PageHeader, Section } from "@/components/rf/primitives";
 import { StrategyDetailBody } from "@/components/rf/strategy-detail";
 import { pct, inr } from "@/lib/format";
 import { Input } from "@/components/ui/input";
-import { Search, Heart, ArrowRight, Filter, Blend } from "lucide-react";
+import { Search, Heart, ArrowRight, Filter, Blend, GraduationCap } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from "@/components/ui/dialog";
 import { cn } from "@/lib/utils";
@@ -35,6 +35,7 @@ function Marketplace() {
   const [q, setQ] = useState("");
   const [cat, setCat] = useState("All");
   const [risk, setRisk] = useState("All");
+  const [beginnerOnly, setBeginnerOnly] = useState(false);
   const [detailId, setDetailId] = useState<string | null>(null);
 
   const { data: strategies } = useQuery({
@@ -57,12 +58,18 @@ function Marketplace() {
 
   const filtered = useMemo(() => {
     return (strategies ?? []).filter((s) => {
+      if (beginnerOnly && !s.beginner_friendly) return false;
       if (cat !== "All" && s.category !== cat) return false;
       if (risk !== "All" && s.risk_level !== risk) return false;
       if (q && !`${s.name} ${s.description}`.toLowerCase().includes(q.toLowerCase())) return false;
       return true;
     });
-  }, [strategies, cat, risk, q]);
+  }, [strategies, cat, risk, q, beginnerOnly]);
+
+  const beginnerStrategies = useMemo(
+    () => (strategies ?? []).filter((s) => s.beginner_friendly),
+    [strategies],
+  );
 
   async function toggleFav(strategyId: string) {
     if (!user) return;
@@ -84,6 +91,43 @@ function Marketplace() {
         }
       />
       <PageBody>
+        {beginnerStrategies.length > 0 && !beginnerOnly && !q && cat === "All" && (
+          <Section
+            title="New to trading? Start here"
+            subtitle="Simple, explainable rules, a short holding period, and real backtested performance -- picked for a first deploy, not the fastest possible return."
+          >
+            <div className="grid gap-3 p-4 sm:grid-cols-2 lg:grid-cols-3">
+              {beginnerStrategies.map((s) => (
+                <div
+                  key={s.id}
+                  className="flex flex-col rounded-lg border border-primary/20 bg-primary/5 p-4"
+                >
+                  <div className="flex items-center gap-1.5 text-[10px] uppercase tracking-widest text-primary">
+                    <GraduationCap className="h-3 w-3" /> Beginner friendly
+                  </div>
+                  <h4 className="mt-1.5 text-sm font-medium">{s.name}</h4>
+                  <p className="mt-1 line-clamp-2 text-xs text-muted-foreground">{s.description}</p>
+                  <div className="mt-3 flex gap-2">
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      className="flex-1"
+                      onClick={() => setDetailId(s.id)}
+                    >
+                      Details
+                    </Button>
+                    <Link to="/app/deploy/$id" params={{ id: s.id }} className="flex-1">
+                      <Button size="sm" className="w-full gradient-primary text-primary-foreground">
+                        Deploy
+                      </Button>
+                    </Link>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </Section>
+        )}
+
         {mine && mine.length > 0 && (
           <Section title="My strategies" subtitle="Blends and custom strategies you've created">
             <ul className="divide-y divide-border">
@@ -128,6 +172,17 @@ function Marketplace() {
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <Filter className="h-4 w-4 text-muted-foreground" />
+            <button
+              onClick={() => setBeginnerOnly((v) => !v)}
+              className={cn(
+                "flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-sm",
+                beginnerOnly
+                  ? "border-primary bg-primary/10 text-primary"
+                  : "border-input bg-surface text-muted-foreground hover:text-foreground",
+              )}
+            >
+              <GraduationCap className="h-3.5 w-3.5" /> Beginner friendly
+            </button>
             <select
               value={cat}
               onChange={(e) => setCat(e.target.value)}
@@ -163,10 +218,17 @@ function Marketplace() {
                 key={s.id}
                 className="group flex flex-col rounded-xl border border-border bg-card p-5 transition-all hover:border-border-strong hover:shadow-lg hover:shadow-primary/5"
               >
-                <div className="mb-3 flex items-center justify-between">
-                  <span className="rounded-full border border-border bg-surface px-2 py-0.5 text-[10px] uppercase tracking-widest text-muted-foreground">
-                    {s.category}
-                  </span>
+                <div className="mb-3 flex items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="rounded-full border border-border bg-surface px-2 py-0.5 text-[10px] uppercase tracking-widest text-muted-foreground">
+                      {s.category}
+                    </span>
+                    {s.beginner_friendly && (
+                      <span className="flex items-center gap-1 rounded-full border border-primary/30 bg-primary/10 px-2 py-0.5 text-[10px] uppercase tracking-widest text-primary">
+                        <GraduationCap className="h-2.5 w-2.5" /> Beginner
+                      </span>
+                    )}
+                  </div>
                   <button
                     aria-label="Favorite"
                     onClick={() => toggleFav(s.id)}

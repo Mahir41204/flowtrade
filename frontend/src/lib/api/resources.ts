@@ -36,6 +36,7 @@ import type {
   AdminUserSummary,
   FlattenResult,
   LivePortfolio,
+  TradeStats,
 } from "./types";
 
 /** Safely parse a field the Go API sends as a raw JSON string (jsonb columns are typed `string` in Go). */
@@ -60,6 +61,7 @@ function mapAutomation(a: Automation): Automation {
   return {
     ...a,
     risk_config: parseJsonField(a.risk_config, {}),
+    symbols: parseJsonField(a.symbols, []),
     strategies: a.strategies ? mapStrategy(a.strategies) : a.strategies,
   };
 }
@@ -422,6 +424,13 @@ export const automationsApi = {
     mode: "paper" | "live_sim" | "live";
     capital: number;
     risk_config?: Record<string, unknown>;
+    /** Which candidate-pool rule this automation uses -- "all" (every
+     * tracked stock, the default when omitted), "watchlist", or "custom".
+     * See models.Automation.UniverseMode. */
+    universe_mode?: "all" | "watchlist" | "custom";
+    /** Only read when universe_mode is "custom" -- confines THIS
+     * automation's candidate pool to exactly these tickers. */
+    symbols?: string[];
   }) =>
     apiRequest<Automation>("/api/automations", {
       method: "POST",
@@ -454,6 +463,11 @@ export const automationsApi = {
 export const tradesApi = {
   list: async (opts: { mode?: string; limit?: number } = {}) =>
     (await apiRequest<Trade[]>("/api/trades", { query: opts })).map(mapTrade),
+  /** Win rate, profit factor, gross/net P&L, and a monthly breakdown,
+   * computed server-side over the mode's FULL trade history -- unlike
+   * `list`, this is never capped, so it reflects every trade since the
+   * first automation of this mode was deployed. `mode` is required. */
+  stats: (mode: string) => apiRequest<TradeStats>("/api/trades/stats", { query: { mode } }),
   placeManual: (input: {
     symbol: string;
     side: "buy" | "sell";
@@ -539,7 +553,7 @@ export const adminApi = {
 };
 
 export const marketApi = {
-  /** Static ticker/name/sector metadata for the tracked NIFTY 50 universe --
+  /** Static ticker/name/sector metadata for the tracked NIFTY 500 universe --
    * no price, no upstream call. Use for labels/allocation, not quotes. */
   symbols: () => apiRequest<SymbolMeta[]>("/api/market/symbols"),
   quote: (symbol: string) => apiRequest<LiveQuote>("/api/market/quote", { query: { symbol } }),

@@ -30,7 +30,7 @@ func TestFlattenAllRequiresAdminRole(t *testing.T) {
 func TestFlattenAllRequiresExactConfirmationPhrase(t *testing.T) {
 	testutil.RequireDB(t)
 	r := testutil.NewRouter()
-	adminToken := adminTokenFor(t, r, "flatten-confirm-admin@example.com")
+	adminToken, _ := adminTokenFor(t, r, "flatten-confirm-admin@example.com")
 	_, targetUserID := testutil.RegisterAndLogin(t, r, "flatten-confirm-target@example.com", "correct-horse-battery-staple")
 
 	cases := []struct {
@@ -56,7 +56,7 @@ func TestFlattenAllRequiresExactConfirmationPhrase(t *testing.T) {
 func TestFlattenAllWithCorrectPhraseAndNoConnectionsSucceedsAsNoOp(t *testing.T) {
 	db := testutil.RequireDB(t)
 	r := testutil.NewRouter()
-	adminToken := adminTokenFor(t, r, "flatten-noop-admin@example.com")
+	adminToken, _ := adminTokenFor(t, r, "flatten-noop-admin@example.com")
 	_, targetUserID := testutil.RegisterAndLogin(t, r, "flatten-noop-target@example.com", "correct-horse-battery-staple")
 
 	var resp struct {
@@ -101,7 +101,7 @@ func TestFlattenAllWithCorrectPhraseAndNoConnectionsSucceedsAsNoOp(t *testing.T)
 func TestFlattenAllSkipsStubBrokerConnections(t *testing.T) {
 	db := testutil.RequireDB(t)
 	r := testutil.NewRouter()
-	adminToken := adminTokenFor(t, r, "flatten-stub-admin@example.com")
+	adminToken, _ := adminTokenFor(t, r, "flatten-stub-admin@example.com")
 	_, targetUserID := testutil.RegisterAndLogin(t, r, "flatten-stub-target@example.com", "correct-horse-battery-staple")
 	targetUUID, _ := uuid.Parse(targetUserID)
 

@@ -12,7 +12,7 @@ import {
   riskApi,
 } from "@/lib/api/resources";
 import { ApiError } from "@/lib/api/http";
-import { useAuthUser } from "@/lib/use-auth";
+import { useAuthUser, useIsAdmin } from "@/lib/use-auth";
 import { PageHeader, PageBody, StatCard, Section, Empty } from "@/components/rf/primitives";
 import { inr, pct, relTime, dateTime } from "@/lib/format";
 import { AreaChart, Area, ResponsiveContainer, PieChart, Pie, Cell, Tooltip } from "recharts";
@@ -63,6 +63,7 @@ function bookModeLabel(m: BookMode): string {
 
 function Dashboard() {
   const { user } = useAuthUser();
+  const isAdmin = useIsAdmin();
   const qc = useQueryClient();
   const [mode, setMode] = useState<BookMode>("paper");
 
@@ -291,7 +292,7 @@ function Dashboard() {
             {/* Which book everything below describes. Previously there was no
                 such choice and the two were silently added together. */}
             <div className="flex items-center rounded-md border border-border bg-surface p-0.5 text-xs">
-              {(["paper", "live_sim", "live"] as const).map((m) => (
+              {(isAdmin ? (["paper", "live_sim", "live"] as const) : (["paper", "live_sim"] as const)).map((m) => (
                 <button
                   key={m}
                   onClick={() => setMode(m)}

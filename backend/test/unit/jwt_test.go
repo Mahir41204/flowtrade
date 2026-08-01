@@ -204,13 +204,26 @@ func TestValidateTokenRejectsTamperedSignature(t *testing.T) {
 	if len(parts) != 3 {
 		t.Fatalf("expected a 3-part JWT, got %d parts", len(parts))
 	}
-	// Flip the last character of the signature.
+	// Flip the FIRST character of the signature, not the last. A 32-byte
+	// HMAC-SHA256 signature base64url-encodes to 43 characters (10 full
+	// 4-char/3-byte groups + a final 3-char group covering 2 leftover
+	// bytes) -- that final group's LAST character carries 2 unused padding
+	// bits alongside 4 real ones, so toggling it between 'A' (000000) and
+	// 'B' (000001) only ever flips a padding bit and leaves the decoded
+	// signature bytes -- and therefore validity -- completely unchanged
+	// whenever the real last character already happened to be one of
+	// A/B/C/D (they share the same 4 significant bits, differing only in
+	// that padding pair). That made this test flaky: it failed on
+	// genuinely correct code roughly 1 run in 16, on whatever random
+	// signature GenerateTokens happened to produce. The first character of
+	// any base64 group encodes the top 6 bits of a real signature byte with
+	// no padding involved, so toggling it always changes the decoded bytes.
 	sig := []rune(parts[2])
-	last := sig[len(sig)-1]
-	if last == 'A' {
-		sig[len(sig)-1] = 'B'
+	first := sig[0]
+	if first == 'A' {
+		sig[0] = 'B'
 	} else {
-		sig[len(sig)-1] = 'A'
+		sig[0] = 'A'
 	}
 	tampered := parts[0] + "." + parts[1] + "." + string(sig)
 

@@ -12,6 +12,7 @@ import (
 	"flowtrade/internal/api/middleware"
 	"flowtrade/internal/broker"
 	"flowtrade/internal/broker/motilaloswal"
+	"flowtrade/internal/broker/upstox"
 	"flowtrade/internal/config"
 	"flowtrade/internal/database"
 	"flowtrade/internal/engine"
@@ -86,6 +87,27 @@ func main() {
 		ClientIP:       config.AppConfig.MOClientIP,
 		ClientDeviceID: config.AppConfig.MOClientDeviceID,
 		ProxyURL:       config.AppConfig.MotilalProxyURL,
+	}))
+	// Second real adapter, "ready but not activated" -- see
+	// internal/broker/upstox's own doc comment. Registered unconditionally,
+	// same as Motilal Oswal above: with UpstoxClientID/Secret unset,
+	// Configured() is false and every real call fails fast with
+	// broker.ErrNotConfigured, exactly like an unconfigured MO would. This
+	// still overwrites the "upstox" stub (broker.Register's own doc comment)
+	// with a real (if unconfigured) client -- safe only because the
+	// frontend's simulated-connect flow no longer offers "upstox" as a fake
+	// option (see frontend/src/lib/providers/broker/simulated.ts), so the
+	// only way a BrokerConnection row for it can exist is a real OAuth login
+	// that itself required real credentials to succeed.
+	redirectURI := config.AppConfig.UpstoxRedirectURI
+	if redirectURI == "" && config.AppConfig.PublicAppURL != "" {
+		redirectURI = config.AppConfig.PublicAppURL + "/app/brokers/callback/upstox"
+	}
+	broker.Register(upstox.New(upstox.Config{
+		ClientID:     config.AppConfig.UpstoxClientID,
+		ClientSecret: config.AppConfig.UpstoxClientSecret,
+		RedirectURI:  redirectURI,
+		ProxyURL:     config.AppConfig.UpstoxProxyURL,
 	}))
 
 	// 5. Start the simulation engine now that the database is ready.

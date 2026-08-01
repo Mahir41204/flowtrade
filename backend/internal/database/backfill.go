@@ -22,6 +22,45 @@ func Backfill() {
 	backfillPortfolioCostBasis()
 	migratePlaintextKYC()
 	backfillEmailVerification()
+	backfillBeginnerFriendlyStrategies()
+}
+
+// beginnerFriendlyEngineKeys is the curated set behind Strategy.BeginnerFriendly
+// -- picked 2026-08-01 from this deployment's own real backtest results
+// (models.Strategy.Stats, populated by internal/backtest via
+// handlers.BacktestHandler.Run), not marketing copy or the aspirational
+// HoldingPeriod label. Criteria: a real backtested Sharpe ratio above zero,
+// max drawdown well under 40%, an actual average holding period (avg_hold_days
+// in Stats) under ~45 days -- genuinely short-to-medium, not the "intraday"
+// label some longer-holding strategies carry without enforcing it -- simple
+// single/dual/triple-indicator entry logic (no multi-factor ranking or
+// fundamentals), and the standard 5,000-rupee MinCapital (nothing requiring
+// an unusually large first deposit). Re-evaluate this list if Stats ever gets
+// recomputed with materially different numbers -- see BeginnerFriendly's own
+// doc comment for why that isn't done automatically.
+var beginnerFriendlyEngineKeys = []string{
+	"short_term_reversal",       // Contrarian Rotation -- avg hold ~3.6 days, Sharpe 0.25, CAGR 20.66%
+	"macd_crossover",            // Momentum Shift -- avg hold ~17.8 days, Sharpe 0.31
+	"donchian_breakout",         // Breakout Rider -- avg hold ~36.3 days, Sharpe 0.37
+	"volume_confirmed_breakout", // Confirmed Breakout -- avg hold ~41.0 days, Sharpe 0.31, MaxDD 21.5%
+	"triple_ma_alignment",       // Triple Trend Confirm -- avg hold ~40.4 days, best Sharpe of the five (0.46)
+}
+
+// backfillBeginnerFriendlyStrategies flips BeginnerFriendly on for the
+// curated list above. Runs on every boot like every other step here, but
+// only ever touches rows that don't already match -- a strategy an admin
+// has manually toggled off stays off.
+func backfillBeginnerFriendlyStrategies() {
+	res := DB.Model(&models.Strategy{}).
+		Where("engine_key IN ? AND beginner_friendly = false", beginnerFriendlyEngineKeys).
+		Update("beginner_friendly", true)
+	if res.Error != nil {
+		zap.L().Error("backfill: failed to flag beginner-friendly strategies", zap.Error(res.Error))
+		return
+	}
+	if res.RowsAffected > 0 {
+		zap.L().Info("backfill: flagged beginner-friendly strategies", zap.Int64("rows", res.RowsAffected))
+	}
 }
 
 // backfillEmailVerification marks every account that predates the

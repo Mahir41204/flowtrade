@@ -221,7 +221,7 @@ func (s *LiveRuntime) evaluate(auto models.Automation, universeCandles map[strin
 	// trades the stocks the user actually added, not the whole index. See
 	// ResolveUniverse. The Risk Engine still receives the full index below
 	// for sector/correlation classification.
-	universe, universeSource := ResolveUniverse(auto.UserID)
+	universe, universeSource := ResolveUniverse(auto.UserID, auto.UniverseMode, automationSymbols(auto.Symbols))
 
 	sctx := StrategyContext{
 		Universe: universe, Candles: universeCandles,

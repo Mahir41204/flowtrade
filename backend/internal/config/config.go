@@ -85,6 +85,35 @@ type Config struct {
 	// unchanged from before this existed.
 	MotilalProxyURL string `mapstructure:"MOTILAL_PROXY_URL"`
 
+	// Upstox broker integration (see internal/broker/upstox). Second real
+	// adapter, added 2026-08-01 "ready but not activated" -- every field
+	// below is unset in every environment today, which is exactly what keeps
+	// it inert (Configured() reports false, so broker.RegisterStubs' stub
+	// stays authoritative for code "upstox" until these are filled in).
+	// Unlike Motilal Oswal, Upstox is OAuth2/hosted-login (Model A) only --
+	// there is no direct-credentials fallback to build, so there's no
+	// equivalent of MotilalAppSecret's userid/password/TOTP counterpart.
+	UpstoxClientID     string `mapstructure:"UPSTOX_CLIENT_ID"`
+	UpstoxClientSecret string `mapstructure:"UPSTOX_CLIENT_SECRET"`
+	// UpstoxRedirectURI must exactly match what's registered in Upstox's own
+	// developer dashboard (https://upstox.com/developer/apps) -- their OAuth
+	// flow rejects a mismatch outright, unlike MO's fixed-at-registration
+	// callback. Defaults to PublicAppURL + "/app/brokers/callback/upstox"
+	// when unset (see cmd/api/main.go), which is this app's own domain --
+	// Upstox's docs describe no MO-style "must be a separately-trusted host"
+	// restriction, so (unlike MO) this shouldn't need a Cloudflare relay.
+	// Confirm that against Upstox's actual dashboard once real credentials
+	// exist; override here if it turns out to need one.
+	UpstoxRedirectURI string `mapstructure:"UPSTOX_REDIRECT_URI"`
+	// UpstoxProxyURL, same shape and purpose as MotilalProxyURL: a SEBI
+	// circular effective 2026-04-01 extended the static-outbound-IP
+	// requirement industry-wide, not just to MO, so Upstox order placement
+	// almost certainly needs the same fixed-IP relay treatment. Can point at
+	// the same proxy box MotilalProxyURL already uses, if that proxy
+	// supports relaying to more than one upstream host -- verify rather than
+	// assume.
+	UpstoxProxyURL string `mapstructure:"UPSTOX_PROXY_URL"`
+
 	// MarketFeedEnabled turns the background bar collector on/off (see
 	// internal/marketfeed). Defaults on -- charts read from the bars it
 	// stores, so with it off they only show whatever is already in the table.
@@ -100,10 +129,25 @@ type Config struct {
 	// tradingapi@motilaloswal.com. The default below is deliberately
 	// conservative for the testing phase; raise it once a real limit is
 	// known. Yahoo (the current chart source) publishes no limit either.
+	//
+	// Retuned 2026-08-01 alongside the NIFTY 50 -> NIFTY 500 universe
+	// expansion (marketdata.NSESymbols, ~10x the symbol count): the OLD
+	// default (4000) divided by ~500 symbols yields under 8 cycles/session,
+	// which PollInterval's ceiling clamp would have silently overridden --
+	// running MORE cycles than the budget actually allows (25/session at the
+	// old 900s ceiling) rather than fewer, a 3x+ real overshoot against
+	// unauthenticated Yahoo Finance with no alert anywhere. 8000 keeps the
+	// same "conservative, self-imposed, raise later" philosophy while
+	// actually landing near the formula's own math -- see
+	// MarketFeedMaxIntervalSeconds' matching change below.
 	MarketFeedDailyCallBudget int `mapstructure:"MARKET_FEED_DAILY_CALL_BUDGET"`
 	// Clamps on the derived interval: the floor stops a large budget from
 	// becoming a hot loop, the ceiling stops a small one from leaving charts
-	// looking frozen mid-session.
+	// looking frozen mid-session. The ceiling was raised from 900 to 1800
+	// alongside the NIFTY 500 expansion above -- at ~500 symbols the natural
+	// budget-derived interval is ~25 minutes, and clamping that down to 900s
+	// is what caused the real-call overshoot MarketFeedDailyCallBudget's
+	// comment describes.
 	MarketFeedMinIntervalSeconds int `mapstructure:"MARKET_FEED_MIN_INTERVAL_SECONDS"`
 	MarketFeedMaxIntervalSeconds int `mapstructure:"MARKET_FEED_MAX_INTERVAL_SECONDS"`
 	// MarketFeedIntradayInterval is the bar granularity stored during the
@@ -204,13 +248,15 @@ func LoadConfig() {
 	viper.SetDefault("TRUSTED_PROXIES", "")
 
 	viper.SetDefault("MARKET_FEED_ENABLED", true)
-	// 4000 calls across a 6h15m session. With the NIFTY 50 universe that
-	// derives to roughly a 5-minute cadence -- matching the intraday bar
-	// granularity below, so each poll lands about one new bar. Conservative
-	// on purpose while MO's real limit is unknown.
-	viper.SetDefault("MARKET_FEED_DAILY_CALL_BUDGET", 4000)
+	// 8000 calls across a 6h15m session, ~500 tracked symbols (NIFTY 500 as
+	// of 2026-08-01) -- derives to roughly a 25-minute cadence per symbol.
+	// See MarketFeedDailyCallBudget/MarketFeedMaxIntervalSeconds' own doc
+	// comments in the Config struct above for why both moved together from
+	// their NIFTY-50-era values (4000 / 900s). Conservative on purpose while
+	// MO's real limit is unknown, same philosophy as before the expansion.
+	viper.SetDefault("MARKET_FEED_DAILY_CALL_BUDGET", 8000)
 	viper.SetDefault("MARKET_FEED_MIN_INTERVAL_SECONDS", 30)
-	viper.SetDefault("MARKET_FEED_MAX_INTERVAL_SECONDS", 900)
+	viper.SetDefault("MARKET_FEED_MAX_INTERVAL_SECONDS", 1800)
 	viper.SetDefault("MARKET_FEED_INTRADAY_INTERVAL", "5min")
 	viper.SetDefault("STATIC_IP_CONFIRMED", false)
 	viper.SetDefault("SMTP_PORT", 587)
@@ -236,6 +282,7 @@ func LoadConfig() {
 		"TWELVE_DATA_API_KEY",
 		"MOTILAL_APP_KEY", "MOTILAL_APP_SECRET", "MOTILAL_ENVIRONMENT",
 		"MO_CLIENT_IP", "MO_CLIENT_DEVICE_ID", "MOTILAL_PROXY_URL",
+		"UPSTOX_CLIENT_ID", "UPSTOX_CLIENT_SECRET", "UPSTOX_REDIRECT_URI", "UPSTOX_PROXY_URL",
 		"CREDENTIAL_ENCRYPTION_KEY",
 		"SMTP_HOST", "SMTP_USERNAME", "SMTP_PASSWORD", "SMTP_FROM",
 		"PUBLIC_APP_URL",
@@ -302,6 +349,29 @@ func LoadConfig() {
 		zap.L().Warn("MO_CLIENT_IP/MO_CLIENT_DEVICE_ID are not set -- Motilal Oswal requests carry a " +
 			"placeholder client identity (127.0.0.1 / 00:00:...). Fine for UAT, but this must be set " +
 			"before MOTILAL_ENVIRONMENT switches to production.")
+	}
+
+	if AppConfig.UpstoxClientID != "" {
+		if AppConfig.CredentialEncryptionKey == "" {
+			zap.L().Warn("UPSTOX_CLIENT_ID is set but CREDENTIAL_ENCRYPTION_KEY is not -- " +
+				"users won't be able to connect an Upstox account until it's set (see internal/crypto).")
+		}
+		if AppConfig.UpstoxClientSecret == "" {
+			zap.L().Warn("UPSTOX_CLIENT_ID is set but UPSTOX_CLIENT_SECRET is not -- " +
+				"the OAuth token exchange will fail on every login attempt until both are set together.")
+		}
+		// Warn rather than refuse to boot (unlike the MO production check
+		// above): the static-IP mandate is a 2026-04-01 industry-wide SEBI
+		// circular, not something confirmed against Upstox's own enforcement
+		// yet the way MO's MacAddress validation was confirmed against a real
+		// call -- see UpstoxProxyURL's doc comment. Escalate this to a Fatal
+		// once that's verified against a real Upstox order attempt.
+		if isProd && AppConfig.UpstoxProxyURL == "" {
+			zap.L().Warn("UPSTOX_CLIENT_ID is set in production with no UPSTOX_PROXY_URL -- order " +
+				"placement likely needs a static outbound IP under SEBI's 2026-04-01 circular, the same " +
+				"requirement Motilal Oswal already has (see MotilalProxyURL). Confirm against Upstox's own " +
+				"docs/support before relying on this in production.")
+		}
 	}
 
 	if AppConfig.PublicAppURL == "" {

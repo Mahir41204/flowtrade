@@ -1,11 +1,13 @@
 package handlers
 
 import (
+	"encoding/json"
 	"flowtrade/internal/audit"
 	"flowtrade/internal/broker"
 	"flowtrade/internal/database"
 	"flowtrade/internal/engine"
 	"flowtrade/internal/ledger"
+	"flowtrade/internal/marketdata"
 	"flowtrade/internal/models"
 	"flowtrade/internal/notify"
 	"flowtrade/internal/risk"
@@ -40,6 +42,17 @@ type CreateAutomationRequest struct {
 	Mode               string  `json:"mode" binding:"required"`
 	Capital            float64 `json:"capital" binding:"required"`
 	RiskConfig         string  `json:"risk_config"`
+	// UniverseMode picks which candidate-pool rule this automation uses --
+	// "all", "watchlist", or "custom" (see models.Automation.UniverseMode
+	// and engine.ResolveUniverse). Omitted/empty defaults to "all" here,
+	// deliberately NOT the same as the column's own DB default ("watchlist",
+	// which exists only to preserve pre-existing rows' behavior -- see that
+	// field's doc comment).
+	UniverseMode string `json:"universe_mode"`
+	// Symbols is only read when UniverseMode is "custom" -- the tickers THIS
+	// automation's candidate pool is confined to, independent of the user's
+	// shared watchlist and every other automation.
+	Symbols []string `json:"symbols"`
 }
 
 // validAutomationModes mirrors the three modes engine.go's tick()/live.go's
@@ -126,6 +139,57 @@ func (h *AutomationHandler) Create(c *gin.Context) {
 		return
 	}
 
+	// Candidate-pool choice -- validated regardless of trading mode, since a
+	// paper deployment can want a confined or full-universe pool just as
+	// much as a live one. Defaults to "all", not the column's "watchlist"
+	// default -- see CreateAutomationRequest.UniverseMode's doc comment.
+	universeMode := req.UniverseMode
+	if universeMode == "" {
+		universeMode = engine.UniverseModeAll
+	}
+	if universeMode != engine.UniverseModeAll && universeMode != engine.UniverseModeWatchlist && universeMode != engine.UniverseModeCustom {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "universe_mode must be \"all\", \"watchlist\", or \"custom\""})
+		return
+	}
+
+	symbolsJSON := "[]"
+	if universeMode == engine.UniverseModeCustom {
+		if !engine.SymbolScoped(strategy.EngineKey) {
+			c.JSON(http.StatusUnprocessableEntity, gin.H{
+				"error": fmt.Sprintf("%s trades a fixed set of instruments rather than ranking over a stock pool, so it can't take a custom symbol list", strategy.Name),
+			})
+			return
+		}
+		if len(req.Symbols) == 0 {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "choose at least one stock, or use a different pool option"})
+			return
+		}
+		seen := make(map[string]bool, len(req.Symbols))
+		cleaned := make([]string, 0, len(req.Symbols))
+		for _, raw := range req.Symbols {
+			sym := strings.ToUpper(strings.TrimSpace(raw))
+			if sym == "" || seen[sym] {
+				continue
+			}
+			if _, ok := marketdata.SymbolMap[sym]; !ok {
+				c.JSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf("unknown symbol %q", sym)})
+				return
+			}
+			seen[sym] = true
+			cleaned = append(cleaned, sym)
+		}
+		if len(cleaned) == 0 {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "symbols list is empty after validation"})
+			return
+		}
+		encoded, err := json.Marshal(cleaned)
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to encode symbols"})
+			return
+		}
+		symbolsJSON = string(encoded)
+	}
+
 	// Strategies whose INPUTS are generated cannot leave paper mode.
 	//
 	// Magic Formula and Piotroski F-Score rank real NSE securities on
@@ -178,6 +242,19 @@ func (h *AutomationHandler) Create(c *gin.Context) {
 	// UpdateMinCapital sibling, UpdateSEBIStatus), and a connected broker
 	// (there's nowhere for a "live" order to go without one).
 	if req.Mode == "live" {
+		// Rollout gate, separate from and ahead of the KYC/SEBI/broker checks
+		// below: live trading is being verified end-to-end before it's opened
+		// beyond the platform operator. Role is read from the JWT claim
+		// (middleware.JWTAuth), the same source RequireRole uses, so this
+		// can't be spoofed by a stale client-side check. Lift by deleting
+		// this block once live mode has been personally verified working.
+		role, _ := c.Get("role")
+		if role != "admin" {
+			c.JSON(http.StatusForbidden, gin.H{
+				"error": "live trading is temporarily restricted to platform administrators while it's being verified end-to-end -- paper and live_sim remain fully available",
+			})
+			return
+		}
 		var profile models.Profile
 		if err := database.DB.Where("id = ?", userID).First(&profile).Error; err != nil || profile.KYCStatus != "verified" {
 			c.JSON(http.StatusForbidden, gin.H{
@@ -251,7 +328,7 @@ func (h *AutomationHandler) Create(c *gin.Context) {
 			b, ok := broker.Get(conn.Broker)
 			if !ok || broker.IsStub(b) {
 				c.JSON(http.StatusUnprocessableEntity, gin.H{
-					"error": fmt.Sprintf("%s isn't a live trading integration yet -- Motilal Oswal is the only broker that can place real orders today", conn.Broker),
+					"error": fmt.Sprintf("%s isn't a live trading integration yet -- Motilal Oswal and Upstox are the brokers that can place real orders today", conn.Broker),
 				})
 				return
 			}
@@ -268,6 +345,8 @@ func (h *AutomationHandler) Create(c *gin.Context) {
 		Capital:            req.Capital,
 		Status:             "running",
 		RiskConfig:         req.RiskConfig,
+		Symbols:            symbolsJSON,
+		UniverseMode:       universeMode,
 	}
 
 	if auto.RiskConfig == "" {

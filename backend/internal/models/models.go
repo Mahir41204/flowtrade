@@ -171,8 +171,17 @@ type Strategy struct {
 	// strategy in any mode other than paper until a real fundamentals feed
 	// replaces the generator. Empty is treated as "real" for rows written
 	// before this field existed.
-	DataQuality string    `gorm:"type:text;default:'real';not null" json:"data_quality"`
-	CreatedAt   time.Time `gorm:"default:now();not null" json:"created_at"`
+	DataQuality string `gorm:"type:text;default:'real';not null" json:"data_quality"`
+	// BeginnerFriendly flags a strategy as suitable for a first-time user's
+	// first deploy: simple, explainable entry/exit logic (not a multi-factor
+	// or fundamentals-based rank), a real backtested Sharpe ratio above zero
+	// and max drawdown comfortably under 40%, a holding period measured in
+	// days-to-weeks rather than months-to-years, and no unusually high
+	// MinCapital. Set by hand (database.backfillBeginnerFriendlyStrategies),
+	// not derived automatically -- a strategy's Stats can go stale or get
+	// recomputed, and this shouldn't silently flip because of that.
+	BeginnerFriendly bool      `gorm:"default:false;not null" json:"beginner_friendly"`
+	CreatedAt        time.Time `gorm:"default:now();not null" json:"created_at"`
 }
 
 // DataQuality values. See Strategy.DataQuality.
@@ -332,9 +341,27 @@ type Automation struct {
 	Capital            float64    `gorm:"type:numeric;default:100000;not null" json:"capital"`
 	Status             string     `gorm:"type:text;default:'running';not null" json:"status"`
 	RiskConfig         string     `gorm:"type:jsonb;default:'{}';not null" json:"risk_config"`
-	StartedAt          time.Time  `gorm:"default:now();not null" json:"started_at"`
-	LastTickAt         *time.Time `json:"last_tick_at"`
-	LastRebalanceAt    *time.Time `json:"last_rebalance_at"`
+	// Symbols is a JSON array of tickers this automation's candidate pool is
+	// confined to, overriding the user's shared watchlist for this
+	// automation only (see engine.ResolveUniverse). The default "[]" means
+	// "no override" -- falls back to the pre-existing watchlist/full-index
+	// rule, so every row written before this field existed keeps behaving
+	// exactly as it did. Only meaningful for a strategy engine.SymbolScoped
+	// reports true for; api/handlers/automation.go's Create refuses to set
+	// this for any other strategy rather than silently ignore it.
+	Symbols string `gorm:"type:jsonb;default:'[]';not null" json:"symbols"`
+	// UniverseMode picks which rule decides this automation's candidate pool
+	// -- see engine.UniverseModeAll/Watchlist/Custom's own doc comments for
+	// what each does. The column default ("watchlist") is deliberately NOT
+	// what new deployments get -- api/handlers/automation.go's Create
+	// defaults an omitted request field to "all" instead -- it exists purely
+	// so every Automation row written before this field did keeps its exact
+	// original behavior (watchlist-if-set, else full index) with zero
+	// backfill needed.
+	UniverseMode    string     `gorm:"type:text;default:'watchlist';not null" json:"universe_mode"`
+	StartedAt       time.Time  `gorm:"default:now();not null" json:"started_at"`
+	LastTickAt      *time.Time `json:"last_tick_at"`
+	LastRebalanceAt *time.Time `json:"last_rebalance_at"`
 
 	// EntriesHaltedAt/EntriesHaltedReason record that the engine has stopped
 	// opening NEW positions for this automation while leaving exits enabled

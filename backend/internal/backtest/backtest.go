@@ -148,7 +148,7 @@ func Run(cfg Config) (Result, error) {
 		cfg.Universe = marketdata.NSESymbols
 	}
 
-	fullCandles, barsAvailable := loadUniverse()
+	fullCandles, barsAvailable := loadUniverse(cfg.Universe)
 	days := tradingDays(fullCandles)
 	if len(days) < 2 {
 		return Result{}, ErrNoUsableHistory
@@ -223,17 +223,28 @@ func replayWindowAssumption(days []time.Time, truncated int) string {
 	return base
 }
 
-// loadUniverse loads every NSE symbol's and asset class's full stored
-// history once, converted to marketdata.Candle -- mirrors
-// engine.buildUniverseCandles, but reads the FULL stored depth
-// (maxBarsPerSymbol) instead of one tick's worth, and never falls back to
-// the synthetic generator: a backtest running on fabricated prices would
-// be worse than useless, it would be actively misleading.
-func loadUniverse() (map[string][]marketdata.Candle, int) {
-	out := make(map[string][]marketdata.Candle, len(marketdata.NSESymbols)+len(marketdata.AssetClasses))
+// loadUniverse loads full stored history for exactly the symbols this
+// backtest can actually consider -- universe (cfg.Universe, already resolved
+// by the caller to either the full tracked index or a narrower
+// watchlist/custom pool -- see Run's own default-fill) plus every asset
+// class unconditionally, since fixed-sleeve strategies (Permanent
+// Portfolio, ...) read ctx.Candles[AssetDomesticEquity] etc. directly,
+// never through ctx.Universe. Mirrors engine.buildUniverseCandles, but
+// reads the FULL stored depth (maxBarsPerSymbol) instead of one tick's
+// worth, and never falls back to the synthetic generator: a backtest
+// running on fabricated prices would be worse than useless, it would be
+// actively misleading.
+//
+// Scoped to `universe` rather than always loading marketdata.NSESymbols in
+// full: a backtest for a 3-stock custom automation has no use for the other
+// ~500 symbols' history, and at the NIFTY 500 scale that used to mean ~500
+// sequential single-symbol DB round-trips on every backtest request
+// regardless of how narrow the actual pool was.
+func loadUniverse(universe []marketdata.Symbol) (map[string][]marketdata.Candle, int) {
+	out := make(map[string][]marketdata.Candle, len(universe)+len(marketdata.AssetClasses))
 	total := 0
 
-	for _, sym := range marketdata.NSESymbols {
+	for _, sym := range universe {
 		bars, err := marketfeed.LoadBars(sym.Ticker, dailyBarInterval, maxBarsPerSymbol)
 		if err != nil || len(bars) == 0 {
 			continue

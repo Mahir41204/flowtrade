@@ -4,7 +4,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { tradesApi, brokersApi, marketApi, ordersApi } from "@/lib/api/resources";
 import type { Order } from "@/lib/api/types";
 import { ApiError } from "@/lib/api/http";
-import { useAuthUser } from "@/lib/use-auth";
+import { useAuthUser, useIsAdmin } from "@/lib/use-auth";
 import { PageBody, PageHeader, Section } from "@/components/rf/primitives";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
@@ -20,7 +20,7 @@ export const Route = createFileRoute("/_authenticated/app/trade")({
 });
 
 // "paper" or a real BrokerConnection.id -- only connections for brokers with
-// a real adapter (Motilal Oswal today) are offered as an execution venue,
+// a real adapter (Motilal Oswal, Upstox) are offered as an execution venue,
 // since every other broker code is still a placeholder that can't actually
 // execute.
 const PAPER_VENUE = "paper";
@@ -38,6 +38,7 @@ const POLL_MS = 10_000;
 
 function ManualTrade() {
   const { user } = useAuthUser();
+  const isAdmin = useIsAdmin();
   const qc = useQueryClient();
   const [symbol, setSymbol] = useState("RELIANCE");
   const [search, setSearch] = useState("");
@@ -73,9 +74,15 @@ function ManualTrade() {
     queryFn: () => brokersApi.list(),
     enabled: !!user,
   });
-  const liveVenues = (connections ?? []).filter(
-    (c) => c.broker === "motilal_oswal" && c.status === "connected",
-  );
+  // Live trading is admin-only during rollout (backend enforces this
+  // independently in manual_trade.go's placeViaBroker) -- an empty list
+  // here just means a non-admin never sees a real venue to pick, and the
+  // effect below already falls back to Paper if the selection disappears.
+  const liveVenues = isAdmin
+    ? (connections ?? []).filter(
+        (c) => (c.broker === "motilal_oswal" || c.broker === "upstox") && c.status === "connected",
+      )
+    : [];
 
   // If the previously-selected live venue is no longer in the (successfully
   // loaded) list -- broker disconnected, connection removed -- fall back to
@@ -357,13 +364,13 @@ function ManualTrade() {
                       <option value={PAPER_VENUE}>Paper (simulated fill, live price)</option>
                       {liveVenues.map((c) => (
                         <option key={c.id} value={c.id}>
-                          {c.account_label || "Motilal Oswal"} (live)
+                          {c.account_label || (c.broker === "upstox" ? "Upstox" : "Motilal Oswal")} (live)
                         </option>
                       ))}
                     </select>
                     {venue !== PAPER_VENUE && (
                       <p className="mt-1 text-xs text-muted-foreground">
-                        Real order via Motilal Oswal, using your connected account's login.
+                        Real order via your connected broker account's login.
                       </p>
                     )}
                     {connectionsError && !connectionsFetching && (

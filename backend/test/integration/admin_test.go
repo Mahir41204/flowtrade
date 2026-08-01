@@ -26,8 +26,10 @@ func promoteToAdmin(t *testing.T, userID string) {
 // in again to get an access token whose embedded role claim actually says
 // "admin" (a token minted before the promotion still says "user" -- see
 // AuthHandler.Refresh's doc comment on why the role is only re-read on
-// refresh/re-login, not on every request).
-func adminTokenFor(t *testing.T, r *gin.Engine, email string) string {
+// refresh/re-login, not on every request). Also returns the userID, since
+// most admin-token callers end up needing it too (seeding fixtures owned by
+// this user, marking their own KYC, etc.).
+func adminTokenFor(t *testing.T, r *gin.Engine, email string) (accessToken, userID string) {
 	t.Helper()
 	testutil.RequireCredentialEncryptionKey(t)
 
@@ -67,7 +69,7 @@ func adminTokenFor(t *testing.T, r *gin.Engine, email string) string {
 	if wMFA.Code != http.StatusOK {
 		t.Fatalf("mfa/verify after promotion: status = %d, want 200, body: %s", wMFA.Code, wMFA.Body.String())
 	}
-	return mfaResp.AccessToken
+	return mfaResp.AccessToken, userID
 }
 
 func TestAdminEndpointsRequireAdminRole(t *testing.T) {
@@ -92,7 +94,7 @@ func TestAdminEndpointsRequireAdminRole(t *testing.T) {
 func TestAdminAutomationsSeesAllUsers(t *testing.T) {
 	testutil.RequireDB(t)
 	r := testutil.NewRouter()
-	tokenAdmin := adminTokenFor(t, r, "admin-sees-all@example.com")
+	tokenAdmin, _ := adminTokenFor(t, r, "admin-sees-all@example.com")
 	tokenOther, _ := testutil.RegisterAndLogin(t, r, "admin-sees-all-other@example.com", "correct-horse-battery-staple")
 
 	var strategies []struct {
@@ -146,7 +148,7 @@ func TestAdminAutomationsSeesAllUsers(t *testing.T) {
 func TestResumeAutomationsOnlyTouchesWhatItHalted(t *testing.T) {
 	testutil.RequireDB(t)
 	r := testutil.NewRouter()
-	tokenAdmin := adminTokenFor(t, r, "admin-resume-all@example.com")
+	tokenAdmin, _ := adminTokenFor(t, r, "admin-resume-all@example.com")
 	tokenUser, _ := testutil.RegisterAndLogin(t, r, "resume-all-user@example.com", "correct-horse-battery-staple")
 
 	var strategies []struct {

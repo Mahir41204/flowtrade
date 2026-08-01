@@ -40,7 +40,7 @@ func TestSendEmailPrefersBrevoAPIWhenConfigured(t *testing.T) {
 		w.Write([]byte(`{"messageId":"test-id"}`))
 	})
 
-	if err := SendEmail("someone@example.com", "test subject", "test body"); err != nil {
+	if err := SendEmail("someone@example.com", "test subject", "<p>test body</p>", "test body"); err != nil {
 		t.Fatalf("SendEmail: %v", err)
 	}
 
@@ -56,8 +56,9 @@ func TestSendEmailPrefersBrevoAPIWhenConfigured(t *testing.T) {
 	if len(gotBody.To) != 1 || gotBody.To[0].Email != "someone@example.com" {
 		t.Errorf("to = %v, want [someone@example.com]", gotBody.To)
 	}
-	if gotBody.Subject != "test subject" || gotBody.TextContent != "test body" {
-		t.Errorf("subject/body = %q/%q, want test subject/test body", gotBody.Subject, gotBody.TextContent)
+	if gotBody.Subject != "test subject" || gotBody.TextContent != "test body" || gotBody.HTMLContent != "<p>test body</p>" {
+		t.Errorf("subject/text/html = %q/%q/%q, want test subject/test body/<p>test body</p>",
+			gotBody.Subject, gotBody.TextContent, gotBody.HTMLContent)
 	}
 }
 
@@ -67,7 +68,7 @@ func TestSendEmailSurfacesBrevoAPIErrors(t *testing.T) {
 		w.Write([]byte(`{"code":"unauthorized","message":"Key not found"}`))
 	})
 
-	err := SendEmail("someone@example.com", "subject", "body")
+	err := SendEmail("someone@example.com", "subject", "<p>body</p>", "body")
 	if err == nil {
 		t.Fatal("SendEmail returned nil error for a 401 Brevo response, want a surfaced error")
 	}
@@ -82,7 +83,7 @@ func TestSendEmailWithAttachmentUsesBrevoAPIWhenConfigured(t *testing.T) {
 		w.WriteHeader(http.StatusCreated)
 	})
 
-	err := SendEmailWithAttachment("someone@example.com", "subject", "body",
+	err := SendEmailWithAttachment("someone@example.com", "subject", "<p>body</p>", "body",
 		"report.csv", "text/csv", []byte("col1,col2\n1,2\n"))
 	if err != nil {
 		t.Fatalf("SendEmailWithAttachment: %v", err)

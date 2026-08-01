@@ -1,9 +1,9 @@
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
-import { strategiesApi, brokersApi, automationsApi, watchlistApi } from "@/lib/api/resources";
+import { strategiesApi, brokersApi, automationsApi, watchlistApi, marketApi } from "@/lib/api/resources";
 import { ApiError } from "@/lib/api/http";
-import { useAuthUser } from "@/lib/use-auth";
+import { useAuthUser, useIsAdmin } from "@/lib/use-auth";
 import { PageBody, PageHeader, Section } from "@/components/rf/primitives";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -17,17 +17,26 @@ export const Route = createFileRoute("/_authenticated/app/deploy/$id")({
   component: Deploy,
 });
 
-// Every broker code the Connect flow accepts, including the one real
-// adapter (Motilal Oswal) alongside the simulated ones -- this page just
+// Every broker code the Connect flow accepts, including both real adapters
+// (Motilal Oswal, Upstox) alongside the simulated ones -- this page just
 // needs a display name, not whether the adapter is real.
 const ALL_BROKER_NAMES: Record<string, string> = {
   ...SIMULATED_BROKERS,
   motilal_oswal: "Motilal Oswal",
+  upstox: "Upstox",
 };
+
+// Brokers with a real adapter -- the only ones "live" mode may route
+// through (see engine.SymbolScoped-adjacent reasoning: offering a broker
+// with no real PlaceOrder would clear the live-deploy gate and then fail
+// every single order with ErrNotImplemented). Keep in sync with
+// backend/internal/broker's real (non-stub) registrations.
+const REAL_BROKER_CODES = new Set(["motilal_oswal", "upstox"]);
 
 function Deploy() {
   const { id } = Route.useParams();
   const { user } = useAuthUser();
+  const isAdmin = useIsAdmin();
   const qc = useQueryClient();
   const navigate = useNavigate();
   const [capital, setCapital] = useState(200000);
@@ -37,6 +46,15 @@ function Deploy() {
   const [posSize, setPosSize] = useState(15);
   const [liveConfirmed, setLiveConfirmed] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  // Which candidate pool THIS automation gets -- see engine.ResolveUniverse.
+  // "all" is the default: most users have no watchlist opinion, and
+  // confining a strategy to a shared, possibly-empty, possibly-belongs-to-a-
+  // different-automation watchlist by default was the exact bug this
+  // replaced. "watchlist" is the pre-2026-08 behavior for anyone who wants
+  // it; "custom" lets this one deployment pick its own list.
+  const [poolChoice, setPoolChoice] = useState<"all" | "watchlist" | "custom">("all");
+  const [customSymbols, setCustomSymbols] = useState<string[]>([]);
+  const [symbolSearch, setSymbolSearch] = useState("");
 
   const { data: strategy } = useQuery({
     queryKey: ["strategy", id],
@@ -54,7 +72,11 @@ function Deploy() {
   const trackRecordBlocked = shadowStatus ? !shadowStatus.eligible_for_live_sim : false;
   const sebiBlocked = strategy ? strategy.sebi_registration_status !== "registered" : true;
   const kycBlocked = user ? user.kyc_status !== "verified" : true;
-  const liveBlocked = trackRecordBlocked || sebiBlocked || kycBlocked;
+  // Backend enforces this independently (automation.go's Create) -- this is
+  // UX only, so a non-admin doesn't get confused chasing KYC/SEBI/track-
+  // record requirements for a mode they can't reach regardless.
+  const adminOnlyBlocked = !isAdmin;
+  const liveBlocked = adminOnlyBlocked || trackRecordBlocked || sebiBlocked || kycBlocked;
 
   const { data: brokers } = useQuery({
     queryKey: ["brokers", user?.id],
@@ -72,6 +94,41 @@ function Deploy() {
     enabled: !!user,
   });
 
+  // Fixed-sleeve strategies (Permanent Portfolio, Dual Momentum GEM, ...)
+  // never consult a stock pool at all -- see engine.SymbolScoped's own doc
+  // comment. Defaults to false (picker hidden) if this field is somehow
+  // absent, since a shown-but-ignored picker is more misleading than a
+  // missing one.
+  const symbolScoped = strategy?.symbol_scoped ?? false;
+
+  // Searchable source for the custom-pool picker -- the same tracked
+  // universe ResolveUniverse itself validates against server-side.
+  const { data: symbolMeta } = useQuery({
+    queryKey: ["market-symbols"],
+    queryFn: () => marketApi.symbols(),
+    enabled: !!user && symbolScoped,
+    staleTime: 60 * 60_000,
+  });
+  const symbolMatches =
+    symbolSearch.trim().length > 0
+      ? (symbolMeta ?? [])
+          .filter(
+            (s) =>
+              !customSymbols.includes(s.ticker) &&
+              (s.ticker.toLowerCase().includes(symbolSearch.trim().toLowerCase()) ||
+                s.name.toLowerCase().includes(symbolSearch.trim().toLowerCase())),
+          )
+          .slice(0, 8)
+      : [];
+  function addCustomSymbol(ticker: string) {
+    setCustomSymbols((prev) => (prev.includes(ticker) ? prev : [...prev, ticker]));
+    setSymbolSearch("");
+  }
+  function removeCustomSymbol(ticker: string) {
+    setCustomSymbols((prev) => prev.filter((t) => t !== ticker));
+  }
+  const customPoolEmpty = symbolScoped && poolChoice === "custom" && customSymbols.length === 0;
+
   async function submit() {
     if (!user || !strategy) return;
     setSubmitting(true);
@@ -82,6 +139,11 @@ function Deploy() {
         mode,
         capital,
         risk_config: { max_daily_loss_pct: dailyLoss, max_position_pct: posSize },
+        // Fixed-sleeve strategies ignore this server-side regardless, but
+        // send "all" rather than the raw pool choice so their request body
+        // doesn't carry a "custom"/"watchlist" value that would never apply.
+        universe_mode: symbolScoped ? poolChoice : "all",
+        symbols: symbolScoped && poolChoice === "custom" ? customSymbols : undefined,
       });
       qc.invalidateQueries();
       toast.success("Automation started");
@@ -152,9 +214,11 @@ function Deploy() {
                       onClick={() => setMode("live")}
                       disabled={liveBlocked}
                       title={
-                        liveBlocked
-                          ? "See the requirements below"
-                          : undefined
+                        adminOnlyBlocked
+                          ? "Live trading is admin-only right now"
+                          : liveBlocked
+                            ? "See the requirements below"
+                            : undefined
                       }
                       className={`rounded-md border px-3 py-2 text-sm disabled:cursor-not-allowed disabled:opacity-50 ${mode === "live" ? "border-destructive bg-destructive/10 text-destructive" : "border-border bg-surface"}`}
                     >
@@ -168,7 +232,13 @@ function Deploy() {
                         : "Deploy this strategy in paper mode first -- live-sim needs at least one paper deployment on record."}
                     </p>
                   )}
-                  {mode === "live" && liveBlocked && (
+                  {mode === "live" && adminOnlyBlocked && (
+                    <p className="mt-1.5 text-xs text-warning">
+                      Live trading is limited to platform administrators while it's being verified
+                      end-to-end. Paper and live-sim are fully available in the meantime.
+                    </p>
+                  )}
+                  {mode === "live" && !adminOnlyBlocked && liveBlocked && (
                     <ul className="mt-1.5 space-y-0.5 text-xs text-warning">
                       {trackRecordBlocked && (
                         <li>
@@ -195,16 +265,18 @@ function Deploy() {
               <Section title="Broker">
                 <div className="p-5">
                   {(() => {
-                    // "live" needs an adapter that can actually reach a
-                    // real exchange -- Motilal Oswal is the only one today
-                    // (see internal/broker). Offering a stub broker here
-                    // would just mean every order fails at PlaceOrder with
+                    // "live" needs an adapter that can actually reach a real
+                    // exchange -- Motilal Oswal and Upstox today (see
+                    // REAL_BROKER_CODES). Offering a stub broker here would
+                    // just mean every order fails at PlaceOrder with
                     // ErrNotImplemented.
                     const eligible =
-                      mode === "live" ? (brokers ?? []).filter((b) => b.broker === "motilal_oswal") : (brokers ?? []);
+                      mode === "live"
+                        ? (brokers ?? []).filter((b) => REAL_BROKER_CODES.has(b.broker))
+                        : (brokers ?? []);
                     return eligible.length === 0 ? (
                       <p className="text-sm text-muted-foreground">
-                        No connected {mode === "live" ? "real (Motilal Oswal) " : ""}brokers.{" "}
+                        No connected {mode === "live" ? "real (Motilal Oswal/Upstox) " : ""}brokers.{" "}
                         <a href="/app/brokers" className="text-primary hover:underline">
                           Connect one →
                         </a>
@@ -263,46 +335,162 @@ function Deploy() {
               subtitle="The candidate pool it ranks over. Which of these it actually buys is the strategy's own decision, made on its criteria."
             >
               <div className="p-5">
-                {watchlist === undefined ? (
-                  <p className="text-sm text-muted-foreground">Loading your watchlist…</p>
-                ) : watchlist.length > 0 ? (
-                  <>
-                    <p className="text-sm">
-                      Confined to the{" "}
-                      <span className="font-medium">{watchlist.length} stocks on your watchlist</span>
-                      . It will never open a position outside this list.
-                    </p>
-                    <div className="mt-3 flex flex-wrap gap-1.5">
-                      {watchlist.map((w) => (
-                        <span
-                          key={w.id}
-                          className="rounded-full border border-border bg-surface px-2 py-0.5 text-xs"
-                        >
-                          {w.symbol}
-                        </span>
-                      ))}
-                    </div>
-                    <p className="mt-3 text-xs text-muted-foreground">
-                      Add or remove stocks on the{" "}
-                      <a href="/app/watchlist" className="text-primary hover:underline">
-                        Watchlist page
-                      </a>{" "}
-                      — changes apply to running automations from their next evaluation.
-                    </p>
-                  </>
+                {!symbolScoped ? (
+                  <p className="text-sm text-muted-foreground">
+                    {strategy.name} trades a fixed set of instruments on its own rules (an index
+                    fund/gold/cash-style sleeve) rather than ranking over a stock pool -- your
+                    watchlist and the picker below don't apply to it.
+                  </p>
                 ) : (
-                  <div className="flex items-start gap-2 rounded-md border border-warning/30 bg-warning/5 p-3 text-xs text-warning">
-                    <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
-                    <p>
-                      Your watchlist is empty, so this strategy will rank over the entire tracked
-                      universe (all 50 NIFTY constituents plus the Gold ETF). That spreads your
-                      capital thinly and produces a lot of orders.{" "}
-                      <a href="/app/watchlist" className="underline">
-                        Add the stocks you want traded
-                      </a>{" "}
-                      to confine it to those.
-                    </p>
-                  </div>
+                  <>
+                    <div className="flex items-center rounded-md border border-border bg-surface p-0.5 text-xs w-fit">
+                      <button
+                        onClick={() => setPoolChoice("all")}
+                        className={`rounded px-3 py-1.5 font-medium transition-colors ${poolChoice === "all" ? "bg-primary/10 text-primary" : "text-muted-foreground hover:text-foreground"}`}
+                      >
+                        All tracked stocks
+                      </button>
+                      <button
+                        onClick={() => setPoolChoice("watchlist")}
+                        className={`rounded px-3 py-1.5 font-medium transition-colors ${poolChoice === "watchlist" ? "bg-primary/10 text-primary" : "text-muted-foreground hover:text-foreground"}`}
+                      >
+                        My watchlist
+                      </button>
+                      <button
+                        onClick={() => setPoolChoice("custom")}
+                        className={`rounded px-3 py-1.5 font-medium transition-colors ${poolChoice === "custom" ? "bg-primary/10 text-primary" : "text-muted-foreground hover:text-foreground"}`}
+                      >
+                        Choose stocks for this automation
+                      </button>
+                    </div>
+
+                    {poolChoice === "all" ? (
+                      <div className="mt-3 flex items-start gap-2 rounded-md border border-warning/30 bg-warning/5 p-3 text-xs text-warning">
+                        <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+                        <p>
+                          Ranks over the entire tracked universe
+                          {symbolMeta ? ` (${symbolMeta.length} stocks)` : ""} every tick. Spreading
+                          one automation's capital across that many candidates usually means small,
+                          thinly-sized positions and more orders rejected for want of capital --
+                          which tends to hurt realized profit rather than help it. Narrowing to your{" "}
+                          <button
+                            onClick={() => setPoolChoice("watchlist")}
+                            className="underline hover:no-underline"
+                          >
+                            watchlist
+                          </button>{" "}
+                          or a{" "}
+                          <button
+                            onClick={() => setPoolChoice("custom")}
+                            className="underline hover:no-underline"
+                          >
+                            custom list
+                          </button>{" "}
+                          usually concentrates capital into fewer, larger, more meaningful positions.
+                        </p>
+                      </div>
+                    ) : poolChoice === "watchlist" ? (
+                      <div className="mt-3">
+                        {watchlist === undefined ? (
+                          <p className="text-sm text-muted-foreground">Loading your watchlist…</p>
+                        ) : watchlist.length > 0 ? (
+                          <>
+                            <p className="text-sm">
+                              Confined to the{" "}
+                              <span className="font-medium">
+                                {watchlist.length} stocks on your watchlist
+                              </span>
+                              . It will never open a position outside this list.
+                            </p>
+                            <div className="mt-3 flex flex-wrap gap-1.5">
+                              {watchlist.map((w) => (
+                                <span
+                                  key={w.id}
+                                  className="rounded-full border border-border bg-surface px-2 py-0.5 text-xs"
+                                >
+                                  {w.symbol}
+                                </span>
+                              ))}
+                            </div>
+                            <p className="mt-3 text-xs text-muted-foreground">
+                              Add or remove stocks on the{" "}
+                              <a href="/app/watchlist" className="text-primary hover:underline">
+                                Watchlist page
+                              </a>{" "}
+                              — changes apply to running automations from their next evaluation.
+                              Shared across every automation that uses "My watchlist" -- switch to
+                              "Choose stocks for this automation" above to give just this one its
+                              own list instead.
+                            </p>
+                          </>
+                        ) : (
+                          <div className="flex items-start gap-2 rounded-md border border-warning/30 bg-warning/5 p-3 text-xs text-warning">
+                            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+                            <p>
+                              Your watchlist is empty, so this falls back to the entire tracked
+                              universe{symbolMeta ? ` (${symbolMeta.length} stocks)` : ""} -- the
+                              same effect as "All tracked stocks" above.{" "}
+                              <a href="/app/watchlist" className="underline">
+                                Add stocks to your watchlist
+                              </a>{" "}
+                              or choose a list for just this automation above.
+                            </p>
+                          </div>
+                        )}
+                      </div>
+                    ) : (
+                      <div className="mt-3">
+                        <div className="relative">
+                          <Input
+                            value={symbolSearch}
+                            onChange={(e) => setSymbolSearch(e.target.value)}
+                            placeholder="Search by ticker or name…"
+                          />
+                          {symbolMatches.length > 0 && (
+                            <div className="absolute z-10 mt-1 w-full overflow-hidden rounded-md border border-border bg-card shadow-lg">
+                              {symbolMatches.map((s) => (
+                                <button
+                                  key={s.ticker}
+                                  onClick={() => addCustomSymbol(s.ticker)}
+                                  className="block w-full px-3 py-1.5 text-left text-sm hover:bg-primary/10"
+                                >
+                                  <span className="font-medium">{s.ticker}</span>{" "}
+                                  <span className="text-muted-foreground">— {s.name}</span>
+                                </button>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                        <div className="mt-3 flex flex-wrap gap-1.5">
+                          {customSymbols.length === 0 ? (
+                            <p className="text-xs text-muted-foreground">
+                              No stocks chosen yet — search above and click a result to add it.
+                            </p>
+                          ) : (
+                            customSymbols.map((sym) => (
+                              <span
+                                key={sym}
+                                className="flex items-center gap-1 rounded-full border border-primary/40 bg-primary/10 px-2 py-0.5 text-xs text-primary"
+                              >
+                                {sym}
+                                <button
+                                  onClick={() => removeCustomSymbol(sym)}
+                                  className="ml-0.5 text-primary/70 hover:text-primary"
+                                  aria-label={`Remove ${sym}`}
+                                >
+                                  ×
+                                </button>
+                              </span>
+                            ))
+                          )}
+                        </div>
+                        <p className="mt-3 text-xs text-muted-foreground">
+                          Confined to exactly these stocks for this automation only -- your shared
+                          watchlist and any other automation you've deployed are unaffected.
+                        </p>
+                      </div>
+                    )}
+                  </>
                 )}
               </div>
             </Section>
@@ -361,12 +549,30 @@ function Deploy() {
                   <span className="text-muted-foreground">Max position</span>
                   <span className="num">{posSize}%</span>
                 </div>
+                {symbolScoped && (
+                  <div className="flex justify-between">
+                    <span className="text-muted-foreground">Stock pool</span>
+                    <span>
+                      {poolChoice === "all"
+                        ? "All tracked stocks"
+                        : poolChoice === "watchlist"
+                          ? "My watchlist"
+                          : `${customSymbols.length} chosen for this automation`}
+                    </span>
+                  </div>
+                )}
               </div>
+              {customPoolEmpty && (
+                <p className="mt-3 text-xs text-warning">
+                  Choose at least one stock above, or switch back to "My watchlist".
+                </p>
+              )}
               <Button
                 onClick={submit}
                 disabled={
                   submitting ||
                   belowMin ||
+                  customPoolEmpty ||
                   (mode === "live_sim" && (!brokerId || trackRecordBlocked)) ||
                   (mode === "live" && (!brokerId || liveBlocked || !liveConfirmed))
                 }

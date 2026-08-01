@@ -449,7 +449,9 @@ function Settings() {
                   <div>
                     <p className="text-sm font-medium">Email</p>
                     <p className="text-xs text-muted-foreground">
-                      Trade fills, rejections, and automation pauses -- everything the bell shows.
+                      KYC decisions and your reports below -- kept deliberately short so your inbox
+                      isn't a copy of the notification bell. Everything still shows up there
+                      (and via webhook, if that's on) regardless of this setting.
                     </p>
                   </div>
                   <Switch checked={emailEnabled} onCheckedChange={setEmailEnabled} />

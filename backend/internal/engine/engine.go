@@ -516,7 +516,7 @@ func (s *SimulationRuntime) tick() {
 		// full index is still what's passed to the Risk Engine below, because
 		// its sector/correlation checks must classify positions the user has
 		// since removed from their watchlist, not silently exclude them.
-		universe, universeSource := ResolveUniverse(auto.UserID)
+		universe, universeSource := ResolveUniverse(auto.UserID, auto.UniverseMode, automationSymbols(auto.Symbols))
 
 		ctx := StrategyContext{
 			Universe:         universe,

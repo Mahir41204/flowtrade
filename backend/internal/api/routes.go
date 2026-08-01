@@ -164,6 +164,11 @@ func SetupRoutes(r *gin.Engine) {
 			// Trades
 			tradeHandler := &handlers.TradeHandler{}
 			protected.GET("/trades", tradeHandler.GetAll)
+			// Full-history aggregation (win rate, profit factor, monthly P&L) --
+			// see handlers.TradeHandler.GetStats's own doc comment for why this
+			// exists as a separate, unbounded endpoint rather than reusing
+			// GetAll's row-capped feed.
+			protected.GET("/trades/stats", tradeHandler.GetStats)
 			protected.POST("/trades/manual", handlers.NewManualTradeHandler().Place)
 
 			// Orders

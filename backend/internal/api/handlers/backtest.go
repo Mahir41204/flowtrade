@@ -63,7 +63,10 @@ func (h *BacktestHandler) Run(c *gin.Context) {
 	// than the same rules over a different (usually much wider) universe --
 	// see engine.ResolveUniverse. universeSource decides whether this run is
 	// canonical enough to update the shared marketplace stats, below.
-	universe, universeSource := engine.ResolveUniverse(userID.(uuid.UUID))
+	// No automation exists yet at backtest time (this runs before deploy), so
+	// there's no per-automation universe mode/Symbols to apply here -- always
+	// the user's watchlist/default rule, same as before UniverseMode existed.
+	universe, universeSource := engine.ResolveUniverse(userID.(uuid.UUID), engine.UniverseModeWatchlist, nil)
 
 	result, err := backtest.Run(backtest.Config{
 		EngineKey:          strategy.EngineKey,

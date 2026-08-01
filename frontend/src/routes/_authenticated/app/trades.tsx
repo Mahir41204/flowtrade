@@ -248,9 +248,11 @@ function Trades() {
                   {exp.universeSource && (
                     <p className="mt-0.5 text-xs text-muted-foreground">
                       Selected from{" "}
-                      {exp.universeSource === "watchlist"
-                        ? `your watchlist${exp.universeSize ? ` (${exp.universeSize} stocks)` : ""}`
-                        : "the full tracked universe (NIFTY 50 + the Gold ETF) — add symbols to your watchlist to narrow this"}
+                      {exp.universeSource === "automation"
+                        ? `the stock list chosen for this automation${exp.universeSize ? ` (${exp.universeSize} stocks)` : ""}`
+                        : exp.universeSource === "watchlist"
+                          ? `your watchlist${exp.universeSize ? ` (${exp.universeSize} stocks)` : ""}`
+                          : `the full tracked universe${exp.universeSize ? ` (${exp.universeSize} stocks)` : ""} — narrow this from the automation's own settings`}
                     </p>
                   )}
                 </div>

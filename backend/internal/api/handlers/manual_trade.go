@@ -444,6 +444,15 @@ func placeViaBroker(c *gin.Context, userID uuid.UUID, req PlaceManualTradeReques
 		c.JSON(status, gin.H{"error": reason, "order": order})
 	}
 
+	// Rollout gate, ahead of KYC: live trading is being verified end-to-end
+	// before it's opened beyond the platform operator. See the identical
+	// gate and comment on automation.go's Create -- lift both together.
+	if role, _ := c.Get("role"); role != "admin" {
+		reject(http.StatusForbidden,
+			"live trading is temporarily restricted to platform administrators while it's being verified end-to-end -- paper and live_sim remain fully available", nil, nil)
+		return
+	}
+
 	// Real money, real broker -- gated on KYC before anything else here,
 	// same as the idempotency pre-check above. See api/handlers/kyc.go.
 	// Paper orders and simply connecting/viewing a broker are NOT gated:

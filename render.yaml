@@ -36,8 +36,11 @@ services:
         value: https://flowtrade.wystone.tech
       - key: STATIC_IP_CONFIRMED
         value: "false"
+      # Set to "false" once the app is open to a first beta tester (2026-08)
+      # -- see RUNBOOK.md's "Early access gate" for how to flip this in the
+      # Render dashboard on the live service, which this file does not drive.
       - key: EARLY_ACCESS_MODE
-        value: "true"
+        value: "false"
       - key: EARLY_ACCESS_OWNER_EMAIL
         value: pmahir2004@gmail.com
       # Everything below is sensitive, or Motilal Oswal broker config left

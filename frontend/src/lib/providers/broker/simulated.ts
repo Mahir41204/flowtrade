@@ -1,8 +1,10 @@
 import type { IBrokerProvider } from "./types";
 
-// Backs the placeholder "Connect a broker" flow for the five disclosed-
-// simulated connections (Zerodha/Groww/Upstox/AngelOne/Dhan) on the Brokers
-// page -- there's no real backend for any of them, so connect/disconnect/
+// Backs the placeholder "Connect a broker" flow for the four disclosed-
+// simulated connections (Zerodha/Groww/AngelOne/Dhan) on the Brokers page --
+// Upstox moved out of this list 2026-08-01 once it got a real adapter (see
+// internal/broker/upstox and brokers.tsx's own Upstox section). There's no
+// real backend for any of the four remaining ones, so connect/disconnect/
 // ping are simulated outright. Placing orders through one of these was never
 // wired up anywhere in the app (Manual Trade only ever routes through a real
 // broker.Broker adapter or FlowTrade's own paper ledger -- see
@@ -30,12 +32,11 @@ function delay(ms: number) {
   return new Promise((r) => setTimeout(r, ms));
 }
 
-export type BrokerKind = "zerodha" | "groww" | "upstox" | "angelone" | "dhan";
+export type BrokerKind = "zerodha" | "groww" | "angelone" | "dhan";
 
 export const SIMULATED_BROKERS: Record<BrokerKind, string> = {
   zerodha: "Zerodha",
   groww: "Groww",
-  upstox: "Upstox",
   angelone: "Angel One",
   dhan: "Dhan",
 };

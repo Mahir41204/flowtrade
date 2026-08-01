@@ -292,7 +292,16 @@ export interface Strategy {
   sebi_registration_status: string;
   /** "real" | "simulated_fundamentals". A simulated-fundamentals strategy is paper-only. */
   data_quality: string;
+  /** Curated by hand from real backtest stats -- simple logic, positive
+   * Sharpe, moderate drawdown, a short-to-medium holding period. See
+   * database.backfillBeginnerFriendlyStrategies. */
+  beginner_friendly: boolean;
   created_at: string;
+  /** Only present on GetById -- whether this strategy ranks over a stock
+   * pool at all, i.e. whether a per-automation symbol list would do
+   * anything. Fixed-sleeve strategies (Permanent Portfolio, Dual Momentum
+   * GEM, ...) are false. See engine.SymbolScoped. */
+  symbol_scoped?: boolean;
 }
 
 export interface UserStrategyFavorite {
@@ -319,6 +328,12 @@ export interface Automation {
   entries_halted_reason: string;
   /** Why the Risk Engine auto-suspended this automation (drawdown breach). Set when status is "suspended". */
   suspended_reason: string;
+  /** Which candidate-pool rule this automation uses -- "all", "watchlist",
+   * or "custom" -- see engine.ResolveUniverse. */
+  universe_mode: "all" | "watchlist" | "custom";
+  /** This automation's own candidate-pool override, only meaningful when
+   * universe_mode is "custom" -- see engine.ResolveUniverse. */
+  symbols: string[];
   strategies: Strategy;
 }
 
@@ -355,7 +370,7 @@ export interface TradeExplanation {
   algoId?: string;
   executionTs?: string;
   source?: string;
-  /** Which candidate pool the strategy ranked over: "watchlist" or "nifty50" (see engine.ResolveUniverse). */
+  /** Which candidate pool the strategy ranked over: "automation" (this automation's own Symbols override), "watchlist", or "nifty50" (see engine.ResolveUniverse). */
   universeSource?: string;
   universeSize?: number;
   brokerOrderId?: string;
@@ -374,6 +389,29 @@ export interface Trade {
   pnl: number;
   explanation: TradeExplanation;
   executed_at: string;
+}
+
+export interface MonthlyPnL {
+  month: string;
+  pnl: number;
+}
+
+/** Server-computed over a mode's FULL trade history -- see
+ * handlers.TradeHandler.GetStats. `since` is the earliest trade's
+ * executed_at, or null with no trades yet. */
+export interface TradeStats {
+  total_trades: number;
+  wins: number;
+  losses: number;
+  gross_profit: number;
+  gross_loss: number;
+  net_pnl: number;
+  win_rate_pct: number;
+  profit_factor: number | null;
+  avg_win: number;
+  avg_loss: number;
+  since: string | null;
+  monthly: MonthlyPnL[];
 }
 
 export interface Notification {

@@ -3,6 +3,7 @@ package handlers
 import (
 	"encoding/json"
 	"flowtrade/internal/database"
+	"flowtrade/internal/engine"
 	"flowtrade/internal/models"
 	"fmt"
 	"net/http"
@@ -47,7 +48,14 @@ func (h *StrategyHandler) GetById(c *gin.Context) {
 		c.JSON(http.StatusNotFound, gin.H{"error": "strategy not found"})
 		return
 	}
-	c.JSON(http.StatusOK, strategy)
+	// SymbolScoped tells the deploy page whether offering a per-automation
+	// stock picker means anything for this strategy -- see
+	// engine.SymbolScoped's own doc comment for the fixed-sleeve strategies
+	// it's false for.
+	c.JSON(http.StatusOK, struct {
+		models.Strategy
+		SymbolScoped bool `json:"symbol_scoped"`
+	}{strategy, engine.SymbolScoped(strategy.EngineKey)})
 }
 
 // GetShadowStatus reports this user's live_sim eligibility for a strategy

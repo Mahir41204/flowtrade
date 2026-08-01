@@ -135,10 +135,12 @@ holding the `admin` role — everyone else gets a friendly "still in
 development, we'd love to have you as an early customer" response (no real
 account, no session) and their email lands in the `waitlist_signups` table
 (`Source` is `"register"` or `"login"`, `AttemptCount`/`LastAttemptAt` track
-repeats via upsert rather than growing unbounded). Query the waitlist
-directly against Supabase — there's no admin UI for it yet. Turn the gate
-off by unsetting `EARLY_ACCESS_MODE` (or setting it to `false`) and
-redeploying; nothing about it is one-way. See
+repeats via upsert rather than growing unbounded). It's a plain Postgres
+table (`waitlist_signups`, see `models.WaitlistSignup`) in the app's own
+database — query it directly with `psql`; there's no admin UI for it yet.
+Turn the gate off by setting `EARLY_ACCESS_MODE=false` in the Render
+dashboard's env vars for `flowtrade-backend` and redeploying (or letting
+auto-deploy pick it up); nothing about it is one-way. See
 `internal/config/config.go`'s `EarlyAccessMode` doc comment and
 `handlers.AuthHandler`'s `earlyAccessAllowed`/`recordWaitlistSignup`.
 
@@ -214,26 +216,69 @@ change behavior materially:
 - `GET /api/admin/system-stats` (admin JWT + MFA required) — the same
   data as `/metrics`, as JSON, for the admin System tab in the UI.
 
-## Backups
+## Backups & recovery
+
+**Where production data actually lives:** a Supabase-hosted Postgres
+instance (see `DATABASE_URL` in Render's env vars — `aws-1-ap-northeast-2.pooler.supabase.com`,
+Supavisor session-mode pooler), not a self-hosted or Render-managed
+database. This matters because Supabase's own continuous point-in-time
+recovery is a **paid add-on** (Pro/Team plans, priced per retention window
+— $100/mo for 7 days as of 2026), not something every Supabase project gets
+for free. **Check your project's actual plan and whether PITR is enabled
+under Database → Backups in the Supabase dashboard** — this runbook can't
+see your billing tier and won't assume it for you. Without the add-on,
+Supabase still takes automatic daily backups (retention depends on plan),
+which is a real but coarser safety net than true PITR (up to ~24h of
+possible data loss vs. the add-on's much tighter window).
+
+Independent of whatever Supabase-side capability you have, this repo owns
+its own **manual, owner-controlled backup/restore path** so recovery
+doesn't depend entirely on trusting a third party's feature — that's what
+`scripts/backup-db.sh` / `scripts/restore-db.sh` are for:
 
 ```bash
-# Local (Docker Compose):
-docker compose exec postgres pg_dump -U flowtrade flowtrade > backup-$(date +%Y%m%d).sql
+# Backup (schema-scoped to "public" -- see the script's own header for why):
+DATABASE_URL="$PRODUCTION_DATABASE_URL" ./scripts/backup-db.sh ./backups
 
-# Restore into a fresh database:
-docker compose exec -T postgres psql -U flowtrade -d flowtrade < backup-20260101.sql
+# Restore into a fresh/target database:
+./scripts/restore-db.sh ./backups/flowtrade-backup-20260801T000000Z.dump "$TARGET_DATABASE_URL"
 ```
 
-For a managed Postgres provider (RDS, Render, Supabase, etc.), use the
-provider's own automated backup/point-in-time-recovery feature instead of
-`pg_dump` on a schedule — it's the more reliable path in production. Given
-the append-only design of `orders`, `trades`, `strategy_decisions`, and
-`audit_logs` (see `CLAUDE.md`) — this codebase has no literal `cash_ledger`
-table; the paper/live-sim cash movement these append-only tables record is
-owned by `internal/ledger` and applied to `portfolios.cash` — a restore
-should never need to reconcile conflicting edits to those tables, only
-replay what happened after the backup point — the reconciliation sweep
-below will surface any resulting drift against the broker automatically.
+**Drill performed 2026-08-01** (the exercise Phase 1's "backup/PITR drill"
+item calls for, per `SPEC.md` §7 — not just this doc existing, an actual
+run): dumped production's `public` schema (27 tables, 110 MB total database
+size, dump completed in 36s producing a 22.5 MB file), restored it into an
+isolated local scratch database (never production, never the shared local
+dev `flowtrade`/`flowtrade_test` databases), and verified every one of the
+27 tables' row counts matched the pre-dump baseline exactly — including
+`market_bars` at 349,940 rows, the largest table. Spot-checked actual row
+content too (the owner account's email + verification status), not just
+counts, and it matched byte-for-byte. Restore completed in ~4 seconds
+against the local dev database. Scratch database and dump file were both
+deleted immediately after verification — the dump contains real user PII
+and encrypted broker credentials, so it's not a file to leave lying around
+once its one job (proving the mechanism works) is done.
+
+**What this drill proves:** the backup file is genuinely restorable and
+complete, and restore is fast enough (~4s locally, this size) that recovery
+time isn't a practical concern at current data volume. **What it doesn't
+replace:** continuous point-in-time recovery for the seconds-to-minutes
+between a manual backup and an incident — that's what Supabase's paid PITR
+add-on is for, if the recovery-point objective needs to be tighter than
+"however often someone runs `backup-db.sh`." Recommendation: enable
+Supabase PITR if the account's actual trading activity makes a day of
+potential loss unacceptable; keep `backup-db.sh`/`restore-db.sh` regardless,
+since they're the only part of this recovery story this app doesn't have to
+trust a vendor for.
+
+Given the append-only design of `orders`, `trades`, `strategy_decisions`,
+and `audit_logs` (see `CLAUDE.md`) — this codebase has no literal
+`cash_ledger` table; the paper/live-sim cash movement these append-only
+tables record is owned by `internal/ledger` and applied to
+`portfolios.cash` — a restore should never need to reconcile conflicting
+edits to those tables, only replay what happened after the backup point —
+the reconciliation sweep below will surface any resulting drift against the
+broker automatically.
 
 ## Incident checklist
 

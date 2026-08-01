@@ -95,7 +95,7 @@ const (
 // one-time-use token (see auth.GenerateOpaqueToken), and logging it in
 // production would let anyone with log access complete email verification or
 // reset a password for the account it was issued to.
-func sendAuthLink(to, purpose, body, link string) {
+func sendAuthLink(to, purpose, heading string, paragraphs []string, ctaText, link string) {
 	if config.AppConfig.SMTPHost == "" && config.AppConfig.BrevoAPIKey == "" {
 		if strings.EqualFold(config.AppConfig.Environment, "production") {
 			zap.L().Error("auth: no email path is configured -- this account cannot complete verification/reset until SMTP_HOST or BREVO_API_KEY is set (link not logged)",
@@ -106,19 +106,29 @@ func sendAuthLink(to, purpose, body, link string) {
 			zap.String("to", to), zap.String("purpose", purpose), zap.String("link", link))
 		return
 	}
-	if err := alerts.SendEmail(to, "FlowTrade: "+purpose, body); err != nil {
+	htmlBody, textBody := alerts.RenderEmail(heading, paragraphs, ctaText, link)
+	if err := alerts.SendEmail(to, "FlowTrade: "+purpose, htmlBody, textBody); err != nil {
 		zap.L().Warn("auth: failed to send email", zap.String("to", to), zap.String("purpose", purpose), zap.Error(err))
 	}
 }
 
-func verificationEmailBody(link string) string {
-	return fmt.Sprintf("Welcome to FlowTrade.\n\nVerify your email to activate your account:\n%s\n\n"+
-		"This link expires in 24 hours. If you didn't create this account, you can ignore this email.", link)
+// verificationEmailContent doubles as this app's welcome message -- there is
+// no separate "welcome" email, on purpose: the first email anyone gets from
+// FlowTrade is also the one thing they actually need to act on (verifying),
+// so combining the two means the one email that matters most is also the
+// one guaranteed to be read.
+func verificationEmailContent() (heading string, paragraphs []string) {
+	return "Welcome to FlowTrade", []string{
+		"Thanks for signing up. Verify your email to activate your account and start deploying strategies.",
+		"This link expires in 24 hours. If you didn't create this account, you can ignore this email.",
+	}
 }
 
-func passwordResetEmailBody(link string) string {
-	return fmt.Sprintf("A password reset was requested for your FlowTrade account.\n\nSet a new password:\n%s\n\n"+
-		"This link expires in 1 hour. If you didn't request this, you can ignore this email -- your password will not change.", link)
+func passwordResetEmailContent() (heading string, paragraphs []string) {
+	return "Reset your password", []string{
+		"A password reset was requested for your FlowTrade account.",
+		"This link expires in 1 hour. If you didn't request this, you can ignore this email -- your password will not change.",
+	}
 }
 
 // issueSession mints an access/refresh pair, sets the refresh cookie, and
@@ -329,7 +339,8 @@ func (h *AuthHandler) Register(c *gin.Context) {
 	tx.Commit()
 
 	link := fmt.Sprintf("%s/auth/verify-email?token=%s", config.AppConfig.PublicAppURL, rawVerifyToken)
-	sendAuthLink(user.Email, "verify your email", verificationEmailBody(link), link)
+	heading, paragraphs := verificationEmailContent()
+	sendAuthLink(user.Email, "verify your email", heading, paragraphs, "Verify email", link)
 
 	// No tokens: login is gated on EmailVerifiedAt (see AuthHandler.Login),
 	// so there is no session yet to hand back -- only once VerifyEmail
@@ -539,7 +550,8 @@ func (h *AuthHandler) ResendVerification(c *gin.Context) {
 	})
 
 	link := fmt.Sprintf("%s/auth/verify-email?token=%s", config.AppConfig.PublicAppURL, rawToken)
-	sendAuthLink(user.Email, "verify your email", verificationEmailBody(link), link)
+	heading, paragraphs := verificationEmailContent()
+	sendAuthLink(user.Email, "verify your email", heading, paragraphs, "Verify email", link)
 
 	c.JSON(http.StatusOK, genericSentResponse(link))
 }
@@ -576,7 +588,8 @@ func (h *AuthHandler) ForgotPassword(c *gin.Context) {
 	})
 
 	link := fmt.Sprintf("%s/auth/reset-password?token=%s", config.AppConfig.PublicAppURL, rawToken)
-	sendAuthLink(user.Email, "reset your password", passwordResetEmailBody(link), link)
+	heading, paragraphs := passwordResetEmailContent()
+	sendAuthLink(user.Email, "reset your password", heading, paragraphs, "Reset password", link)
 
 	c.JSON(http.StatusOK, genericSentResponse(link))
 }
