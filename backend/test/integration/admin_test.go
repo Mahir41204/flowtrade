@@ -12,12 +12,47 @@ import (
 	"flowtrade/test/testutil"
 )
 
+// promoteToAdmin grants both the coarse "admin" role and every granular
+// admin scope (models.AdminScopes) -- the same end state
+// database.backfillAdminScopes gives a pre-existing production admin
+// account. Most tests just want "can do anything an admin can"; tests that
+// specifically exercise scope restrictions use promoteToAdminScope instead.
 func promoteToAdmin(t *testing.T, userID string) {
 	t.Helper()
 	if err := database.DB.Model(&models.UserRole{}).
 		Where("user_id = ?", userID).
 		Update("role", "admin").Error; err != nil {
 		t.Fatalf("failed to promote test user to admin: %v", err)
+	}
+	for _, scope := range models.AdminScopes {
+		if err := database.DB.Exec(`
+			INSERT INTO user_roles (user_id, role)
+			SELECT ?, ?
+			WHERE NOT EXISTS (SELECT 1 FROM user_roles WHERE user_id = ? AND role = ?)`,
+			userID, scope, userID, scope).Error; err != nil {
+			t.Fatalf("failed to grant admin scope %s: %v", scope, err)
+		}
+	}
+}
+
+// promoteToAdminScope grants the coarse "admin" role plus exactly the given
+// granular scopes -- used to test that a narrower admin (e.g. customer
+// support with no trading_ops) is refused the endpoints outside their scope.
+func promoteToAdminScope(t *testing.T, userID string, scopes ...string) {
+	t.Helper()
+	if err := database.DB.Model(&models.UserRole{}).
+		Where("user_id = ?", userID).
+		Update("role", "admin").Error; err != nil {
+		t.Fatalf("failed to promote test user to admin: %v", err)
+	}
+	for _, scope := range scopes {
+		if err := database.DB.Exec(`
+			INSERT INTO user_roles (user_id, role)
+			SELECT ?, ?
+			WHERE NOT EXISTS (SELECT 1 FROM user_roles WHERE user_id = ? AND role = ?)`,
+			userID, scope, userID, scope).Error; err != nil {
+			t.Fatalf("failed to grant admin scope %s: %v", scope, err)
+		}
 	}
 }
 
@@ -30,6 +65,19 @@ func promoteToAdmin(t *testing.T, userID string) {
 // most admin-token callers end up needing it too (seeding fixtures owned by
 // this user, marking their own KYC, etc.).
 func adminTokenFor(t *testing.T, r *gin.Engine, email string) (accessToken, userID string) {
+	t.Helper()
+	return adminTokenWith(t, r, email, func(uid string) { promoteToAdmin(t, uid) })
+}
+
+// adminTokenForScope is adminTokenFor, but the token carries only the given
+// granular admin scopes instead of all three -- for tests that confirm a
+// narrower admin role is refused an endpoint outside its scope.
+func adminTokenForScope(t *testing.T, r *gin.Engine, email string, scopes ...string) (accessToken, userID string) {
+	t.Helper()
+	return adminTokenWith(t, r, email, func(uid string) { promoteToAdminScope(t, uid, scopes...) })
+}
+
+func adminTokenWith(t *testing.T, r *gin.Engine, email string, promote func(userID string)) (accessToken, userID string) {
 	t.Helper()
 	testutil.RequireCredentialEncryptionKey(t)
 
@@ -48,7 +96,7 @@ func adminTokenFor(t *testing.T, r *gin.Engine, email string) (accessToken, user
 		t.Fatalf("mfa/confirm: status = %d, want 200", wConfirm.Code)
 	}
 
-	promoteToAdmin(t, userID)
+	promote(userID)
 
 	var loginResp struct {
 		MFAPendingToken string `json:"mfa_pending_token"`

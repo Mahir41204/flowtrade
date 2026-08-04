@@ -45,6 +45,8 @@ const (
 	ActionAdminAlertAcknowledge  = "admin.alert.acknowledge"
 	ActionAdminAlertTestRaised   = "admin.alert.test_raised"
 	ActionAdminBacktestRecompute = "admin.backtest.recompute"
+	ActionAdminScopeGrant        = "admin.scope.grant"
+	ActionAdminScopeRevoke       = "admin.scope.revoke"
 	ActionRiskSettingsUpdate     = "risk.settings.update"
 	ActionAutomationCapital      = "automation.capital.update"
 	ActionPortfolioDeposit       = "portfolio.deposit"

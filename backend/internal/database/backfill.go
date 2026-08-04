@@ -5,6 +5,7 @@ import (
 	"flowtrade/internal/crypto"
 	"flowtrade/internal/models"
 
+	"github.com/google/uuid"
 	"go.uber.org/zap"
 )
 
@@ -23,6 +24,7 @@ func Backfill() {
 	migratePlaintextKYC()
 	backfillEmailVerification()
 	backfillBeginnerFriendlyStrategies()
+	backfillAdminScopes()
 }
 
 // beginnerFriendlyEngineKeys is the curated set behind Strategy.BeginnerFriendly
@@ -194,4 +196,44 @@ func migratePlaintextKYC() {
 
 	zap.L().Info("backfill: encrypted previously-plaintext KYC details at rest",
 		zap.Int("profiles_migrated", migrated), zap.Int("profiles_found", len(stale)))
+}
+
+// backfillAdminScopes grandfathers every pre-existing "admin" account into
+// all three granular admin scopes (models.AdminScopes). Every admin endpoint
+// used to require nothing but role="admin"; the moment middleware.RequireScope
+// starts gating a subset of them, an admin account with no scope rows would
+// be locked out of its own panel. Idempotent: only inserts a (user_id, scope)
+// pair that doesn't already exist, so a scope an operator later deliberately
+// revokes stays revoked across restarts rather than being re-granted here.
+func backfillAdminScopes() {
+	var adminIDs []uuid.UUID
+	if err := DB.Model(&models.UserRole{}).Where("role = ?", "admin").
+		Pluck("user_id", &adminIDs).Error; err != nil {
+		zap.L().Error("backfill: failed to list admin accounts for scope grant", zap.Error(err))
+		return
+	}
+	if len(adminIDs) == 0 {
+		return
+	}
+
+	granted := 0
+	for _, userID := range adminIDs {
+		for _, scope := range models.AdminScopes {
+			res := DB.Exec(`
+				INSERT INTO user_roles (user_id, role)
+				SELECT ?, ?
+				WHERE NOT EXISTS (SELECT 1 FROM user_roles WHERE user_id = ? AND role = ?)`,
+				userID, scope, userID, scope)
+			if res.Error != nil {
+				zap.L().Error("backfill: failed to grant admin scope",
+					zap.String("user_id", userID.String()), zap.String("scope", scope), zap.Error(res.Error))
+				continue
+			}
+			granted += int(res.RowsAffected)
+		}
+	}
+	if granted > 0 {
+		zap.L().Info("backfill: granted granular admin scopes to pre-existing admin accounts",
+			zap.Int("rows", granted), zap.Int("admin_accounts", len(adminIDs)))
+	}
 }

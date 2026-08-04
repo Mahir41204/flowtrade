@@ -23,7 +23,7 @@ func TestGenerateAndValidateAccessToken(t *testing.T) {
 	setTestJWTSecret(t)
 	userID := uuid.New()
 
-	access, refresh, err := auth.GenerateTokens(userID, "user", 0)
+	access, refresh, err := auth.GenerateTokens(userID, "user", nil, 0)
 	if err != nil {
 		t.Fatalf("GenerateTokens returned an error: %v", err)
 	}
@@ -57,7 +57,7 @@ func TestRefreshTokenCannotBeUsedAsAccessToken(t *testing.T) {
 	setTestJWTSecret(t)
 	userID := uuid.New()
 
-	_, refresh, err := auth.GenerateTokens(userID, "user", 0)
+	_, refresh, err := auth.GenerateTokens(userID, "user", nil, 0)
 	if err != nil {
 		t.Fatalf("GenerateTokens returned an error: %v", err)
 	}
@@ -71,7 +71,7 @@ func TestAccessTokenCannotBeUsedAsRefreshToken(t *testing.T) {
 	setTestJWTSecret(t)
 	userID := uuid.New()
 
-	access, _, err := auth.GenerateTokens(userID, "user", 0)
+	access, _, err := auth.GenerateTokens(userID, "user", nil, 0)
 	if err != nil {
 		t.Fatalf("GenerateTokens returned an error: %v", err)
 	}
@@ -85,7 +85,7 @@ func TestValidateRefreshTokenAcceptsARealRefreshToken(t *testing.T) {
 	setTestJWTSecret(t)
 	userID := uuid.New()
 
-	_, refresh, err := auth.GenerateTokens(userID, "admin", 0)
+	_, refresh, err := auth.GenerateTokens(userID, "admin", nil, 0)
 	if err != nil {
 		t.Fatalf("GenerateTokens returned an error: %v", err)
 	}
@@ -195,7 +195,7 @@ func TestValidateTokenRejectsTamperedSignature(t *testing.T) {
 	setTestJWTSecret(t)
 	userID := uuid.New()
 
-	access, _, err := auth.GenerateTokens(userID, "user", 0)
+	access, _, err := auth.GenerateTokens(userID, "user", nil, 0)
 	if err != nil {
 		t.Fatalf("GenerateTokens returned an error: %v", err)
 	}

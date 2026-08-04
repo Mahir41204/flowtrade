@@ -26,6 +26,17 @@ const (
 type Claims struct {
 	UserID uuid.UUID `json:"user_id"`
 	Role   string    `json:"role"`
+	// Scopes carries the caller's granular admin scopes (models.AdminScopes)
+	// at issue time -- empty for a non-admin. Baked into the token rather
+	// than looked up per-request for the same reason Role is: one row read
+	// at login/refresh instead of a query on every admin request. That means
+	// a scope grant/revoke takes effect on the caller's next token refresh,
+	// not instantly -- acceptable since AccessTokenTTL is 15 minutes, so the
+	// frontend's fetch wrapper (lib/api/http.ts) is already refreshing on
+	// every 401 it sees within that window, and matches the existing
+	// precedent that a role change needs a fresh token (see roleFor's
+	// callers).
+	Scopes []string `json:"scopes,omitempty"`
 	// Type distinguishes an access token from a refresh token. Without
 	// this, the two were structurally identical, so a refresh token
 	// (deliberately long-lived, 7 days) could be replayed directly as a
@@ -63,7 +74,7 @@ const (
 	MFAPendingTokenTTL = 5 * time.Minute
 )
 
-func GenerateTokens(userID uuid.UUID, role string, tokenVersion int) (string, string, error) {
+func GenerateTokens(userID uuid.UUID, role string, scopes []string, tokenVersion int) (string, string, error) {
 	secret := []byte(config.AppConfig.JWTSecret)
 	now := time.Now()
 
@@ -71,6 +82,7 @@ func GenerateTokens(userID uuid.UUID, role string, tokenVersion int) (string, st
 		claims := &Claims{
 			UserID:       userID,
 			Role:         role,
+			Scopes:       scopes,
 			Type:         typ,
 			TokenVersion: tokenVersion,
 			RegisteredClaims: jwt.RegisteredClaims{

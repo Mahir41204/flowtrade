@@ -130,6 +130,9 @@ type AdminUserSummary struct {
 	Role       string    `json:"role"`
 	MFAEnabled bool      `json:"mfa_enabled"`
 	CreatedAt  time.Time `json:"created_at"`
+	// AdminScopes is only ever populated when Role == "admin" -- see
+	// SearchUsers. nil for a regular user, since the concept doesn't apply.
+	AdminScopes []string `json:"admin_scopes,omitempty"`
 }
 
 // SearchUsers is the customer-lookup screen's backing endpoint (SPEC.md's
@@ -159,7 +162,12 @@ func (h *AdminHandler) SearchUsers(c *gin.Context) {
 		        users.mfa_enabled, users.created_at,
 		        COALESCE(user_roles.role, 'user') AS role`).
 		Joins("LEFT JOIN profiles ON profiles.id = users.id").
-		Joins("LEFT JOIN user_roles ON user_roles.user_id = users.id").
+		// Filtered to the coarse role rows only ('user'/'admin', mutually
+		// exclusive per account -- promotion UPDATEs this row rather than
+		// inserting a second one). Without the filter, an admin who also
+		// holds one or more granular scope rows (models.AdminScopes) would
+		// join once per row and come back as duplicate entries here.
+		Joins("LEFT JOIN user_roles ON user_roles.user_id = users.id AND user_roles.role IN ('user', 'admin')").
 		Where("users.email ILIKE ?", "%"+q+"%").
 		Order("users.created_at DESC").
 		Limit(25).
@@ -168,6 +176,20 @@ func (h *AdminHandler) SearchUsers(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to search users"})
 		return
 	}
+
+	for i := range rows {
+		if rows[i].Role != "admin" {
+			continue
+		}
+		var scopeRows []models.UserRole
+		database.DB.Where("user_id = ? AND role IN ?", rows[i].ID, models.AdminScopes).Find(&scopeRows)
+		scopes := make([]string, 0, len(scopeRows))
+		for _, r := range scopeRows {
+			scopes = append(scopes, r.Role)
+		}
+		rows[i].AdminScopes = scopes
+	}
+
 	c.JSON(http.StatusOK, rows)
 }
 
@@ -814,4 +836,146 @@ func (h *AdminHandler) UpdateMinCapital(c *gin.Context) {
 	})
 
 	c.JSON(http.StatusOK, strategy)
+}
+
+// AdminScopeSummary is one row of ListAdminScopes -- a user holding the
+// coarse "admin" role, alongside which granular scopes (models.AdminScopes)
+// they currently hold. An entry with an empty Scopes list is an admin who
+// can reach the panel's read-only views but nothing else -- see
+// middleware.RequireScope.
+type AdminScopeSummary struct {
+	UserID uuid.UUID `json:"user_id"`
+	Email  string    `json:"email"`
+	Scopes []string  `json:"scopes"`
+}
+
+// ListAdminScopes returns every admin account and the granular scopes each
+// currently holds -- the read side of the role-management screen.
+// Platform-admin only (see routes.go): seeing who can act as trading ops or
+// platform admin across the whole panel is itself sensitive.
+func (h *AdminHandler) ListAdminScopes(c *gin.Context) {
+	var admins []struct {
+		UserID uuid.UUID `gorm:"column:user_id"`
+		Email  string
+	}
+	if err := database.DB.Table("user_roles").
+		Select("user_roles.user_id, users.email").
+		Joins("JOIN users ON users.id = user_roles.user_id").
+		Where("user_roles.role = ?", "admin").
+		Order("users.email").
+		Scan(&admins).Error; err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to list admin accounts"})
+		return
+	}
+
+	summaries := make([]AdminScopeSummary, 0, len(admins))
+	for _, a := range admins {
+		var scopeRows []models.UserRole
+		database.DB.Where("user_id = ? AND role IN ?", a.UserID, models.AdminScopes).Find(&scopeRows)
+		scopes := make([]string, 0, len(scopeRows))
+		for _, r := range scopeRows {
+			scopes = append(scopes, r.Role)
+		}
+		summaries = append(summaries, AdminScopeSummary{UserID: a.UserID, Email: a.Email, Scopes: scopes})
+	}
+	c.JSON(http.StatusOK, summaries)
+}
+
+type AdminScopeRequest struct {
+	Scope string `json:"scope" binding:"required"`
+}
+
+// GrantAdminScope adds one granular scope to a user who must already hold
+// the coarse "admin" role -- it can widen an existing admin account but
+// can't create one from scratch (see routes.go's comment on why the coarse
+// role itself stays a direct DB operation, not an API endpoint).
+func (h *AdminHandler) GrantAdminScope(c *gin.Context) {
+	userID, err := uuid.Parse(c.Param("userId"))
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid user id"})
+		return
+	}
+	var req AdminScopeRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	if !validAdminScope(req.Scope) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "scope must be one of customer_support, trading_ops, platform_admin"})
+		return
+	}
+
+	var target models.UserRole
+	if err := database.DB.Where("user_id = ? AND role = ?", userID, "admin").First(&target).Error; err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "user does not hold the admin role -- grant that first (direct DB operation)"})
+		return
+	}
+
+	res := database.DB.Exec(`
+		INSERT INTO user_roles (user_id, role)
+		SELECT ?, ?
+		WHERE NOT EXISTS (SELECT 1 FROM user_roles WHERE user_id = ? AND role = ?)`,
+		userID, req.Scope, userID, req.Scope)
+	if res.Error != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to grant scope"})
+		return
+	}
+	if res.RowsAffected == 0 {
+		c.JSON(http.StatusConflict, gin.H{"error": "user already holds this scope"})
+		return
+	}
+
+	audit.Record(c, audit.Entry{
+		Action: audit.ActionAdminScopeGrant, TargetType: "user", TargetID: userID.String(),
+		Summary: fmt.Sprintf("granted admin scope %q to user %s", req.Scope, userID),
+		After:   map[string]any{"scope": req.Scope},
+	})
+
+	c.JSON(http.StatusCreated, gin.H{"user_id": userID, "scope": req.Scope})
+}
+
+// RevokeAdminScope removes one granular scope. Deliberately leaves the
+// coarse "admin" role alone -- revoking every scope one at a time (or
+// leaving the account with none) is a lesser, more reversible action than a
+// single "demote to regular user" endpoint would be, and matches
+// database.backfillAdminScopes's guarantee that a scope an operator
+// deliberately removes here is never silently re-granted on the next boot.
+func (h *AdminHandler) RevokeAdminScope(c *gin.Context) {
+	userID, err := uuid.Parse(c.Param("userId"))
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid user id"})
+		return
+	}
+	scope := c.Param("scope")
+	if !validAdminScope(scope) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "scope must be one of customer_support, trading_ops, platform_admin"})
+		return
+	}
+
+	res := database.DB.Where("user_id = ? AND role = ?", userID, scope).Delete(&models.UserRole{})
+	if res.Error != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to revoke scope"})
+		return
+	}
+	if res.RowsAffected == 0 {
+		c.JSON(http.StatusNotFound, gin.H{"error": "user does not hold this scope"})
+		return
+	}
+
+	audit.Record(c, audit.Entry{
+		Action: audit.ActionAdminScopeRevoke, TargetType: "user", TargetID: userID.String(),
+		Summary: fmt.Sprintf("revoked admin scope %q from user %s", scope, userID),
+		Before:  map[string]any{"scope": scope},
+	})
+
+	c.JSON(http.StatusOK, gin.H{"user_id": userID, "scope": scope})
+}
+
+func validAdminScope(scope string) bool {
+	for _, s := range models.AdminScopes {
+		if s == scope {
+			return true
+		}
+	}
+	return false
 }

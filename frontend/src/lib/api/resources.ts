@@ -40,6 +40,7 @@ import type {
   OpsAlert,
   UserRestriction,
   SEBIRegistration,
+  AdminScopeSummary,
 } from "./types";
 
 /** Safely parse a field the Go API sends as a raw JSON string (jsonb columns are typed `string` in Go). */
@@ -214,10 +215,10 @@ export const mfaApi = {
 export const userApi = {
   async me() {
     const [me, profile] = await Promise.all([
-      apiRequest<{ user_id: string; role: string }>("/api/me"),
+      apiRequest<{ user_id: string; role: string; admin_scopes: string[] | null }>("/api/me"),
       apiRequest<Omit<User, "id" | "role">>("/api/user/profile"),
     ]);
-    const user: User = { ...profile, id: me.user_id, role: me.role };
+    const user: User = { ...profile, id: me.user_id, role: me.role, admin_scopes: me.admin_scopes ?? [] };
     return user;
   },
 
@@ -606,6 +607,21 @@ export const adminApi = {
     apiRequest<{ success: boolean; message: string }>("/api/admin/backtests/recompute", {
       method: "POST",
     }),
+  /** Every admin account and the granular scopes each currently holds --
+   * platform_admin only. See models.AdminScopes. */
+  listAdminScopes: () => apiRequest<AdminScopeSummary[]>("/api/admin/admins"),
+  /** userId must already hold the coarse "admin" role -- this widens an
+   * existing admin account, it can't create one from scratch. */
+  grantAdminScope: (userId: string, scope: string) =>
+    apiRequest<{ user_id: string; scope: string }>(`/api/admin/users/${userId}/admin-scopes`, {
+      method: "POST",
+      body: { scope },
+    }),
+  revokeAdminScope: (userId: string, scope: string) =>
+    apiRequest<{ user_id: string; scope: string }>(
+      `/api/admin/users/${userId}/admin-scopes/${scope}/revoke`,
+      { method: "POST" },
+    ),
 };
 
 export const marketApi = {

@@ -3,6 +3,7 @@ package api
 import (
 	"flowtrade/internal/api/handlers"
 	"flowtrade/internal/api/middleware"
+	"flowtrade/internal/models"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -73,7 +74,8 @@ func SetupRoutes(r *gin.Engine) {
 			protected.GET("/me", func(c *gin.Context) {
 				userID, _ := c.Get("user_id")
 				role, _ := c.Get("role")
-				c.JSON(200, gin.H{"user_id": userID, "role": role})
+				scopes, _ := c.Get("scopes")
+				c.JSON(200, gin.H{"user_id": userID, "role": role, "admin_scopes": scopes})
 			})
 
 			// Portfolios
@@ -222,56 +224,86 @@ func SetupRoutes(r *gin.Engine) {
 				marketGroup.GET("/status", marketHandler.GetStatus)
 			}
 
-			// Admin Group
+			// Admin Group. Every route here needs role="admin" (coarse gate,
+			// unchanged since Phase 0) plus MFA. Most routes additionally need
+			// one of the granular scopes in models.AdminScopes -- see
+			// middleware.RequireScope's doc comment for why both checks stack,
+			// and models.AdminScopes' doc comment for what each scope covers.
+			// Three tiers, from narrowest to widest blast radius:
+			//   anyAdminScope   -- read-only views + KYC review + alert ack
+			//   tradingOrHigher -- halt/resume, restrictions, flatten, SEBI
+			//                      filing, backtest recompute, raising alerts
+			//   platformAdminOnly -- min-capital changes, granting scopes
 			adminGroup := protected.Group("/admin")
 			adminGroup.Use(middleware.RequireRole("admin"), middleware.RequireMFAEnrolled())
 			{
+				anyAdminScope := middleware.RequireScope(
+					models.AdminScopeCustomerSupport, models.AdminScopeTradingOps, models.AdminScopePlatformAdmin)
+				tradingOrHigher := middleware.RequireScope(models.AdminScopeTradingOps, models.AdminScopePlatformAdmin)
+				platformAdminOnly := middleware.RequireScope(models.AdminScopePlatformAdmin)
+
 				adminHandler := &handlers.AdminHandler{}
-				adminGroup.GET("/dashboard", adminHandler.GetDashboard)
+				adminGroup.GET("/dashboard", anyAdminScope, adminHandler.GetDashboard)
 				// Customer lookup -- see handlers.AdminHandler.SearchUsers's
 				// own doc comment for why this exists: previously there was
 				// no way for an admin to find a userId at all, which made
 				// FlattenHandler.FlattenAll below unreachable from the UI.
-				adminGroup.GET("/users", adminHandler.SearchUsers)
-				adminGroup.GET("/automations", adminHandler.GetAutomations)
-				adminGroup.GET("/trades", adminHandler.GetTrades)
-				adminGroup.GET("/brokers", adminHandler.GetBrokerConnections)
-				adminGroup.GET("/risk-events", adminHandler.GetRiskEvents)
-				adminGroup.GET("/system-stats", adminHandler.GetSystemStats)
-				adminGroup.POST("/halt-automations", adminHandler.HaltAutomations)
-				adminGroup.POST("/resume-automations", adminHandler.ResumeAutomations)
+				adminGroup.GET("/users", anyAdminScope, adminHandler.SearchUsers)
+				adminGroup.GET("/automations", anyAdminScope, adminHandler.GetAutomations)
+				adminGroup.GET("/trades", anyAdminScope, adminHandler.GetTrades)
+				adminGroup.GET("/brokers", anyAdminScope, adminHandler.GetBrokerConnections)
+				adminGroup.GET("/risk-events", anyAdminScope, adminHandler.GetRiskEvents)
+				adminGroup.GET("/system-stats", anyAdminScope, adminHandler.GetSystemStats)
+				adminGroup.POST("/halt-automations", tradingOrHigher, adminHandler.HaltAutomations)
+				adminGroup.POST("/resume-automations", tradingOrHigher, adminHandler.ResumeAutomations)
 				// Per-user halt/resume -- HaltAutomations/ResumeAutomations
 				// above scoped to one account, for an operator investigating
 				// a single user rather than stopping the whole platform.
-				adminGroup.POST("/users/:userId/halt", adminHandler.HaltUserAutomations)
-				adminGroup.POST("/users/:userId/resume", adminHandler.ResumeUserAutomations)
+				adminGroup.POST("/users/:userId/halt", tradingOrHigher, adminHandler.HaltUserAutomations)
+				adminGroup.POST("/users/:userId/resume", tradingOrHigher, adminHandler.ResumeUserAutomations)
 				// Restrictions -- narrower than halt/resume, see
 				// models.UserRestriction's own doc comment for what each
 				// kind actually gates.
-				adminGroup.GET("/users/:userId/restrictions", adminHandler.ListUserRestrictions)
-				adminGroup.POST("/users/:userId/restrictions", adminHandler.ImposeRestriction)
-				adminGroup.POST("/restrictions/:id/lift", adminHandler.LiftRestriction)
+				adminGroup.GET("/users/:userId/restrictions", anyAdminScope, adminHandler.ListUserRestrictions)
+				adminGroup.POST("/users/:userId/restrictions", tradingOrHigher, adminHandler.ImposeRestriction)
+				adminGroup.POST("/restrictions/:id/lift", tradingOrHigher, adminHandler.LiftRestriction)
 				// Alerts -- SPEC.md's Phase 1 "basic incident/alert flow".
-				adminGroup.GET("/alerts", adminHandler.ListAlerts)
-				adminGroup.POST("/alerts/:id/acknowledge", adminHandler.AcknowledgeAlert)
-				adminGroup.POST("/alerts/test", adminHandler.RaiseTestAlert)
+				// Viewing/acknowledging is support-desk triage work; raising a
+				// synthetic test alert pages the same on-call channel as a
+				// real one, so it stays with trading ops.
+				adminGroup.GET("/alerts", anyAdminScope, adminHandler.ListAlerts)
+				adminGroup.POST("/alerts/:id/acknowledge", anyAdminScope, adminHandler.AcknowledgeAlert)
+				adminGroup.POST("/alerts/test", tradingOrHigher, adminHandler.RaiseTestAlert)
 				// Backfills/refreshes every marketplace card's backtest stats
 				// immediately instead of waiting for the next scheduled sweep
 				// (see backtest.Scheduler) -- async, see the handler's own doc
 				// comment for why.
-				adminGroup.POST("/backtests/recompute", adminHandler.RecomputeBacktests)
-				adminGroup.GET("/kyc", kycHandler.ListKYCSubmissions)
-				adminGroup.POST("/kyc/:userId/decision", kycHandler.ReviewKYC)
+				adminGroup.POST("/backtests/recompute", tradingOrHigher, adminHandler.RecomputeBacktests)
+				adminGroup.GET("/kyc", anyAdminScope, kycHandler.ListKYCSubmissions)
+				adminGroup.POST("/kyc/:userId/decision", anyAdminScope, kycHandler.ReviewKYC)
 				// SEBI algo-registration -- a real filing record per strategy,
 				// not a bare status string. See models.SEBIRegistration.
-				adminGroup.GET("/strategies/:id/sebi-registrations", adminHandler.ListSEBIRegistrations)
-				adminGroup.POST("/strategies/:id/sebi-registration", adminHandler.FileSEBIRegistration)
-				adminGroup.POST("/sebi-registrations/:id/revoke", adminHandler.RevokeSEBIRegistration)
-				adminGroup.PATCH("/strategies/:id/min-capital", adminHandler.UpdateMinCapital)
+				// Reading the history is support-desk-safe; filing/revoking a
+				// real regulatory registration is not.
+				adminGroup.GET("/strategies/:id/sebi-registrations", anyAdminScope, adminHandler.ListSEBIRegistrations)
+				adminGroup.POST("/strategies/:id/sebi-registration", tradingOrHigher, adminHandler.FileSEBIRegistration)
+				adminGroup.POST("/sebi-registrations/:id/revoke", tradingOrHigher, adminHandler.RevokeSEBIRegistration)
+				adminGroup.PATCH("/strategies/:id/min-capital", platformAdminOnly, adminHandler.UpdateMinCapital)
 				// The single most consequential endpoint in this app -- see
 				// handlers.FlattenHandler.FlattenAll's own doc comment.
 				flattenHandler := &handlers.FlattenHandler{}
-				adminGroup.POST("/users/:userId/flatten", flattenHandler.FlattenAll)
+				adminGroup.POST("/users/:userId/flatten", tradingOrHigher, flattenHandler.FlattenAll)
+
+				// Admin-scope management -- who else can act as customer
+				// support / trading ops / platform admin. Deliberately does
+				// NOT cover granting/revoking the coarse "admin" role itself:
+				// that first-admin bootstrap stays a direct DB operation (see
+				// database.backfillAdminScopes), the same way it always has
+				// been, rather than letting any platform_admin mint new full
+				// admin accounts through the API.
+				adminGroup.GET("/admins", platformAdminOnly, adminHandler.ListAdminScopes)
+				adminGroup.POST("/users/:userId/admin-scopes", platformAdminOnly, adminHandler.GrantAdminScope)
+				adminGroup.POST("/users/:userId/admin-scopes/:scope/revoke", platformAdminOnly, adminHandler.RevokeAdminScope)
 			}
 		}
 	}

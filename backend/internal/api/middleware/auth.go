@@ -49,6 +49,7 @@ func JWTAuth() gin.HandlerFunc {
 
 		c.Set("user_id", claims.UserID)
 		c.Set("role", claims.Role)
+		c.Set("scopes", claims.Scopes)
 		c.Next()
 	}
 }
@@ -62,6 +63,39 @@ func RequireRole(role string) gin.HandlerFunc {
 		}
 		c.Next()
 	}
+}
+
+// RequireScope narrows an admin endpoint to callers holding at least one of
+// the given granular scopes (models.AdminScopes), on top of the coarse
+// RequireRole("admin") check every route in adminGroup already carries.
+// Mount both -- this alone doesn't verify role="admin" at all, it only reads
+// whatever scopes the token happens to carry.
+//
+// A caller with zero scopes (an admin token minted before this system
+// existed, or an admin account deliberately left with no granular grants)
+// fails every check here -- see database.backfillAdminScopes for why that
+// shouldn't happen to any pre-existing admin in practice.
+func RequireScope(scopes ...string) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		val, exists := c.Get("scopes")
+		callerScopes, _ := val.([]string)
+		if !exists || !hasAnyScope(callerScopes, scopes) {
+			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "insufficient admin scope for this action"})
+			return
+		}
+		c.Next()
+	}
+}
+
+func hasAnyScope(have []string, need []string) bool {
+	for _, h := range have {
+		for _, n := range need {
+			if h == n {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // RequireMFAEnrolled blocks a request unless the caller has MFA enabled.

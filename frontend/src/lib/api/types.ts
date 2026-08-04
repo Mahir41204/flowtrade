@@ -5,6 +5,9 @@ export interface User {
   kyc_status: string;
   risk_profile: string;
   role: string;
+  /** Granular admin scopes ("customer_support" | "trading_ops" | "platform_admin") --
+   * only ever non-empty when role === "admin". See models.AdminScopes. */
+  admin_scopes?: string[];
   /** Masked for display ("XXXXX1234X"). The real PAN is encrypted at rest and never serialized -- see models.Profile. */
   pan_mask?: string;
   /** Whether identity details are on file at all. */
@@ -510,6 +513,15 @@ export interface AdminUserSummary {
   role: string;
   mfa_enabled: boolean;
   created_at: string;
+  /** Only present when role === "admin". See models.AdminScopes. */
+  admin_scopes?: string[];
+}
+
+/** One row of GET /api/admin/admins. */
+export interface AdminScopeSummary {
+  user_id: string;
+  email: string;
+  scopes: string[];
 }
 
 /** An operational alert needing admin attention -- distinct from RiskEvent,

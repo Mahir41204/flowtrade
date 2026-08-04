@@ -1,7 +1,7 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useAuthUser, useIsAdmin } from "@/lib/use-auth";
+import { useAuthUser, useIsAdmin, useAdminScopes } from "@/lib/use-auth";
 import { adminApi, strategiesApi } from "@/lib/api/resources";
 import { ApiError } from "@/lib/api/http";
 import type { AdminUserSummary, SEBIRegistration } from "@/lib/api/types";
@@ -35,9 +35,33 @@ export const Route = createFileRoute("/_authenticated/admin/")({
   component: Admin,
 });
 
+// Granular admin scopes, narrowest to widest -- see models.AdminScopes on
+// the backend. Kept as a small local const + label map rather than pulled
+// from an endpoint: the set changes about as often as the route table does.
+const ADMIN_SCOPES = ["customer_support", "trading_ops", "platform_admin"] as const;
+function scopeLabel(scope: string): string {
+  switch (scope) {
+    case "customer_support":
+      return "Customer support — read-only views + KYC review";
+    case "trading_ops":
+      return "Trading ops — halt/resume, restrictions, flatten, SEBI filing, alerts";
+    case "platform_admin":
+      return "Platform admin — minimum-capital changes, granting scopes";
+    default:
+      return scope;
+  }
+}
+
 function Admin() {
   useAuthUser();
   const isAdmin = useIsAdmin();
+  const scopes = useAdminScopes();
+  // Mirrors routes.go's tradingOrHigher / platformAdminOnly middleware groups
+  // -- these only decide what the UI *offers*; the backend enforces the same
+  // split independently via middleware.RequireScope regardless of what a
+  // client sends.
+  const canTradingOps = scopes.includes("trading_ops") || scopes.includes("platform_admin");
+  const canPlatformAdmin = scopes.includes("platform_admin");
   const qc = useQueryClient();
 
   const { data: automations } = useQuery({
@@ -204,6 +228,40 @@ function Admin() {
       toast.success("Restriction lifted");
     } catch (err) {
       toast.error(err instanceof ApiError ? err.message : "Failed to lift restriction");
+    }
+  }
+
+  const [scopeBusy, setScopeBusy] = useState<string | null>(null);
+  async function grantScope(scope: string) {
+    if (!selectedUser) return;
+    setScopeBusy(scope);
+    try {
+      await adminApi.grantAdminScope(selectedUser.id, scope);
+      setSelectedUser({ ...selectedUser, admin_scopes: [...(selectedUser.admin_scopes ?? []), scope] });
+      qc.invalidateQueries({ queryKey: ["adm-user-search"] });
+      toast.success(`Granted ${scopeLabel(scope).split(" — ")[0]}`);
+    } catch (err) {
+      toast.error(err instanceof ApiError ? err.message : "Failed to grant scope");
+    } finally {
+      setScopeBusy(null);
+    }
+  }
+
+  async function revokeScope(scope: string) {
+    if (!selectedUser) return;
+    setScopeBusy(scope);
+    try {
+      await adminApi.revokeAdminScope(selectedUser.id, scope);
+      setSelectedUser({
+        ...selectedUser,
+        admin_scopes: (selectedUser.admin_scopes ?? []).filter((s) => s !== scope),
+      });
+      qc.invalidateQueries({ queryKey: ["adm-user-search"] });
+      toast.success(`Revoked ${scopeLabel(scope).split(" — ")[0]}`);
+    } catch (err) {
+      toast.error(err instanceof ApiError ? err.message : "Failed to revoke scope");
+    } finally {
+      setScopeBusy(null);
     }
   }
 
@@ -398,10 +456,10 @@ function Admin() {
             <h1 className="mt-1 text-2xl font-semibold tracking-tight">System overview</h1>
           </div>
           <div className="flex items-center gap-2">
-            <Button variant="outline" size="sm" onClick={resumeAll}>
+            <Button variant="outline" size="sm" disabled={!canTradingOps} onClick={resumeAll}>
               <ShieldCheck className="mr-1 h-3.5 w-3.5" /> Resume all (from halt)
             </Button>
-            <Button variant="destructive" size="sm" onClick={haltAll}>
+            <Button variant="destructive" size="sm" disabled={!canTradingOps} onClick={haltAll}>
               <ShieldOff className="mr-1 h-3.5 w-3.5" /> Emergency halt (all users)
             </Button>
             <Link to="/app">
@@ -625,10 +683,15 @@ function Admin() {
                 </Button>
               </div>
               <div className="flex gap-2">
-                <Button size="sm" variant="outline" disabled={recomputingBacktests} onClick={recomputeBacktests}>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={recomputingBacktests || !canTradingOps}
+                  onClick={recomputeBacktests}
+                >
                   <RefreshCw className="mr-1 h-3.5 w-3.5" /> Recompute all backtests
                 </Button>
-                <Button size="sm" variant="outline" onClick={raiseTestAlert}>
+                <Button size="sm" variant="outline" disabled={!canTradingOps} onClick={raiseTestAlert}>
                   <Bell className="mr-1 h-3.5 w-3.5" /> Raise test alert
                 </Button>
               </div>
@@ -749,6 +812,38 @@ function Admin() {
                   </p>
                 </div>
 
+                {canPlatformAdmin && selectedUser.role === "admin" && (
+                  <div className="rounded-xl border border-primary/30 bg-primary/5 p-4">
+                    <p className="text-sm font-medium">Admin scopes</p>
+                    <p className="mt-1 text-xs text-muted-foreground">
+                      Granular permissions within the admin panel. The coarse "admin" role itself
+                      stays a direct database grant, on purpose -- see the message shown to a
+                      signed-in user with no admin role at all.
+                    </p>
+                    <ul className="mt-3 divide-y divide-border rounded-md border border-border bg-card">
+                      {ADMIN_SCOPES.map((scope) => {
+                        const held = (selectedUser.admin_scopes ?? []).includes(scope);
+                        return (
+                          <li key={scope} className="flex items-center justify-between gap-3 p-3 text-sm">
+                            <span className={held ? "font-medium" : "text-muted-foreground"}>
+                              {scopeLabel(scope)}
+                            </span>
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              className="shrink-0"
+                              disabled={scopeBusy === scope}
+                              onClick={() => (held ? revokeScope(scope) : grantScope(scope))}
+                            >
+                              {held ? "Revoke" : "Grant"}
+                            </Button>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  </div>
+                )}
+
                 <div className="grid gap-4 lg:grid-cols-2">
                   <div className="rounded-xl border border-border bg-card">
                     <p className="border-b border-border p-4 text-sm font-medium">
@@ -843,13 +938,24 @@ function Admin() {
                         Pauses every running/suspended automation for just this account, without
                         stopping the platform for anyone else. Mirrors the platform-wide halt
                         above, scoped to one user.
+                        {!canTradingOps && " Requires trading-ops or platform-admin access."}
                       </p>
                     </div>
                     <div className="flex shrink-0 gap-2">
-                      <Button size="sm" variant="outline" disabled={haltingUser} onClick={resumeThisUser}>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={haltingUser || !canTradingOps}
+                        onClick={resumeThisUser}
+                      >
                         <Play className="mr-1 h-3.5 w-3.5" /> Resume
                       </Button>
-                      <Button size="sm" variant="destructive" disabled={haltingUser} onClick={haltThisUser}>
+                      <Button
+                        size="sm"
+                        variant="destructive"
+                        disabled={haltingUser || !canTradingOps}
+                        onClick={haltThisUser}
+                      >
                         <Pause className="mr-1 h-3.5 w-3.5" /> Halt
                       </Button>
                     </div>
@@ -861,6 +967,7 @@ function Admin() {
                       Narrower than halting: each kind blocks one specific NEW action while
                       leaving everything else (existing automations, existing positions) alone.
                       Reducing risk is never restricted -- selling out of a position always works.
+                      {!canTradingOps && " Requires trading-ops or platform-admin access."}
                     </p>
 
                     {(customerRestrictions ?? []).length > 0 && (
@@ -884,7 +991,13 @@ function Admin() {
                               </p>
                             </div>
                             {!r.lifted_at && (
-                              <Button size="sm" variant="outline" className="shrink-0" onClick={() => liftRestriction(r.id)}>
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                className="shrink-0"
+                                disabled={!canTradingOps}
+                                onClick={() => liftRestriction(r.id)}
+                              >
                                 Lift
                               </Button>
                             )}
@@ -915,7 +1028,9 @@ function Admin() {
                       <Button
                         size="sm"
                         variant="outline"
-                        disabled={imposingRestriction || activeRestrictionKinds.has(restrictionKind)}
+                        disabled={
+                          imposingRestriction || activeRestrictionKinds.has(restrictionKind) || !canTradingOps
+                        }
                         onClick={imposeRestriction}
                       >
                         Impose
@@ -934,6 +1049,7 @@ function Admin() {
                     live-sim books. This does not pause the user's automations -- halt them first
                     (or as a follow-up) if you don't want a live strategy re-entering on its next
                     tick.
+                    {!canTradingOps && " Requires trading-ops or platform-admin access."}
                   </p>
                   <div className="mt-3 flex flex-wrap items-center gap-2">
                     <Input
@@ -944,7 +1060,7 @@ function Admin() {
                     />
                     <Button
                       variant="destructive"
-                      disabled={flattenConfirm !== flattenPhrase || flattening}
+                      disabled={flattenConfirm !== flattenPhrase || flattening || !canTradingOps}
                       onClick={flattenAll}
                     >
                       {flattening ? "Flattening…" : "Flatten all positions"}
@@ -1042,6 +1158,8 @@ function Admin() {
                           min={1}
                           step={1000}
                           defaultValue={s.min_capital}
+                          disabled={!canPlatformAdmin}
+                          title={canPlatformAdmin ? undefined : "Requires platform-admin access"}
                           onBlur={(e) => {
                             const next = Number(e.target.value);
                             if (next !== s.min_capital) setMinCapital(s.id, next);
@@ -1091,7 +1209,12 @@ function Admin() {
                           )}
                         </p>
                         {!r.revoked_at && (
-                          <Button size="sm" variant="outline" onClick={() => revokeSebiRegistration(r.id)}>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            disabled={!canTradingOps}
+                            onClick={() => revokeSebiRegistration(r.id)}
+                          >
                             Revoke
                           </Button>
                         )}
@@ -1118,6 +1241,7 @@ function Admin() {
               <p className="mb-3 text-xs text-muted-foreground">
                 Refused while an active (non-revoked) filing already exists -- revoke it first if
                 the facts have changed.
+                {!canTradingOps && " Requires trading-ops or platform-admin access."}
               </p>
               <div className="grid gap-2">
                 <select
@@ -1151,7 +1275,7 @@ function Admin() {
             <Button variant="outline" onClick={() => setSebiManage(null)}>
               Close
             </Button>
-            <Button disabled={filingSebi} onClick={fileSebiRegistration}>
+            <Button disabled={filingSebi || !canTradingOps} onClick={fileSebiRegistration}>
               {filingSebi ? "Filing…" : "File registration"}
             </Button>
           </DialogFooter>

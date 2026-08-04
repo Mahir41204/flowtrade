@@ -136,7 +136,7 @@ func passwordResetEmailContent() (heading string, paragraphs []string) {
 // tail end of every flow that ends in a real, logged-in session (password
 // login, a freshly-verified email, a completed MFA challenge).
 func issueSession(c *gin.Context, user models.User, role string) {
-	access, refresh, err := auth.GenerateTokens(user.ID, role, user.TokenVersion)
+	access, refresh, err := auth.GenerateTokens(user.ID, role, scopesFor(user.ID), user.TokenVersion)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to generate token"})
 		return
@@ -154,12 +154,39 @@ func issueSession(c *gin.Context, user models.User, role string) {
 
 // roleFor looks up a user's role, defaulting to "user" -- the same fallback
 // every other handler in this file already applies when the row is missing.
+// roleFor looks up a user's coarse role ("user" or "admin"), defaulting to
+// "user" if the row is somehow missing.
+//
+// Deliberately filters to just those two values rather than taking whatever
+// row Postgres happens to return first: a user can now hold more than one
+// UserRole row (the coarse role plus any of models.AdminScopes), and an
+// unfiltered "first row" query would be non-deterministic about which one
+// comes back -- an admin could unluckily get handed "trading_ops" as their
+// Claims.Role, fail middleware.RequireRole("admin") on every request, and be
+// completely locked out of a panel they actually have access to.
 func roleFor(userID uuid.UUID) string {
 	var role models.UserRole
-	if err := database.DB.Where("user_id = ?", userID).First(&role).Error; err != nil {
+	if err := database.DB.Where("user_id = ? AND role IN ?", userID, []string{"user", "admin"}).
+		First(&role).Error; err != nil {
 		return "user"
 	}
 	return role.Role
+}
+
+// scopesFor returns every granular admin scope (models.AdminScopes) userID
+// currently holds, or an empty slice for a non-admin. See models.AdminScopes'
+// doc comment for what each scope unlocks and middleware.RequireScope for
+// how it's enforced.
+func scopesFor(userID uuid.UUID) []string {
+	var rows []models.UserRole
+	if err := database.DB.Where("user_id = ? AND role IN ?", userID, models.AdminScopes).Find(&rows).Error; err != nil {
+		return nil
+	}
+	scopes := make([]string, 0, len(rows))
+	for _, r := range rows {
+		scopes = append(scopes, r.Role)
+	}
+	return scopes
 }
 
 // earlyAccessAllowed reports whether email/role may use Register/Login while
@@ -436,10 +463,7 @@ func (h *AuthHandler) Refresh(c *gin.Context) {
 		return
 	}
 
-	var role models.UserRole
-	if err := database.DB.Where("user_id = ?", user.ID).First(&role).Error; err != nil {
-		role.Role = "user"
-	}
+	role := roleFor(user.ID)
 
 	// The refresh token's own version must still match the stored counter --
 	// a token issued before a "sign out everywhere" is dead, and refreshing
@@ -449,7 +473,7 @@ func (h *AuthHandler) Refresh(c *gin.Context) {
 		return
 	}
 
-	access, refresh, err := auth.GenerateTokens(user.ID, role.Role, user.TokenVersion)
+	access, refresh, err := auth.GenerateTokens(user.ID, role, scopesFor(user.ID), user.TokenVersion)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to generate token"})
 		return

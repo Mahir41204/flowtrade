@@ -126,6 +126,30 @@ type UserRole struct {
 	Role   string    `gorm:"type:text;not null;uniqueIndex:idx_user_role" json:"role"`
 }
 
+// Granular admin scopes. A user still needs the coarse "admin" UserRole row
+// to reach the /api/admin group at all (unchanged -- see middleware.RequireRole
+// on adminGroup); these are additional UserRole rows, held alongside it, that
+// middleware.RequireScope checks for the specific admin endpoints that need
+// finer control than "any admin." Before this existed every admin account was
+// the same single role, so a customer-support hire reviewing KYC submissions
+// necessarily also had the ability to flatten a user's live positions or
+// revoke a SEBI filing -- there was no way to grant one without the other.
+//
+// idx_user_role is unique on (user_id, role) together, not on user_id alone,
+// so one user holding "admin" plus one or more of these needs no schema
+// change -- just more rows.
+const (
+	AdminScopeCustomerSupport = "customer_support" // read-only admin views + KYC review
+	AdminScopeTradingOps      = "trading_ops"      // + halt/resume, restrictions, flatten, SEBI filing, backtest recompute, alerts
+	AdminScopePlatformAdmin   = "platform_admin"   // + min-capital changes, granting/revoking these scopes
+)
+
+// AdminScopes lists every granular admin scope. Used by the backfill that
+// grandfathers pre-existing "admin" accounts into all three (see
+// database.backfillAdminScopes) and by the admin role-management endpoints
+// to validate a requested scope string.
+var AdminScopes = []string{AdminScopeCustomerSupport, AdminScopeTradingOps, AdminScopePlatformAdmin}
+
 type Strategy struct {
 	ID              uuid.UUID  `gorm:"type:uuid;primaryKey;default:gen_random_uuid()" json:"id"`
 	Name            string     `gorm:"type:text;not null" json:"name"`

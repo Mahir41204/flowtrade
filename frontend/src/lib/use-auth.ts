@@ -37,3 +37,15 @@ export function useIsAdmin() {
   const { user } = useAuthUser();
   return user?.role === "admin";
 }
+
+/**
+ * Granular admin scopes ("customer_support" | "trading_ops" | "platform_admin")
+ * the signed-in user holds -- always empty for a non-admin. Mirrors the
+ * backend's models.AdminScopes; used to gate which admin-panel actions are
+ * shown as available rather than offering a button that can only 403 (the
+ * backend's middleware.RequireScope is the actual enforcement either way).
+ */
+export function useAdminScopes(): string[] {
+  const { user } = useAuthUser();
+  return user?.admin_scopes ?? [];
+}
