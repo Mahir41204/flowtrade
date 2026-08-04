@@ -21,6 +21,7 @@ import (
 	"flowtrade/internal/marketdata"
 	"flowtrade/internal/marketfeed"
 	"flowtrade/internal/models"
+	"flowtrade/internal/ratelimit"
 	"flowtrade/internal/reconcile"
 	"flowtrade/internal/report"
 	"flowtrade/internal/risk"
@@ -142,8 +143,11 @@ func main() {
 	livemarket.Svc = livemarket.NewService(
 		yahooClient,
 		// Yahoo publishes no rate limit; this bucket is a self-imposed
-		// politeness cap rather than a documented ceiling.
-		livemarket.WithRateLimit(60, 120),
+		// politeness cap rather than a documented ceiling. Backed by Postgres
+		// (not the in-memory default) so this stays one shared allowance
+		// across every replica, not one per replica -- see
+		// livemarket.WithSharedRateLimit's doc comment.
+		livemarket.WithSharedRateLimit(database.DB, "yahoo-market-data", 60, 120),
 	)
 
 	// 5c. Start the bar collector, which keeps models.MarketBar current so
@@ -208,6 +212,15 @@ func main() {
 	backtestScheduler := backtest.NewScheduler(logger)
 	backtestScheduler.Start()
 	defer backtestScheduler.Stop()
+
+	// 5g. Periodic cleanup of expired rate-limit buckets (internal/ratelimit)
+	// -- without this, rate_limit_buckets grows by one row per distinct
+	// (route, IP)/(mfa-attempts, user) key forever, the same slow leak the
+	// old in-memory implementations' own cleanup tickers existed to avoid.
+	stopRateLimitCleanup := ratelimit.StartCleanup(database.DB, 10*time.Minute, time.Hour, func(err error) {
+		zap.L().Warn("ratelimit: failed to clean up expired buckets", zap.Error(err))
+	})
+	defer stopRateLimitCleanup()
 
 	// 6. Setup Router
 	if config.AppConfig.Environment == "production" {

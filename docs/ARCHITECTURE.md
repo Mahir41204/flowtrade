@@ -202,9 +202,12 @@ nothing to stop the broker call itself from running twice.
 
 ## What's genuinely still Phase 0-shaped
 
-Per `CLAUDE.md`'s own framing: single backend instance (rate limiting and
-market-data caching are in-process, not shared across replicas), no
-migration tool (`models.Migrate`'s `AutoMigrate` plus
-`internal/database/backfill.go` for anything AutoMigrate can't populate on
-its own), Docker Compose locally, no EKS/service mesh. These are tracked as
+Per `CLAUDE.md`'s own framing: single backend instance in practice today
+(Docker Compose locally, no EKS/service mesh), though rate limiting and MFA
+guess limiting are already Postgres-backed and replica-safe
+(`internal/ratelimit`) — only the live-market-data quote/candle cache stays
+deliberately per-replica, since the request budget it draws against is what
+actually needs to be shared, and is. No migration tool
+(`models.Migrate`'s `AutoMigrate` plus `internal/database/backfill.go` for
+anything AutoMigrate can't populate on its own). These are tracked as
 deliberate tech debt for this phase, not oversights.

@@ -24,7 +24,7 @@ func SetupRoutes(r *gin.Engine) {
 		// 10 attempts/minute/IP across register+login+refresh: generous for
 		// a real user who mistypes a password a couple of times, tight
 		// enough to make credential-stuffing/brute-force impractical.
-		authGroup.Use(middleware.RateLimit(10, time.Minute))
+		authGroup.Use(middleware.RateLimit("auth", 10, time.Minute))
 		{
 			authGroup.POST("/register", authHandler.Register)
 			authGroup.POST("/login", authHandler.Login)
@@ -119,7 +119,7 @@ func SetupRoutes(r *gin.Engine) {
 			// global -- MO requires a per-user login for market data too.
 			motilalHandler := &handlers.MotilalHandler{}
 			motilalGroup := protected.Group("/brokers/:id")
-			motilalGroup.Use(middleware.RateLimit(30, time.Minute))
+			motilalGroup.Use(middleware.RateLimit("motilal-market-data", 30, time.Minute))
 			{
 				motilalGroup.GET("/quotes", motilalHandler.GetQuotes)
 				motilalGroup.GET("/candles", motilalHandler.GetCandles)
@@ -147,7 +147,7 @@ func SetupRoutes(r *gin.Engine) {
 			// ticks. Six per minute is far more than deciding-what-to-deploy
 			// needs and far less than that.
 			protected.POST("/strategies/:id/backtest",
-				middleware.RateLimit(6, time.Minute), backtestHandler.Run)
+				middleware.RateLimit("backtest", 6, time.Minute), backtestHandler.Run)
 			protected.GET("/strategies/:id/backtests", backtestHandler.History)
 			protected.GET("/strategies/favorites", strategyHandler.GetUserFavorites)
 			protected.POST("/strategies/favorites/toggle", strategyHandler.ToggleFavorite)
@@ -212,7 +212,7 @@ func SetupRoutes(r *gin.Engine) {
 			// 20s quote / 45s candle caches.
 			marketHandler := &handlers.MarketHandler{}
 			marketGroup := protected.Group("/market")
-			marketGroup.Use(middleware.RateLimit(240, time.Minute))
+			marketGroup.Use(middleware.RateLimit("market-data", 240, time.Minute))
 			{
 				marketGroup.GET("/symbols", marketHandler.GetSymbols)
 				marketGroup.GET("/quote", marketHandler.GetQuote)

@@ -11,13 +11,13 @@ import (
 	"flowtrade/internal/crypto"
 	"flowtrade/internal/database"
 	"flowtrade/internal/models"
+	"flowtrade/internal/ratelimit"
 	"fmt"
 	"net/http"
-	"sync"
-	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
+	"go.uber.org/zap"
 )
 
 // backupCodeCount/backupCodeBytes: 8 one-time recovery codes, each 5 random
@@ -198,12 +198,12 @@ type VerifyMFARequest struct {
 // consumeBackupCode), which made repeatedly guessing wrong here a cheap way
 // to spend this single-instance process's CPU, not just a login attempt.
 //
-// In-memory and keyed by userID (not by the pending token, which is
-// per-login-attempt -- a brute force doesn't need to reuse one token, just
-// the same account across several). Single-instance, same accepted tradeoff
-// as middleware.RateLimit for the same reason: correct and free for the one
-// process this API runs as today; revisit with a shared store if this is
-// ever horizontally scaled.
+// Backed by internal/ratelimit's shared Postgres table (models.RateLimitBucket)
+// and keyed by userID (not by the pending token, which is per-login-attempt
+// -- a brute force doesn't need to reuse one token, just the same account
+// across several). Was in-memory and process-local until this shared
+// across replicas -- see ratelimit's package doc for why that stopped being
+// enough.
 // ---------------------------------------------------------------------------
 
 // maxMFAAttempts bounds failed TOTP/backup-code guesses per user within
@@ -212,63 +212,44 @@ type VerifyMFARequest struct {
 // same challenge be guessed against indefinitely.
 const maxMFAAttempts = 5
 
-type mfaAttemptEntry struct {
-	count      int
-	windowEnds time.Time
+// mfaAttemptsKey namespaces this limiter's rows within the shared
+// rate_limit_buckets table -- middleware.RateLimit uses the same table with
+// its own "<route>|<ip>" namespace, and the two must never collide.
+func mfaAttemptsKey(userID uuid.UUID) string {
+	return "mfa-attempts|" + userID.String()
 }
 
-var (
-	mfaAttemptsMu sync.Mutex
-	mfaAttempts   = make(map[uuid.UUID]*mfaAttemptEntry)
-)
-
-func init() {
-	// Without this, an entry for every user who ever mistyped an MFA code
-	// stays in the map forever -- the same slow leak middleware.RateLimit's
-	// own cleanup goroutine exists to avoid, applied here too.
-	go func() {
-		ticker := time.NewTicker(auth.MFAPendingTokenTTL)
-		defer ticker.Stop()
-		for now := range ticker.C {
-			mfaAttemptsMu.Lock()
-			for key, e := range mfaAttempts {
-				if now.After(e.windowEnds) {
-					delete(mfaAttempts, key)
-				}
-			}
-			mfaAttemptsMu.Unlock()
-		}
-	}()
-}
-
+// mfaAttemptsExceeded is a read-only check, deliberately not itself an
+// increment: it runs before any real work (a DB read, a decrypt, a bcrypt
+// comparison) so an account already past its budget doesn't pay for that
+// work again, and only an actual wrong guess -- not this check -- ever
+// counts against the limit (see recordFailedMFAAttempt).
 func mfaAttemptsExceeded(userID uuid.UUID) bool {
-	mfaAttemptsMu.Lock()
-	defer mfaAttemptsMu.Unlock()
-	e, ok := mfaAttempts[userID]
-	if !ok || time.Now().After(e.windowEnds) {
+	count, _, err := ratelimit.Peek(database.DB, mfaAttemptsKey(userID))
+	if err != nil {
+		// Fails open, matching middleware.RateLimit's precedent: this guards
+		// against a brute force, not a safety-critical trading gate, and a
+		// transient DB hiccup should degrade to "not limited" rather than
+		// lock every MFA-enabled account out of their own accounts.
+		zap.L().Warn("mfa: failed to check attempt counter", zap.Error(err))
 		return false
 	}
-	return e.count >= maxMFAAttempts
+	return count >= maxMFAAttempts
 }
 
 func recordFailedMFAAttempt(userID uuid.UUID) {
-	mfaAttemptsMu.Lock()
-	defer mfaAttemptsMu.Unlock()
-	e, ok := mfaAttempts[userID]
-	if !ok || time.Now().After(e.windowEnds) {
-		e = &mfaAttemptEntry{windowEnds: time.Now().Add(auth.MFAPendingTokenTTL)}
-		mfaAttempts[userID] = e
+	if err := ratelimit.Increment(database.DB, mfaAttemptsKey(userID), auth.MFAPendingTokenTTL); err != nil {
+		zap.L().Warn("mfa: failed to record failed attempt", zap.Error(err))
 	}
-	e.count++
 }
 
 // clearMFAAttempts resets the counter on a successful verification -- a
 // legitimate user who fumbled a code twice before getting it right should
 // not carry that against a future login.
 func clearMFAAttempts(userID uuid.UUID) {
-	mfaAttemptsMu.Lock()
-	defer mfaAttemptsMu.Unlock()
-	delete(mfaAttempts, userID)
+	if err := ratelimit.Reset(database.DB, mfaAttemptsKey(userID)); err != nil {
+		zap.L().Warn("mfa: failed to clear attempt counter", zap.Error(err))
+	}
 }
 
 // VerifyMFALogin is the second step of a login for an MFA-enabled account

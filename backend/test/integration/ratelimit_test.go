@@ -1,4 +1,4 @@
-package unit
+package integration
 
 import (
 	"net/http"
@@ -7,11 +7,18 @@ import (
 	"time"
 
 	"flowtrade/internal/api/middleware"
+	"flowtrade/test/testutil"
 
 	"github.com/gin-gonic/gin"
 )
 
-func newTestRouter(mw gin.HandlerFunc) *gin.Engine {
+// middleware.RateLimit moved from an in-memory map+mutex to a
+// Postgres-backed shared counter (internal/ratelimit) so every replica of
+// this process shares one count instead of enforcing its own independent
+// window -- see ratelimit's package doc. That's why these tests, previously
+// pure unit tests, now need a real database.
+
+func newRateLimitTestRouter(mw gin.HandlerFunc) *gin.Engine {
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
 	r.Use(mw)
@@ -28,7 +35,8 @@ func doRequestFrom(r *gin.Engine, ip string) *httptest.ResponseRecorder {
 }
 
 func TestRateLimitAllowsUpToTheLimit(t *testing.T) {
-	r := newTestRouter(middleware.RateLimit(3, time.Minute))
+	testutil.RequireDB(t)
+	r := newRateLimitTestRouter(middleware.RateLimit("rl-allow", 3, time.Minute))
 
 	for i := 1; i <= 3; i++ {
 		w := doRequestFrom(r, "203.0.113.1")
@@ -39,7 +47,8 @@ func TestRateLimitAllowsUpToTheLimit(t *testing.T) {
 }
 
 func TestRateLimitBlocksOverTheLimit(t *testing.T) {
-	r := newTestRouter(middleware.RateLimit(3, time.Minute))
+	testutil.RequireDB(t)
+	r := newRateLimitTestRouter(middleware.RateLimit("rl-block", 3, time.Minute))
 
 	for i := 1; i <= 3; i++ {
 		doRequestFrom(r, "203.0.113.2")
@@ -51,7 +60,8 @@ func TestRateLimitBlocksOverTheLimit(t *testing.T) {
 }
 
 func TestRateLimitTracksIPsIndependently(t *testing.T) {
-	r := newTestRouter(middleware.RateLimit(1, time.Minute))
+	testutil.RequireDB(t)
+	r := newRateLimitTestRouter(middleware.RateLimit("rl-per-ip", 1, time.Minute))
 
 	w1 := doRequestFrom(r, "203.0.113.10")
 	if w1.Code != http.StatusOK {
@@ -70,7 +80,8 @@ func TestRateLimitTracksIPsIndependently(t *testing.T) {
 }
 
 func TestRateLimitResetsAfterTheWindowElapses(t *testing.T) {
-	r := newTestRouter(middleware.RateLimit(1, 50*time.Millisecond))
+	testutil.RequireDB(t)
+	r := newRateLimitTestRouter(middleware.RateLimit("rl-window-reset", 1, 50*time.Millisecond))
 
 	w1 := doRequestFrom(r, "203.0.113.20")
 	if w1.Code != http.StatusOK {
@@ -86,5 +97,23 @@ func TestRateLimitResetsAfterTheWindowElapses(t *testing.T) {
 	w3 := doRequestFrom(r, "203.0.113.20")
 	if w3.Code != http.StatusOK {
 		t.Fatalf("request after window reset: status = %d, want 200", w3.Code)
+	}
+}
+
+func TestRateLimitTwoRoutesWithSameLimitDoNotShareABucket(t *testing.T) {
+	testutil.RequireDB(t)
+	// Same limit/window, different names -- previously isolated for free by
+	// each middleware.RateLimit call owning its own private map; now that
+	// isolation depends on the name namespacing the shared table correctly.
+	rA := newRateLimitTestRouter(middleware.RateLimit("rl-route-a", 1, time.Minute))
+	rB := newRateLimitTestRouter(middleware.RateLimit("rl-route-b", 1, time.Minute))
+
+	wA := doRequestFrom(rA, "203.0.113.30")
+	if wA.Code != http.StatusOK {
+		t.Fatalf("route A's first request: status = %d, want 200", wA.Code)
+	}
+	wB := doRequestFrom(rB, "203.0.113.30")
+	if wB.Code != http.StatusOK {
+		t.Fatalf("route B's first request (same IP, different route): status = %d, want 200 -- routes must not share a bucket", wB.Code)
 	}
 }

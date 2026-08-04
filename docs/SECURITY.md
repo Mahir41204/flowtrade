@@ -54,19 +54,22 @@ known limitation, that's stated directly rather than implied away.
   (not by IP, and not by the pending token — a brute force doesn't need to
   reuse either). Checked before the database read and before either code
   comparison, so an account past its budget costs nothing to keep guessing
-  against: no query, no decrypt, no bcrypt walk over backup codes. In-memory
-  and single-instance, the same accepted tradeoff as the rate limiter below.
+  against: no query, no decrypt, no bcrypt walk over backup codes. Backed by
+  `internal/ratelimit`'s shared Postgres table, so this holds across every
+  replica, not just the one that saw the first wrong guess.
 
 ## Rate limiting
 
-`middleware.RateLimit` is a fixed-window, per-IP, in-memory limiter — 10/min
-on the auth group (register/login/refresh), 30/min on Motilal Oswal quote
-endpoints, 240/min on general market data, 6/min on backtests. **Known
-limitation, stated in the code and here**: this is correct and free for a
-single backend instance, and silently multiplies the effective limit by
-replica count the moment this API runs as more than one — see
-`CLAUDE.md`'s "single-instance by construction" note. Swap for a Redis-backed
-limiter before horizontally scaling.
+`middleware.RateLimit` is a fixed-window, per-IP limiter backed by
+`internal/ratelimit`'s shared Postgres table — 10/min on the auth group
+(register/login/refresh), 30/min on Motilal Oswal quote endpoints, 240/min
+on general market data, 6/min on backtests. A single atomic UPSERT does the
+reset-or-increment, so two replicas racing on the same (route, IP) pair
+still see one consistent counter instead of each replica multiplying the
+effective limit by the replica count, which is what an in-memory
+implementation would do the moment this API runs as more than one instance
+— see `CLAUDE.md`'s note on this. Fails open (allows the request) on a DB
+error: this guards abuse/fairness, not a safety-critical trading gate.
 
 `Retry-After` reflects the caller's actual remaining window, not a hardcoded
 guess.
@@ -177,9 +180,12 @@ duplicate real order is a much more expensive one.
 
 ## Known limitations (tracked deliberately, not silently)
 
-- **Single-instance assumptions**: rate limiting and market-data caching
-  are in-process. Running two replicas today would silently double every
-  per-IP limit rather than sharing one. See `CLAUDE.md`.
+- **Live-market-data quote/candle cache is per-replica**: `internal/livemarket`'s
+  20s/45s TTL cache stays in-process, deliberately -- the request budget it
+  draws against (`internal/ratelimit`'s token bucket) is shared across
+  replicas, so a duplicate cache just costs a slightly lower hit rate, not a
+  multiplied limit. Rate limiting itself (this section) and MFA guess
+  limiting are already shared. See `CLAUDE.md`.
 - **No WAF / DDoS layer** in front of the API — this is an application-
   level security posture, not a network-edge one.
 - **KYC is self-attested, human-reviewed** — not a real KRA (KYC

@@ -3,6 +3,8 @@ package testutil
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
+	"hash/fnv"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -52,6 +54,19 @@ func DoJSONWithCookies(t *testing.T, r *gin.Engine, method, path string, body an
 	}
 
 	req := httptest.NewRequest(method, path, reader)
+	// httptest.NewRequest never sets RemoteAddr, so every request in the
+	// whole test binary would otherwise share one fixed fake client IP.
+	// That didn't matter for middleware.RateLimit while it was in-memory --
+	// each testutil.NewRouter() call built a fresh, private counter -- but
+	// now that it's backed by a real Postgres table (internal/ratelimit),
+	// shared for the process's whole lifetime the same way it is in
+	// production, every test function in the package would accumulate
+	// against the SAME "auth|<fake ip>" bucket and starve each other out
+	// with 429s. Give each test its own stable fake IP instead, matching
+	// what a real deployment actually has: distinct clients don't share a
+	// rate-limit bucket, but repeated calls within one test still do (so a
+	// test intentionally exercising the limit itself still can).
+	req.RemoteAddr = fakeClientIP(t) + ":12345"
 	req.Header.Set("Content-Type", "application/json")
 	if bearer != "" {
 		req.Header.Set("Authorization", "Bearer "+bearer)
@@ -70,6 +85,19 @@ func DoJSONWithCookies(t *testing.T, r *gin.Engine, method, path string, body an
 	}
 
 	return w
+}
+
+// fakeClientIP derives a stable, deterministic fake IPv4 address from the
+// running test's name -- see DoJSONWithCookies for why this exists. Two
+// calls with the same t.Name() (i.e. within the same test) always agree, so
+// a test that seeds several users/actors of its own still shares one
+// consistent identity for them, exactly as one real client would.
+func fakeClientIP(t *testing.T) string {
+	h := fnv.New32a()
+	_, _ = h.Write([]byte(t.Name()))
+	sum := h.Sum32()
+	// 10.0.0.0/8 -- private range, unambiguously not a real internet client.
+	return fmt.Sprintf("10.%d.%d.%d", byte(sum>>16), byte(sum>>8), byte(sum))
 }
 
 // CookieFrom finds a named cookie in a response recorder's Set-Cookie

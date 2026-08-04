@@ -31,9 +31,15 @@ Two consequences worth knowing before changing anything:
   `models.Migrate`'s `AutoMigrate`. AutoMigrate adds columns but never
   populates them, so any new column that needs a value for existing rows also
   needs a step in `internal/database/backfill.go`.
-- **Rate limiting and market-data caches are in-process.** The API is
-  single-instance by construction today; running two replicas silently
-  doubles every per-IP rate limit.
+- **Rate limiting is shared, market-data quote/candle caches are still
+  in-process.** Per-IP request throttling, MFA guess limiting, and the
+  live-market-data provider's request budget all moved to a Postgres-backed
+  shared counter (`internal/ratelimit`), so a second replica no longer
+  doubles any of those. The quote/candle cache in `internal/livemarket`
+  stays per-replica on purpose — see `Service`'s doc comment: correctness
+  only depends on the *limiter* being shared, and backing the cache too
+  would add a DB round-trip to the hottest read path in the app for no
+  correctness benefit at this app's current scale.
 
 ## Current phase
 

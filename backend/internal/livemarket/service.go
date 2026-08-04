@@ -3,9 +3,12 @@ package livemarket
 import (
 	"context"
 	"flowtrade/internal/marketdata"
+	"flowtrade/internal/ratelimit"
 	"strconv"
 	"sync"
 	"time"
+
+	"gorm.io/gorm"
 )
 
 // rateLimiter is a simple token bucket. Twelve Data's free tier grants 8
@@ -31,6 +34,16 @@ func newRateLimiter(capacity float64, refillPerMinute float64, now func() time.T
 		last:       now(),
 		now:        now,
 	}
+}
+
+// tokenLimiter is the interface Service actually depends on -- satisfied by
+// both the in-memory *rateLimiter above (the default, and what every test in
+// this package uses via WithRateLimit/WithNow for deterministic, DB-free
+// timing) and pgTokenLimiter (production, via WithSharedRateLimit), which
+// guards the real Twelve Data quota across every replica of this process
+// instead of just this one.
+type tokenLimiter interface {
+	allow(n float64) bool
 }
 
 // allow reports whether `n` tokens are available and, if so, consumes them.
@@ -70,9 +83,20 @@ type Service struct {
 	provider  Provider
 	quoteTTL  time.Duration
 	candleTTL time.Duration
-	limiter   *rateLimiter
+	limiter   tokenLimiter
 	now       func() time.Time
 
+	// quoteCache/candleCache stay in-process (per replica) rather than moving
+	// to Postgres alongside limiter -- deliberately. Correctness here comes
+	// entirely from the rate limiter being shared (see WithSharedRateLimit):
+	// once that's true, every replica's independent 20s/45s-TTL cache just
+	// means slightly lower cache-hit efficiency across replicas, not a
+	// correctness bug -- worst case, two replicas both miss at the same
+	// moment and both draw on the one shared token bucket, exactly as if
+	// there were no cache at all. Backing this by Postgres too would add a
+	// DB round-trip to the hottest read path in the app (quotes are polled
+	// every ~10s per open manual-trade page, see routes.go's market group
+	// comment) for a benefit this app doesn't need at its current scale.
 	mu          sync.Mutex
 	quoteCache  map[string]cachedQuote
 	candleCache map[string]cachedCandles
@@ -95,11 +119,46 @@ func WithTTLs(quoteTTL, candleTTL time.Duration) ServiceOption {
 	}
 }
 
-// WithRateLimit overrides the token bucket's capacity/refill rate.
+// WithRateLimit overrides the token bucket's capacity/refill rate, using
+// the in-memory implementation -- correct only within a single process. Used
+// by every test in this package (paired with WithNow for a fake, controllable
+// clock) and by test/testutil's integration-test wiring, where single-process
+// correctness is all that's needed. Production wiring uses WithSharedRateLimit
+// instead -- see its doc comment for why.
 func WithRateLimit(capacity, refillPerMinute float64) ServiceOption {
 	return func(s *Service) {
 		s.limiter = newRateLimiter(capacity, refillPerMinute, s.now)
 	}
+}
+
+// WithSharedRateLimit swaps in a Postgres-backed token bucket
+// (ratelimit.TokenBucketAllow) instead of the in-memory default -- what
+// production actually needs, since the resource being rationed (the
+// upstream provider's request budget -- Yahoo today, an undocumented,
+// self-imposed politeness cap rather than a billed quota, see
+// cmd/api/main.go) is a single account-wide allowance no matter how many
+// replicas of this process are calling it. Every replica sharing this one
+// call draws down that one shared allowance, instead of each replica
+// getting its own independent bucket and the whole deployment collectively
+// hammering the upstream far harder than intended the moment there's more
+// than one replica.
+func WithSharedRateLimit(db *gorm.DB, key string, capacity, refillPerMinute float64) ServiceOption {
+	return func(s *Service) {
+		s.limiter = &pgTokenLimiter{db: db, key: key, capacity: capacity, refillPerMinute: refillPerMinute}
+	}
+}
+
+// pgTokenLimiter adapts ratelimit.TokenBucketAllow to the tokenLimiter
+// interface Service depends on.
+type pgTokenLimiter struct {
+	db              *gorm.DB
+	key             string
+	capacity        float64
+	refillPerMinute float64
+}
+
+func (p *pgTokenLimiter) allow(n float64) bool {
+	return ratelimit.TokenBucketAllow(p.db, p.key, n, p.capacity, p.refillPerMinute)
 }
 
 // NewService wires a Provider (real Twelve Data, or a fake in tests) with

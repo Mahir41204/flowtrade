@@ -120,6 +120,28 @@ func MaskPAN(pan string) string {
 	return "XXXXX" + pan[5:9] + "X"
 }
 
+// RateLimitBucket backs ratelimit.Peek/Increment/Reset/FixedWindowAllow --
+// the shared-state, multi-replica-safe counter behind middleware.RateLimit
+// and the MFA guess limiter (handlers.mfaAttemptsExceeded), replacing what
+// used to be two independent in-memory map+mutex implementations. Key is
+// caller-namespaced (e.g. "auth|203.0.113.5", "mfa-attempts|<user-id>") so
+// unrelated limiters sharing this one table never collide.
+type RateLimitBucket struct {
+	Key        string    `gorm:"type:text;primaryKey" json:"-"`
+	Count      int       `gorm:"not null;default:0" json:"-"`
+	WindowEnds time.Time `gorm:"type:timestamptz;not null" json:"-"`
+}
+
+// RateLimitTokenBucket backs ratelimit.TokenBucketAllow -- the same
+// shared-Postgres-state approach for a continuous-refill token bucket,
+// used by livemarket.Service to guard the real, account-wide Twelve Data
+// API quota across every replica of this process.
+type RateLimitTokenBucket struct {
+	Key        string    `gorm:"type:text;primaryKey" json:"-"`
+	Tokens     float64   `gorm:"not null" json:"-"`
+	LastRefill time.Time `gorm:"type:timestamptz;not null" json:"-"`
+}
+
 type UserRole struct {
 	ID     uuid.UUID `gorm:"type:uuid;primaryKey;default:gen_random_uuid()" json:"id"`
 	UserID uuid.UUID `gorm:"type:uuid;not null;uniqueIndex:idx_user_role" json:"user_id"`
@@ -1021,5 +1043,7 @@ func Migrate(db *gorm.DB) error {
 		&BacktestWindowResult{},
 		&AuditLog{},
 		&WaitlistSignup{},
+		&RateLimitBucket{},
+		&RateLimitTokenBucket{},
 	)
 }
