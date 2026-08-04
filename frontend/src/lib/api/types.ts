@@ -129,6 +129,15 @@ export interface KYCSubmission {
   kyc_submitted_at: string | null;
   kyc_reviewed_at: string | null;
   kyc_reviewer_notes: string;
+  /** Real vendor evidence (internal/kyc/cashfree) for this submission --
+   * false/empty when no vendor is configured (the default) or the check
+   * itself failed. Never a decision on its own: nothing auto-approves or
+   * auto-rejects from these fields, they're just what the reviewer sees
+   * alongside the self-attested details above. */
+  pan_verification_checked: boolean;
+  pan_verification_valid: boolean;
+  pan_verification_status: string;
+  pan_verification_name_match: string;
 }
 
 export interface Portfolio {

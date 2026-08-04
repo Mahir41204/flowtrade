@@ -644,6 +644,37 @@ function Admin() {
                         PAN {k.pan_mask || "not submitted"} · submitted{" "}
                         {k.kyc_submitted_at ? relTime(k.kyc_submitted_at) : "—"}
                       </p>
+                      {/* Real vendor evidence when Cashfree PAN verification
+                          is configured (see internal/kyc/cashfree) --
+                          absent, not a red flag, when it isn't: this is
+                          "ready but not activated" the same way the Upstox
+                          broker adapter is. Never a decision on its own. */}
+                      {k.pan_verification_checked && (
+                        <p className="mt-1 flex items-center gap-1.5 text-xs">
+                          <span
+                            className={`rounded-full px-2 py-0.5 text-[10px] uppercase ${
+                              k.pan_verification_valid
+                                ? "bg-success/10 text-success"
+                                : "bg-destructive/10 text-destructive"
+                            }`}
+                          >
+                            PAN {k.pan_verification_status || (k.pan_verification_valid ? "valid" : "invalid")}
+                          </span>
+                          {k.pan_verification_name_match && (
+                            <span
+                              className={`rounded-full px-2 py-0.5 text-[10px] uppercase ${
+                                k.pan_verification_name_match === "DIRECT_MATCH"
+                                  ? "bg-success/10 text-success"
+                                  : k.pan_verification_name_match === "NO_MATCH"
+                                    ? "bg-destructive/10 text-destructive"
+                                    : "bg-warning/10 text-warning"
+                              }`}
+                            >
+                              name {k.pan_verification_name_match.replace(/_/g, " ").toLowerCase()}
+                            </span>
+                          )}
+                        </p>
+                      )}
                     </div>
                     <div className="flex shrink-0 gap-2">
                       <Button size="sm" variant="outline" onClick={() => decideKyc(k.id, "reject")}>

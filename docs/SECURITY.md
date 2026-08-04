@@ -189,8 +189,15 @@ duplicate real order is a much more expensive one.
 - **No WAF / DDoS layer** in front of the API — this is an application-
   level security posture, not a network-edge one.
 - **KYC is self-attested, human-reviewed** — not a real KRA (KYC
-  Registration Agency) integration. `SPEC.md` explicitly stubs this for
-  Phase 2 (Persona or similar).
+  Registration Agency) integration, and `SPEC.md` still explicitly stubs a
+  full one for Phase 2 (Persona or similar). What's real today:
+  `internal/kyc/cashfree` can optionally check a submitted PAN against
+  Cashfree's Verification Suite API ("ready but not activated" like the
+  Upstox broker adapter — `CASHFREE_CLIENT_ID`/`SECRET` are unset in every
+  environment, so this is currently inert) and shows the reviewer whether
+  the PAN is real/active and whether the name matches. That's evidence for
+  the human decision in `ReviewKYC`, not a replacement for it — nothing
+  auto-approves or auto-rejects from a vendor result.
 - **SEBI algo-registration status is an operator attestation**, set by an
   admin (audit-logged), not a verified regulatory fact — see
   `models.Strategy.SEBIRegistrationStatus`'s own doc comment.

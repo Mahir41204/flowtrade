@@ -17,6 +17,7 @@ import (
 	"flowtrade/internal/config"
 	"flowtrade/internal/database"
 	"flowtrade/internal/engine"
+	"flowtrade/internal/kyc/cashfree"
 	"flowtrade/internal/livemarket"
 	"flowtrade/internal/marketdata"
 	"flowtrade/internal/marketfeed"
@@ -111,6 +112,18 @@ func main() {
 		RedirectURI:  redirectURI,
 		ProxyURL:     config.AppConfig.UpstoxProxyURL,
 	}))
+
+	// 4a. PAN verification, "ready but not activated" the same way -- see
+	// internal/kyc/cashfree's own doc comment. Wired unconditionally: with
+	// CashfreeClientID/Secret unset, Configured() is false and
+	// handlers.SubmitKYC's verifyPANIfConfigured skips the vendor call
+	// entirely, leaving the existing self-attested/human-reviewed flow
+	// exactly as it's always been.
+	cashfree.Svc = cashfree.New(cashfree.Config{
+		ClientID:     config.AppConfig.CashfreeClientID,
+		ClientSecret: config.AppConfig.CashfreeClientSecret,
+		Environment:  config.AppConfig.CashfreeEnvironment,
+	})
 
 	// 5. Start the simulation engine now that the database is ready.
 	simEngine := engine.NewSimulationRuntime(logger)

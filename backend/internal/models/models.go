@@ -105,6 +105,22 @@ type Profile struct {
 	// the old "is the pan field non-empty" check callers used to do against
 	// the now-unserialized plaintext column.
 	KYCSubmitted bool `gorm:"-" json:"kyc_submitted"`
+
+	// PANVerification* records the result of a real vendor check against
+	// the current submission (see internal/kyc/cashfree), populated by
+	// handlers.SubmitKYC only when CASHFREE_CLIENT_ID/SECRET are
+	// configured. Empty/false/nil means "not checked" -- either the vendor
+	// isn't configured, or the check itself failed and SubmitKYC degraded
+	// gracefully rather than blocking the submission on it. This is
+	// evidence for the human reviewer in ReviewKYC, never a gate on its
+	// own: nothing in this codebase auto-approves or auto-rejects KYC based
+	// on these fields. Deliberately doesn't store the vendor's registered
+	// name -- see cashfree.VerifyPANResult's doc comment for why.
+	PANVerificationChecked   bool       `gorm:"not null;default:false" json:"pan_verification_checked"`
+	PANVerificationValid     bool       `gorm:"not null;default:false" json:"pan_verification_valid"`
+	PANVerificationStatus    string     `gorm:"type:text;default:''" json:"pan_verification_status"`
+	PANVerificationNameMatch string     `gorm:"type:text;default:''" json:"pan_verification_name_match"`
+	PANVerificationCheckedAt *time.Time `gorm:"type:timestamptz" json:"pan_verification_checked_at"`
 }
 
 // MaskPAN renders a PAN for display without revealing it: India's format is

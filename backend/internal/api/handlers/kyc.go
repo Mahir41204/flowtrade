@@ -1,10 +1,13 @@
 package handlers
 
 import (
+	"context"
+	"errors"
 	"flowtrade/internal/audit"
 	"flowtrade/internal/config"
 	"flowtrade/internal/crypto"
 	"flowtrade/internal/database"
+	"flowtrade/internal/kyc/cashfree"
 	"flowtrade/internal/models"
 	"flowtrade/internal/notify"
 	"net/http"
@@ -13,6 +16,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
+	"go.uber.org/zap"
 )
 
 type KYCHandler struct{}
@@ -33,13 +37,23 @@ type SubmitKYCRequest struct {
 	DOB      string `json:"dob" binding:"required"`
 }
 
-// SubmitKYC is a manual-review flow, not a real KRA (KYC Registration
-// Agency) integration: there's no Persona/Aadhaar/video-verification vendor
-// wired in (SPEC.md explicitly stubs that for Phase 2). What this actually
-// does is record the user's self-attested identity details and move them
-// into an admin review queue -- see ReviewKYC. Good enough to gate real
-// broker order placement on a human having looked at the submission, not
-// good enough to be an actual regulatory KYC process.
+// SubmitKYC is still fundamentally a manual-review flow, not a real KRA
+// (KYC Registration Agency) integration -- there's no Aadhaar/video-
+// verification vendor wired in (SPEC.md explicitly stubs that for Phase 2).
+// What this does is record the user's self-attested identity details and
+// move them into an admin review queue -- see ReviewKYC, which still makes
+// the actual approve/reject call.
+//
+// When CASHFREE_CLIENT_ID/SECRET are configured (see internal/kyc/cashfree,
+// "ready but not activated" the same way the Upstox broker adapter is),
+// this additionally runs a real PAN-verification check and records the
+// result on the profile for the reviewer to see -- whether the PAN is
+// real/active and whether the name matches. That's evidence, not a
+// decision: a failed or skipped check never blocks the submission, and a
+// successful one never auto-approves or auto-rejects it. Good enough to
+// gate real broker order placement on a human having looked at real
+// evidence, not good enough to be an actual regulatory KYC process on its
+// own.
 func (h *KYCHandler) SubmitKYC(c *gin.Context) {
 	userIDVal, _ := c.Get("user_id")
 	userID := userIDVal.(uuid.UUID)
@@ -102,6 +116,16 @@ func (h *KYCHandler) SubmitKYC(c *gin.Context) {
 	// read as the reviewer's verdict on the NEW details.
 	profile.KYCReviewedAt = nil
 	profile.KYCReviewerNotes = ""
+	// A resubmission's old vendor check belongs to the PAN/name that's no
+	// longer live either -- see verifyPANIfConfigured below, which
+	// repopulates these from scratch when a vendor is wired in, and leaves
+	// them at this cleared state (== "not checked") when it isn't.
+	profile.PANVerificationChecked = false
+	profile.PANVerificationValid = false
+	profile.PANVerificationStatus = ""
+	profile.PANVerificationNameMatch = ""
+	profile.PANVerificationCheckedAt = nil
+	verifyPANIfConfigured(&profile, req.PAN, req.FullName)
 
 	if err := database.DB.Save(&profile).Error; err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to submit KYC"})
@@ -109,6 +133,36 @@ func (h *KYCHandler) SubmitKYC(c *gin.Context) {
 	}
 
 	c.JSON(http.StatusOK, decorateProfile(profile))
+}
+
+// verifyPANIfConfigured runs a real PAN check via internal/kyc/cashfree and
+// records the result on profile -- a no-op that leaves profile untouched
+// when cashfree.Svc isn't configured (the default) or the vendor call
+// itself fails. Either way, SubmitKYC's caller always gets a 200: a vendor
+// outage or a missing API key must never block someone from completing
+// their own KYC submission, only from getting the extra evidence a
+// configured vendor would have added for the reviewer.
+func verifyPANIfConfigured(profile *models.Profile, pan, name string) {
+	if cashfree.Svc == nil || !cashfree.Svc.Configured() {
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	result, err := cashfree.Svc.VerifyPAN(ctx, pan, name)
+	if err != nil {
+		if !errors.Is(err, cashfree.ErrNotConfigured) {
+			zap.L().Warn("kyc: PAN verification call failed -- submission proceeds without it", zap.Error(err))
+		}
+		return
+	}
+
+	now := time.Now()
+	profile.PANVerificationChecked = true
+	profile.PANVerificationValid = result.Valid
+	profile.PANVerificationStatus = result.PANStatus
+	profile.PANVerificationNameMatch = result.NameMatch
+	profile.PANVerificationCheckedAt = &now
 }
 
 // decorateProfile prepares a Profile for an API response: fills the

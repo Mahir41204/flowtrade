@@ -114,6 +114,23 @@ type Config struct {
 	// assume.
 	UpstoxProxyURL string `mapstructure:"UPSTOX_PROXY_URL"`
 
+	// Cashfree PAN verification (see internal/kyc/cashfree). "Ready but not
+	// activated," same pattern as Upstox above: unset in every environment
+	// today, which keeps Configured() false and handlers.SubmitKYC's
+	// existing self-attested, human-reviewed flow the only path a
+	// submission goes through until a real Cashfree merchant account
+	// exists. When these ARE set, verification only ever adds evidence to
+	// what the admin reviewer sees (see models.Profile's PANVerification*
+	// fields) -- it never auto-approves or auto-rejects an account.
+	CashfreeClientID     string `mapstructure:"CASHFREE_CLIENT_ID"`
+	CashfreeClientSecret string `mapstructure:"CASHFREE_CLIENT_SECRET"`
+	// CashfreeEnvironment: "sandbox" | "production". Defaults to "sandbox" --
+	// unlike MotilalEnvironment (where a wrong default trades a real
+	// account's real money), a wrong default here can only misroute a PAN
+	// lookup to the wrong Cashfree host, so this errs toward the choice that
+	// can't silently touch a paying merchant account.
+	CashfreeEnvironment string `mapstructure:"CASHFREE_ENVIRONMENT"`
+
 	// MarketFeedEnabled turns the background bar collector on/off (see
 	// internal/marketfeed). Defaults on -- charts read from the bars it
 	// stores, so with it off they only show whatever is already in the table.
@@ -283,6 +300,7 @@ func LoadConfig() {
 		"MOTILAL_APP_KEY", "MOTILAL_APP_SECRET", "MOTILAL_ENVIRONMENT",
 		"MO_CLIENT_IP", "MO_CLIENT_DEVICE_ID", "MOTILAL_PROXY_URL",
 		"UPSTOX_CLIENT_ID", "UPSTOX_CLIENT_SECRET", "UPSTOX_REDIRECT_URI", "UPSTOX_PROXY_URL",
+		"CASHFREE_CLIENT_ID", "CASHFREE_CLIENT_SECRET", "CASHFREE_ENVIRONMENT",
 		"CREDENTIAL_ENCRYPTION_KEY",
 		"SMTP_HOST", "SMTP_USERNAME", "SMTP_PASSWORD", "SMTP_FROM",
 		"PUBLIC_APP_URL",
@@ -372,6 +390,14 @@ func LoadConfig() {
 				"requirement Motilal Oswal already has (see MotilalProxyURL). Confirm against Upstox's own " +
 				"docs/support before relying on this in production.")
 		}
+	}
+
+	if AppConfig.CashfreeEnvironment == "" {
+		AppConfig.CashfreeEnvironment = "sandbox"
+	}
+	if AppConfig.CashfreeClientID != "" && AppConfig.CashfreeClientSecret == "" {
+		zap.L().Warn("CASHFREE_CLIENT_ID is set but CASHFREE_CLIENT_SECRET is not -- every PAN " +
+			"verification call will fail authentication until both are set together.")
 	}
 
 	if AppConfig.PublicAppURL == "" {
