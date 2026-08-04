@@ -14,6 +14,8 @@ import {
 import { ApiError } from "@/lib/api/http";
 import { useAuthUser, useIsAdmin } from "@/lib/use-auth";
 import { PageHeader, PageBody, StatCard, Section, Empty } from "@/components/rf/primitives";
+import { Side, PnL } from "@/components/rf/badges";
+import { Skeleton } from "@/components/ui/skeleton";
 import { inr, pct, relTime, dateTime } from "@/lib/format";
 import { AreaChart, Area, ResponsiveContainer, PieChart, Pie, Cell, Tooltip } from "recharts";
 import { LivePriceSpark } from "@/components/rf/charts";
@@ -213,7 +215,11 @@ function Dashboard() {
   // doc comment) and already carries each position's LTP from the broker
   // directly, so it needs no separate quote lookup.
   const bookPositions: Array<{ symbol: string; qty: number; avgCost: number }> = isLive
-    ? (live.data?.positions ?? []).map((p) => ({ symbol: p.symbol, qty: p.qty, avgCost: p.avg_cost }))
+    ? (live.data?.positions ?? []).map((p) => ({
+        symbol: p.symbol,
+        qty: p.qty,
+        avgCost: p.avg_cost,
+      }))
     : (positions.data ?? []).map((p) => ({
         symbol: p.symbol,
         qty: Number(p.qty),
@@ -303,7 +309,10 @@ function Dashboard() {
             {/* Which book everything below describes. Previously there was no
                 such choice and the two were silently added together. */}
             <div className="flex items-center rounded-md border border-border bg-surface p-0.5 text-xs">
-              {(isAdmin ? (["paper", "live_sim", "live"] as const) : (["paper", "live_sim"] as const)).map((m) => (
+              {(isAdmin
+                ? (["paper", "live_sim", "live"] as const)
+                : (["paper", "live_sim"] as const)
+              ).map((m) => (
                 <button
                   key={m}
                   onClick={() => setMode(m)}
@@ -344,8 +353,8 @@ function Dashboard() {
           <DialogHeader>
             <DialogTitle>Add funds</DialogTitle>
             <DialogDescription>
-              Adds virtual cash to your {bookModeLabel(mode).toLowerCase()} account. This
-              is simulated capital -- no real money moves.
+              Adds virtual cash to your {bookModeLabel(mode).toLowerCase()} account. This is
+              simulated capital -- no real money moves.
             </DialogDescription>
           </DialogHeader>
           <Input
@@ -375,8 +384,8 @@ function Dashboard() {
             <p>
               <span className="font-medium text-warning">Market closed.</span>{" "}
               <span className="text-muted-foreground">
-                {marketStatus.data.reason} — your automations are correctly doing nothing right
-                now, not stuck. They'll resume evaluating at the next NSE session.
+                {marketStatus.data.reason} — your automations are correctly doing nothing right now,
+                not stuck. They'll resume evaluating at the next NSE session.
               </span>
             </p>
           </div>
@@ -384,6 +393,7 @@ function Dashboard() {
         <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-4">
           <StatCard
             label="Portfolio value"
+            loading={isLive ? live.isLoading : portfolios.isLoading || positions.isLoading}
             value={inr(totalValue)}
             delta={totalReturnPct === null ? "Not enough history yet" : pct(totalReturnPct)}
             deltaTone={
@@ -399,12 +409,14 @@ function Dashboard() {
           />
           <StatCard
             label="Unrealized P/L"
+            loading={isLive ? live.isLoading : positions.isLoading}
             value={inr(unrealized, { sign: true })}
             delta={costBasis > 0 ? `on ${inr(costBasis)} of open positions` : "No open positions"}
             deltaTone={unrealized >= 0 ? "success" : "destructive"}
           />
           <StatCard
             label="Today's P/L"
+            loading={todaysTrades.isLoading}
             value={inr(pnlToday, { sign: true })}
             delta={
               todaysTrades.data?.some((t) => new Date(t.executed_at).toDateString() === todayStr)
@@ -415,12 +427,14 @@ function Dashboard() {
           />
           <StatCard
             label="Active strategies"
+            loading={automations.isLoading}
             value={runningAutomations.length}
             delta={`${trades.data?.length ?? 0} trades recent`}
             deltaTone="muted"
           />
           <StatCard
             label="Risk"
+            loading={risk.isLoading}
             value={risk.data?.kill_switch ? "Halted" : "Active"}
             delta={risk.data ? `${risk.data.max_daily_loss_pct}% max daily loss` : "Loading…"}
             deltaTone={risk.data?.kill_switch ? "destructive" : "success"}
@@ -431,7 +445,9 @@ function Dashboard() {
           <Section
             title="Equity curve"
             subtitle={
-              isLive ? "No snapshot history for real broker positions" : `${bookModeLabel(mode)} portfolio over time`
+              isLive
+                ? "No snapshot history for real broker positions"
+                : `${bookModeLabel(mode)} portfolio over time`
             }
             className="lg:col-span-2"
           >
@@ -537,7 +553,17 @@ function Dashboard() {
             </Link>
           }
         >
-          {watchlist.data && watchlist.data.length > 0 ? (
+          {watchlist.isLoading ? (
+            <div className="grid grid-cols-2 divide-x divide-border md:grid-cols-4">
+              {Array.from({ length: 4 }).map((_, i) => (
+                <div key={i} className="space-y-2 p-4">
+                  <Skeleton className="h-3 w-16" />
+                  <Skeleton className="h-6 w-20" />
+                  <Skeleton className="h-3 w-12" />
+                </div>
+              ))}
+            </div>
+          ) : watchlist.data && watchlist.data.length > 0 ? (
             <div className="grid grid-cols-2 divide-x divide-border md:grid-cols-4">
               {watchlist.data.slice(0, 4).map((w) => {
                 const q = watchlistQuotes.data?.[w.symbol];
@@ -661,7 +687,13 @@ function Dashboard() {
             </Link>
           }
         >
-          {trades.data && trades.data.length > 0 ? (
+          {trades.isLoading ? (
+            <div className="space-y-3 p-5">
+              {Array.from({ length: 4 }).map((_, i) => (
+                <Skeleton key={i} className="h-10 w-full" />
+              ))}
+            </div>
+          ) : trades.data && trades.data.length > 0 ? (
             <div className="divide-y divide-border">
               {trades.data.map((t) => (
                 <div key={t.id} className="grid grid-cols-6 items-center gap-3 px-5 py-3 text-sm">
@@ -673,17 +705,13 @@ function Dashboard() {
                     </span>
                     <div>
                       <p className="font-medium">{t.symbol}</p>
-                      <p className="text-xs uppercase text-muted-foreground">{t.side}</p>
+                      <Side side={t.side} />
                     </div>
                   </div>
                   <div className="num text-xs text-muted-foreground">
                     {Number(t.qty)} @ {inr(Number(t.price))}
                   </div>
-                  <div
-                    className={`num text-xs ${Number(t.pnl) >= 0 ? "text-success" : "text-destructive"}`}
-                  >
-                    {Number(t.pnl) === 0 ? "—" : inr(Number(t.pnl), { sign: true })}
-                  </div>
+                  <PnL value={Number(t.pnl)} zeroDash className="text-xs" />
                   <div className="hidden md:block">
                     <LivePriceSpark symbol={t.symbol} height={30} points={20} />
                   </div>

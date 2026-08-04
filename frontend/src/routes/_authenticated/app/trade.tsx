@@ -6,6 +6,7 @@ import type { Order } from "@/lib/api/types";
 import { ApiError } from "@/lib/api/http";
 import { useAuthUser, useIsAdmin } from "@/lib/use-auth";
 import { PageBody, PageHeader, Section } from "@/components/rf/primitives";
+import { Side } from "@/components/rf/badges";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { NIFTY50_INDEX_SYMBOL, isNifty50Index } from "@/lib/nifty50";
@@ -364,7 +365,8 @@ function ManualTrade() {
                       <option value={PAPER_VENUE}>Paper (simulated fill, live price)</option>
                       {liveVenues.map((c) => (
                         <option key={c.id} value={c.id}>
-                          {c.account_label || (c.broker === "upstox" ? "Upstox" : "Motilal Oswal")} (live)
+                          {c.account_label || (c.broker === "upstox" ? "Upstox" : "Motilal Oswal")}{" "}
+                          (live)
                         </option>
                       ))}
                     </select>
@@ -509,12 +511,7 @@ function ManualTrade() {
                       <li key={o.id} className="space-y-2 p-4">
                         <div className="flex items-center justify-between text-sm">
                           <span>
-                            <span
-                              className={o.side === "buy" ? "text-success" : "text-destructive"}
-                            >
-                              {o.side}
-                            </span>{" "}
-                            {o.order_type} · {o.status}
+                            <Side side={o.side} /> {o.order_type} · {o.status}
                           </span>
                           <span className="text-xs text-muted-foreground">
                             broker order {o.broker_order_id || "--"}

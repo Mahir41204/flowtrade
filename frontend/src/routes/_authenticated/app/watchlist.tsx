@@ -7,6 +7,7 @@ import { useAuthUser } from "@/lib/use-auth";
 import { PageBody, PageHeader, Section, Empty } from "@/components/rf/primitives";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
+import { Skeleton } from "@/components/ui/skeleton";
 import { LivePriceSpark, LivePriceChart } from "@/components/rf/charts";
 import { pct } from "@/lib/format";
 import { Search, Star, Trash2, Radio } from "lucide-react";
@@ -28,7 +29,7 @@ function Watchlist() {
   const [adding, setAdding] = useState<string | null>(null);
   const [confirmRemove, setConfirmRemove] = useState<string | null>(null);
 
-  const { data: items } = useQuery({
+  const { data: items, isLoading: itemsLoading } = useQuery({
     queryKey: ["watchlist", user?.id],
     queryFn: () => watchlistApi.list(),
     enabled: !!user,
@@ -121,7 +122,16 @@ function Watchlist() {
         <div className="grid gap-6 lg:grid-cols-3">
           <div className="lg:col-span-2">
             <Section title={`Tracked symbols (${(items ?? []).length})`}>
-              {items && items.length > 0 ? (
+              {itemsLoading ? (
+                <div className="space-y-4 p-5">
+                  {Array.from({ length: 5 }).map((_, i) => (
+                    <div key={i} className="flex items-center justify-between gap-4">
+                      <Skeleton className="h-4 w-40" />
+                      <Skeleton className="h-4 w-16" />
+                    </div>
+                  ))}
+                </div>
+              ) : items && items.length > 0 ? (
                 <div className="divide-y divide-border">
                   {items.map((item) => {
                     const q = quotes?.[item.symbol];

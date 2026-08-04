@@ -3,6 +3,8 @@ import { useQuery } from "@tanstack/react-query";
 import { portfoliosApi, positionsApi, ordersApi, marketApi } from "@/lib/api/resources";
 import { useAuthUser } from "@/lib/use-auth";
 import { PageBody, PageHeader, Section, Empty } from "@/components/rf/primitives";
+import { Side, PnL } from "@/components/rf/badges";
+import { Skeleton } from "@/components/ui/skeleton";
 import { inr, pct, dateTime } from "@/lib/format";
 import { LivePriceChart, LivePriceSpark } from "@/components/rf/charts";
 
@@ -13,12 +15,12 @@ export const Route = createFileRoute("/_authenticated/app/paper")({
 function PaperTrading() {
   const { user } = useAuthUser();
 
-  const { data: portfolio } = useQuery({
+  const { data: portfolio, isLoading: portfolioLoading } = useQuery({
     queryKey: ["paper-portfolio", user?.id],
     queryFn: () => portfoliosApi.paper(),
     enabled: !!user,
   });
-  const { data: positions } = useQuery({
+  const { data: positions, isLoading: positionsLoading } = useQuery({
     queryKey: ["paper-positions", user?.id, portfolio?.id],
     queryFn: () => positionsApi.list({ portfolioId: portfolio!.id }),
     enabled: !!portfolio,
@@ -67,30 +69,48 @@ function PaperTrading() {
         <div className="grid gap-4 md:grid-cols-4">
           <div className="rounded-xl border border-border bg-card p-5">
             <p className="text-xs uppercase tracking-widest text-muted-foreground">Total value</p>
-            <p className="num mt-2 text-2xl font-semibold">{inr(total)}</p>
+            {portfolioLoading ? (
+              <Skeleton className="mt-2 h-8 w-28" />
+            ) : (
+              <p className="num mt-2 text-2xl font-semibold">{inr(total)}</p>
+            )}
           </div>
           <div className="rounded-xl border border-border bg-card p-5">
             <p className="text-xs uppercase tracking-widest text-muted-foreground">Cash</p>
-            <p className="num mt-2 text-2xl font-semibold">{inr(cash)}</p>
+            {portfolioLoading ? (
+              <Skeleton className="mt-2 h-8 w-28" />
+            ) : (
+              <p className="num mt-2 text-2xl font-semibold">{inr(cash)}</p>
+            )}
           </div>
           <div className="rounded-xl border border-border bg-card p-5">
             <p className="text-xs uppercase tracking-widest text-muted-foreground">Equity</p>
-            <p className="num mt-2 text-2xl font-semibold">{inr(equity)}</p>
+            {positionsLoading ? (
+              <Skeleton className="mt-2 h-8 w-28" />
+            ) : (
+              <p className="num mt-2 text-2xl font-semibold">{inr(equity)}</p>
+            )}
           </div>
           <div className="rounded-xl border border-border bg-card p-5">
             <p className="text-xs uppercase tracking-widest text-muted-foreground">
               Unrealized P/L
             </p>
-            <p
-              className={`num mt-2 text-2xl font-semibold ${unrealized >= 0 ? "text-success" : "text-destructive"}`}
-            >
-              {inr(unrealized, { sign: true })}
-            </p>
+            {positionsLoading ? (
+              <Skeleton className="mt-2 h-8 w-28" />
+            ) : (
+              <PnL value={unrealized} className="mt-2 block text-2xl font-semibold" />
+            )}
           </div>
         </div>
 
         <Section title="Open positions">
-          {positions && positions.length > 0 ? (
+          {positionsLoading ? (
+            <div className="space-y-3 p-5">
+              {Array.from({ length: 4 }).map((_, i) => (
+                <Skeleton key={i} className="h-8 w-full" />
+              ))}
+            </div>
+          ) : positions && positions.length > 0 ? (
             <div className="overflow-x-auto">
               <table className="w-full text-sm">
                 <thead className="text-xs uppercase text-muted-foreground">
@@ -127,10 +147,8 @@ function PaperTrading() {
                         </td>
                         <td className="num px-5 py-3 text-right">₹{ltp.toFixed(2)}</td>
                         <td className="num px-5 py-3 text-right">{inr(value)}</td>
-                        <td
-                          className={`num px-5 py-3 text-right ${pl >= 0 ? "text-success" : "text-destructive"}`}
-                        >
-                          {inr(pl, { sign: true })} ({pct(plPct)})
+                        <td className="px-5 py-3 text-right">
+                          <PnL value={pl} suffix={`(${pct(plPct)})`} />
                         </td>
                         <td className="w-32 px-5 py-2">
                           <LivePriceSpark symbol={p.symbol} height={28} points={30} />
@@ -171,10 +189,7 @@ function PaperTrading() {
                   <li key={o.id} className="px-5 py-3 text-sm">
                     <div className="flex items-center justify-between">
                       <p>
-                        <span className={o.side === "buy" ? "text-success" : "text-destructive"}>
-                          {o.side.toUpperCase()}
-                        </span>{" "}
-                        {Number(o.qty)} {o.symbol}
+                        <Side side={o.side} /> {Number(o.qty)} {o.symbol}
                       </p>
                       <span
                         className={`num text-[10px] uppercase ${o.status === "rejected" ? "text-destructive" : "text-muted-foreground"}`}

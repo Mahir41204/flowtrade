@@ -5,8 +5,25 @@ import { tradesApi } from "@/lib/api/resources";
 import { strategyOf, todaysActivity } from "@/lib/trades";
 import { useAuthUser } from "@/lib/use-auth";
 import { PageBody, PageHeader, Section, Empty } from "@/components/rf/primitives";
+import { Side, PnL } from "@/components/rf/badges";
+import {
+  Table,
+  TableHeader,
+  TableBody,
+  TableRow,
+  TableHead,
+  TableCell,
+} from "@/components/ui/table";
+import { Skeleton } from "@/components/ui/skeleton";
 import { inr, price, dateTime } from "@/lib/format";
-import { X } from "lucide-react";
+import { X, ArrowUp, ArrowDown, ArrowUpDown } from "lucide-react";
+
+type SortKey = "date" | "pnl";
+
+function SortIcon({ active, dir }: { active: boolean; dir: "asc" | "desc" }) {
+  if (!active) return <ArrowUpDown className="h-3 w-3 text-muted-foreground/50" />;
+  return dir === "asc" ? <ArrowUp className="h-3 w-3" /> : <ArrowDown className="h-3 w-3" />;
+}
 
 export const Route = createFileRoute("/_authenticated/app/trades")({
   component: Trades,
@@ -17,8 +34,10 @@ function Trades() {
   const [modeFilter, setModeFilter] = useState<string>("all");
   const [side, setSide] = useState<string>("all");
   const [selected, setSelected] = useState<string | null>(null);
+  const [sortKey, setSortKey] = useState<SortKey>("date");
+  const [sortDir, setSortDir] = useState<"asc" | "desc">("desc");
 
-  const { data: trades } = useQuery({
+  const { data: trades, isLoading } = useQuery({
     queryKey: ["trades-full", user?.id],
     queryFn: () => tradesApi.list({ limit: 200 }),
     enabled: !!user,
@@ -27,6 +46,22 @@ function Trades() {
   const filtered = (trades ?? []).filter(
     (t) => (modeFilter === "all" || t.mode === modeFilter) && (side === "all" || t.side === side),
   );
+
+  function toggleSort(key: SortKey) {
+    if (sortKey === key) {
+      setSortDir((d) => (d === "asc" ? "desc" : "asc"));
+    } else {
+      setSortKey(key);
+      setSortDir("desc");
+    }
+  }
+  const sorted = [...filtered].sort((a, b) => {
+    const mult = sortDir === "asc" ? 1 : -1;
+    return sortKey === "date"
+      ? mult * (new Date(a.executed_at).getTime() - new Date(b.executed_at).getTime())
+      : mult * (Number(a.pnl) - Number(b.pnl));
+  });
+
   const selectedTrade = filtered.find((t) => t.id === selected);
   const exp = selectedTrade?.explanation;
 
@@ -125,23 +160,17 @@ function Trades() {
         <div className="grid gap-4 md:grid-cols-3">
           <div className="rounded-xl border border-border bg-card p-5">
             <p className="text-xs uppercase text-muted-foreground">Gross profit</p>
-            <p className="num mt-2 text-xl font-semibold text-success">
-              {inr(grossProfit, { sign: true })}
-            </p>
+            <PnL value={grossProfit} className="mt-2 block text-xl font-semibold" />
             <p className="mt-1 text-xs text-muted-foreground">Winning trades only</p>
           </div>
           <div className="rounded-xl border border-border bg-card p-5">
             <p className="text-xs uppercase text-muted-foreground">Gross loss</p>
-            <p className="num mt-2 text-xl font-semibold text-destructive">{inr(grossLoss)}</p>
+            <PnL value={grossLoss} className="mt-2 block text-xl font-semibold" />
             <p className="mt-1 text-xs text-muted-foreground">Losing trades only</p>
           </div>
           <div className="rounded-xl border border-primary/40 bg-card p-5">
             <p className="text-xs uppercase text-muted-foreground">Net realized P/L</p>
-            <p
-              className={`num mt-2 text-xl font-semibold ${netPnl >= 0 ? "text-success" : "text-destructive"}`}
-            >
-              {inr(netPnl, { sign: true })}
-            </p>
+            <PnL value={netPnl} className="mt-2 block text-xl font-semibold" />
             <p className="mt-1 text-xs text-muted-foreground">
               Profit minus loss, across {closingTrades} closing trade
               {closingTrades === 1 ? "" : "s"}
@@ -151,64 +180,78 @@ function Trades() {
 
         <Section
           title={`${filtered.length} trades`}
-          subtitle="Buys show the price paid; sells show the price received and the P/L realized against average cost."
+          subtitle="Buys show the price paid; sells show the price received and the P/L realized against average cost. Click Date or P/L to sort, click a row for the full explanation."
         >
-          {filtered.length > 0 ? (
-            <div className="overflow-x-auto">
-              <table className="w-full text-sm">
-                <thead className="text-xs uppercase text-muted-foreground">
-                  <tr>
-                    <th className="px-5 py-3 text-left">Date &amp; time</th>
-                    <th className="px-5 py-3 text-left">Symbol</th>
-                    <th className="px-5 py-3 text-left">Strategy</th>
-                    <th className="px-5 py-3">Side</th>
-                    <th className="px-5 py-3 text-right">Qty</th>
-                    <th className="px-5 py-3 text-right">Price</th>
-                    <th className="px-5 py-3 text-right">Trade value</th>
-                    <th className="px-5 py-3 text-right">Realized P/L</th>
-                    <th className="px-5 py-3">Mode</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-border">
-                  {filtered.map((t) => (
-                    <tr
-                      key={t.id}
-                      onClick={() => setSelected(t.id)}
-                      className="cursor-pointer hover:bg-surface-2"
-                    >
-                      <td className="num whitespace-nowrap px-5 py-3 text-xs text-muted-foreground">
-                        {dateTime(t.executed_at)}
-                      </td>
-                      <td className="px-5 py-3 font-medium">{t.symbol}</td>
-                      <td className="px-5 py-3 text-xs">{strategyOf(t)}</td>
-                      <td
-                        className={`px-5 py-3 uppercase ${t.side === "buy" ? "text-success" : "text-destructive"}`}
-                      >
-                        {t.side}
-                      </td>
-                      <td className="num px-5 py-3 text-right">{Number(t.qty)}</td>
-                      <td className="num px-5 py-3 text-right">
-                        <span className="text-[10px] uppercase text-muted-foreground">
-                          {t.side === "buy" ? "bought @ " : "sold @ "}
-                        </span>
-                        {price(Number(t.price))}
-                      </td>
-                      <td className="num px-5 py-3 text-right">
-                        {inr(Number(t.qty) * Number(t.price))}
-                      </td>
-                      <td
-                        className={`num px-5 py-3 text-right ${Number(t.pnl) >= 0 ? "text-success" : "text-destructive"}`}
-                      >
-                        {Number(t.pnl) === 0 ? "—" : inr(Number(t.pnl), { sign: true })}
-                      </td>
-                      <td className="px-5 py-3 text-xs uppercase text-muted-foreground">
-                        {t.mode.replace("_", "-")}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+          {isLoading ? (
+            <div className="space-y-3 p-5">
+              {Array.from({ length: 6 }).map((_, i) => (
+                <Skeleton key={i} className="h-8 w-full" />
+              ))}
             </div>
+          ) : filtered.length > 0 ? (
+            <Table>
+              <TableHeader>
+                <TableRow className="hover:bg-transparent">
+                  <TableHead className="px-5 text-xs uppercase">
+                    <button
+                      onClick={() => toggleSort("date")}
+                      className="flex items-center gap-1 hover:text-foreground"
+                    >
+                      Date &amp; time <SortIcon active={sortKey === "date"} dir={sortDir} />
+                    </button>
+                  </TableHead>
+                  <TableHead className="px-5 text-xs uppercase">Symbol</TableHead>
+                  <TableHead className="px-5 text-xs uppercase">Strategy</TableHead>
+                  <TableHead className="px-5 text-xs uppercase">Side</TableHead>
+                  <TableHead className="px-5 text-right text-xs uppercase">Qty</TableHead>
+                  <TableHead className="px-5 text-right text-xs uppercase">Price</TableHead>
+                  <TableHead className="px-5 text-right text-xs uppercase">Trade value</TableHead>
+                  <TableHead className="px-5 text-right text-xs uppercase">
+                    <button
+                      onClick={() => toggleSort("pnl")}
+                      className="ml-auto flex items-center gap-1 hover:text-foreground"
+                    >
+                      Realized P/L <SortIcon active={sortKey === "pnl"} dir={sortDir} />
+                    </button>
+                  </TableHead>
+                  <TableHead className="px-5 text-xs uppercase">Mode</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {sorted.map((t) => (
+                  <TableRow
+                    key={t.id}
+                    onClick={() => setSelected(t.id)}
+                    className="cursor-pointer hover:bg-surface-2"
+                  >
+                    <TableCell className="num whitespace-nowrap px-5 py-3 text-xs text-muted-foreground">
+                      {dateTime(t.executed_at)}
+                    </TableCell>
+                    <TableCell className="px-5 py-3 font-medium">{t.symbol}</TableCell>
+                    <TableCell className="px-5 py-3 text-xs">{strategyOf(t)}</TableCell>
+                    <TableCell className="px-5 py-3">
+                      <Side side={t.side} />
+                    </TableCell>
+                    <TableCell className="num px-5 py-3 text-right">{Number(t.qty)}</TableCell>
+                    <TableCell className="num px-5 py-3 text-right">
+                      <span className="text-[10px] uppercase text-muted-foreground">
+                        {t.side === "buy" ? "bought @ " : "sold @ "}
+                      </span>
+                      {price(Number(t.price))}
+                    </TableCell>
+                    <TableCell className="num px-5 py-3 text-right">
+                      {inr(Number(t.qty) * Number(t.price))}
+                    </TableCell>
+                    <TableCell className="px-5 py-3 text-right">
+                      <PnL value={Number(t.pnl)} zeroDash />
+                    </TableCell>
+                    <TableCell className="px-5 py-3 text-xs uppercase text-muted-foreground">
+                      {t.mode.replace("_", "-")}
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
           ) : (
             <Empty
               title="No trades yet"

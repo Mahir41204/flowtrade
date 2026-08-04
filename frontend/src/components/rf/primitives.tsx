@@ -1,5 +1,6 @@
 import { ReactNode } from "react";
 import { cn } from "@/lib/utils";
+import { Skeleton } from "@/components/ui/skeleton";
 
 export function PageHeader({
   title,
@@ -27,30 +28,43 @@ export function StatCard({
   delta,
   deltaTone = "success",
   hint,
+  loading = false,
 }: {
   label: string;
   value: ReactNode;
   delta?: string;
   deltaTone?: "success" | "destructive" | "muted";
   hint?: string;
+  /** Shows a skeleton in place of value/delta/hint while the backing query is in flight,
+   *  instead of silently rendering as if there were no data. */
+  loading?: boolean;
 }) {
   return (
     <div className="rounded-xl border border-border bg-card p-5">
       <p className="text-xs uppercase tracking-widest text-muted-foreground">{label}</p>
-      <p className="num mt-2 text-2xl font-semibold">{value}</p>
-      {delta && (
-        <p
-          className={cn(
-            "num mt-1 text-xs",
-            deltaTone === "success" && "text-success",
-            deltaTone === "destructive" && "text-destructive",
-            deltaTone === "muted" && "text-muted-foreground",
+      {loading ? (
+        <>
+          <Skeleton className="mt-2 h-8 w-24" />
+          <Skeleton className="mt-2 h-3 w-32" />
+        </>
+      ) : (
+        <>
+          <p className="num mt-2 text-2xl font-semibold">{value}</p>
+          {delta && (
+            <p
+              className={cn(
+                "num mt-1 text-xs",
+                deltaTone === "success" && "text-success",
+                deltaTone === "destructive" && "text-destructive",
+                deltaTone === "muted" && "text-muted-foreground",
+              )}
+            >
+              {delta}
+            </p>
           )}
-        >
-          {delta}
-        </p>
+          {hint && <p className="mt-1 text-xs text-muted-foreground">{hint}</p>}
+        </>
       )}
-      {hint && <p className="mt-1 text-xs text-muted-foreground">{hint}</p>}
     </div>
   );
 }

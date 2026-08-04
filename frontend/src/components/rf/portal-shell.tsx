@@ -27,20 +27,94 @@ import { Button } from "@/components/ui/button";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
 
-const NAV = [
-  { to: "/app", label: "Dashboard", icon: LayoutDashboard },
-  { to: "/app/watchlist", label: "Watchlist", icon: Star },
-  { to: "/app/marketplace", label: "Marketplace", icon: Store },
-  { to: "/app/automations", label: "Automations", icon: Bot },
-  { to: "/app/paper", label: "Paper trading", icon: Beaker },
-  { to: "/app/trade", label: "Manual trade", icon: TrendingUp },
-  { to: "/app/brokers", label: "Brokers", icon: Plug },
-  { to: "/app/trades", label: "Trade history", icon: History },
-  { to: "/app/analytics", label: "Analytics", icon: LineChart },
-  { to: "/app/risk", label: "Risk controls", icon: ShieldAlert },
-  { to: "/app/notifications", label: "Notifications", icon: Bell },
-  { to: "/app/settings", label: "Settings", icon: Settings },
+// Grouped rather than one flat list -- 12 ungrouped items made it hard to
+// scan for "where's the thing I want" at a glance. Dashboard stays
+// ungrouped since it's the home item, not a category member.
+const NAV_GROUPS = [
+  {
+    label: null,
+    items: [{ to: "/app", label: "Dashboard", icon: LayoutDashboard }],
+  },
+  {
+    label: "Trading",
+    items: [
+      { to: "/app/watchlist", label: "Watchlist", icon: Star },
+      { to: "/app/trade", label: "Manual trade", icon: TrendingUp },
+      { to: "/app/trades", label: "Trade history", icon: History },
+      { to: "/app/analytics", label: "Analytics", icon: LineChart },
+    ],
+  },
+  {
+    label: "Automation",
+    items: [
+      { to: "/app/marketplace", label: "Marketplace", icon: Store },
+      { to: "/app/automations", label: "Automations", icon: Bot },
+      { to: "/app/paper", label: "Paper trading", icon: Beaker },
+    ],
+  },
+  {
+    label: "Account",
+    items: [
+      { to: "/app/brokers", label: "Brokers", icon: Plug },
+      { to: "/app/risk", label: "Risk controls", icon: ShieldAlert },
+      { to: "/app/notifications", label: "Notifications", icon: Bell },
+      { to: "/app/settings", label: "Settings", icon: Settings },
+    ],
+  },
 ] as const;
+
+function NavGroups({
+  pathname,
+  unread,
+  onNavigate,
+}: {
+  pathname: string;
+  unread: number;
+  onNavigate?: () => void;
+}) {
+  const isActive = (to: string, exact?: boolean) =>
+    exact ? pathname === to : pathname.startsWith(to);
+
+  return (
+    <>
+      {NAV_GROUPS.map((group, gi) => (
+        <div key={group.label ?? `group-${gi}`} className={gi > 0 ? "mt-4" : undefined}>
+          {group.label && (
+            <p className="px-3 pb-1 text-[10px] font-medium uppercase tracking-widest text-sidebar-foreground/40">
+              {group.label}
+            </p>
+          )}
+          {group.items.map((item) => {
+            const active = isActive(item.to, item.to === "/app");
+            return (
+              <Link
+                key={item.to}
+                to={item.to}
+                onClick={onNavigate}
+                className={cn(
+                  "group flex items-center gap-3 rounded-md px-3 py-2 text-sm transition-colors",
+                  active
+                    ? "bg-sidebar-accent text-sidebar-accent-foreground"
+                    : "text-sidebar-foreground/70 hover:bg-sidebar-accent/50 hover:text-sidebar-foreground",
+                )}
+              >
+                <item.icon
+                  className={cn("h-4 w-4", active ? "text-primary" : "text-sidebar-foreground/60")}
+                />
+                <span className="flex-1">{item.label}</span>
+                {item.to === "/app/notifications" && unread > 0 && (
+                  <span className="num rounded-full bg-primary/20 px-2 py-0.5 text-[10px] text-primary">
+                    {unread}
+                  </span>
+                )}
+              </Link>
+            );
+          })}
+        </div>
+      ))}
+    </>
+  );
+}
 
 export function PortalShell() {
   const { user } = useAuthUser();
@@ -83,31 +157,7 @@ export function PortalShell() {
           </span>
         </div>
         <nav className="flex-1 space-y-0.5 overflow-y-auto p-3">
-          {NAV.map((item) => {
-            const active = isActive(item.to, item.to === "/app");
-            return (
-              <Link
-                key={item.to}
-                to={item.to}
-                className={cn(
-                  "group flex items-center gap-3 rounded-md px-3 py-2 text-sm transition-colors",
-                  active
-                    ? "bg-sidebar-accent text-sidebar-accent-foreground"
-                    : "text-sidebar-foreground/70 hover:bg-sidebar-accent/50 hover:text-sidebar-foreground",
-                )}
-              >
-                <item.icon
-                  className={cn("h-4 w-4", active ? "text-primary" : "text-sidebar-foreground/60")}
-                />
-                <span className="flex-1">{item.label}</span>
-                {item.to === "/app/notifications" && unread > 0 && (
-                  <span className="num rounded-full bg-primary/20 px-2 py-0.5 text-[10px] text-primary">
-                    {unread}
-                  </span>
-                )}
-              </Link>
-            );
-          })}
+          <NavGroups pathname={pathname} unread={unread} />
           {isAdmin && (
             <>
               <div className="my-3 h-px bg-sidebar-border" />
@@ -180,21 +230,11 @@ export function PortalShell() {
               </button>
             </div>
             <nav className="flex-1 space-y-0.5 overflow-y-auto p-3">
-              {NAV.map((item) => (
-                <Link
-                  key={item.to}
-                  to={item.to}
-                  onClick={() => setMobileOpen(false)}
-                  className={cn(
-                    "flex items-center gap-3 rounded-md px-3 py-2 text-sm",
-                    isActive(item.to, item.to === "/app")
-                      ? "bg-sidebar-accent"
-                      : "text-sidebar-foreground/70",
-                  )}
-                >
-                  <item.icon className="h-4 w-4" /> {item.label}
-                </Link>
-              ))}
+              <NavGroups
+                pathname={pathname}
+                unread={unread}
+                onNavigate={() => setMobileOpen(false)}
+              />
               {isAdmin && (
                 <Link
                   to="/admin"

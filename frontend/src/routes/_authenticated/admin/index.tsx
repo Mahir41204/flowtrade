@@ -8,6 +8,8 @@ import type { AdminUserSummary, SEBIRegistration } from "@/lib/api/types";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Textarea } from "@/components/ui/textarea";
+import { Side, PnL } from "@/components/rf/badges";
 import {
   Dialog,
   DialogContent,
@@ -64,6 +66,31 @@ function Admin() {
   const canPlatformAdmin = scopes.includes("platform_admin");
   const qc = useQueryClient();
 
+  // One shared note/reason dialog for every admin action that used to reach
+  // for window.prompt() (acknowledge alert, revoke SEBI registration, reject
+  // KYC) -- a native prompt looks out of place next to the rest of the UI
+  // and can't be styled or made to require a non-empty answer client-side.
+  const [promptDialog, setPromptDialog] = useState<{
+    title: string;
+    description?: string;
+    required?: boolean;
+    submitLabel?: string;
+    onSubmit: (value: string) => void | Promise<void>;
+  } | null>(null);
+  const [promptValue, setPromptValue] = useState("");
+  function closePromptDialog() {
+    setPromptDialog(null);
+    setPromptValue("");
+  }
+  async function submitPromptDialog() {
+    if (!promptDialog) return;
+    if (promptDialog.required && !promptValue.trim()) return;
+    const { onSubmit } = promptDialog;
+    const value = promptValue;
+    closePromptDialog();
+    await onSubmit(value);
+  }
+
   const { data: automations } = useQuery({
     queryKey: ["adm-automations"],
     queryFn: () => adminApi.automations(),
@@ -116,15 +143,22 @@ function Admin() {
     refetchInterval: 30_000,
   });
 
-  async function acknowledgeAlert(id: string) {
-    const note = window.prompt("Optional note (what was done about this):") ?? "";
-    try {
-      await adminApi.acknowledgeAlert(id, note);
-      qc.invalidateQueries({ queryKey: ["adm-alerts"] });
-      toast.success("Alert acknowledged");
-    } catch (err) {
-      toast.error(err instanceof ApiError ? err.message : "Failed to acknowledge alert");
-    }
+  function acknowledgeAlert(id: string) {
+    setPromptValue("");
+    setPromptDialog({
+      title: "Acknowledge alert",
+      description: "Optional note -- what was done about this?",
+      submitLabel: "Acknowledge",
+      onSubmit: async (note) => {
+        try {
+          await adminApi.acknowledgeAlert(id, note);
+          qc.invalidateQueries({ queryKey: ["adm-alerts"] });
+          toast.success("Alert acknowledged");
+        } catch (err) {
+          toast.error(err instanceof ApiError ? err.message : "Failed to acknowledge alert");
+        }
+      },
+    });
   }
 
   async function raiseTestAlert() {
@@ -237,7 +271,10 @@ function Admin() {
     setScopeBusy(scope);
     try {
       await adminApi.grantAdminScope(selectedUser.id, scope);
-      setSelectedUser({ ...selectedUser, admin_scopes: [...(selectedUser.admin_scopes ?? []), scope] });
+      setSelectedUser({
+        ...selectedUser,
+        admin_scopes: [...(selectedUser.admin_scopes ?? []), scope],
+      });
       qc.invalidateQueries({ queryKey: ["adm-user-search"] });
       toast.success(`Granted ${scopeLabel(scope).split(" — ")[0]}`);
     } catch (err) {
@@ -287,7 +324,9 @@ function Admin() {
       qc.invalidateQueries({ queryKey: ["adm-automations", selectedUser.id] });
       toast.success(`${res.resumed} automation(s) resumed for this user`);
     } catch (err) {
-      toast.error(err instanceof ApiError ? err.message : "Failed to resume this user's automations");
+      toast.error(
+        err instanceof ApiError ? err.message : "Failed to resume this user's automations",
+      );
     } finally {
       setHaltingUser(false);
     }
@@ -367,17 +406,25 @@ function Admin() {
     }
   }
 
-  async function revokeSebiRegistration(id: string) {
-    const reason = window.prompt("Reason for revoking this registration (kept on record):");
-    if (!reason) return;
-    try {
-      await adminApi.revokeSebiRegistration(id, reason);
-      qc.invalidateQueries({ queryKey: ["adm-strategies"] });
-      if (sebiManage) qc.invalidateQueries({ queryKey: ["adm-sebi-registrations", sebiManage.id] });
-      toast.success("SEBI registration revoked");
-    } catch (err) {
-      toast.error(err instanceof ApiError ? err.message : "Failed to revoke SEBI registration");
-    }
+  function revokeSebiRegistration(id: string) {
+    setPromptValue("");
+    setPromptDialog({
+      title: "Revoke SEBI registration",
+      description: "Reason for revoking this registration -- kept on record. Required.",
+      required: true,
+      submitLabel: "Revoke",
+      onSubmit: async (reason) => {
+        try {
+          await adminApi.revokeSebiRegistration(id, reason);
+          qc.invalidateQueries({ queryKey: ["adm-strategies"] });
+          if (sebiManage)
+            qc.invalidateQueries({ queryKey: ["adm-sebi-registrations", sebiManage.id] });
+          toast.success("SEBI registration revoked");
+        } catch (err) {
+          toast.error(err instanceof ApiError ? err.message : "Failed to revoke SEBI registration");
+        }
+      },
+    });
   }
 
   async function setMinCapital(strategyId: string, minCapital: number) {
@@ -394,10 +441,7 @@ function Admin() {
     }
   }
 
-  async function decideKyc(userId: string, decision: "approve" | "reject") {
-    const notes =
-      decision === "reject" ? window.prompt("Reason for rejection (shown to the user):") ?? "" : "";
-    if (decision === "reject" && notes === "") return; // prompt cancelled
+  async function recordKycDecision(userId: string, decision: "approve" | "reject", notes: string) {
     try {
       await adminApi.reviewKYC(userId, decision, notes);
       qc.invalidateQueries({ queryKey: ["adm-kyc"] });
@@ -405,6 +449,21 @@ function Admin() {
     } catch (err) {
       toast.error(err instanceof ApiError ? err.message : "Failed to record decision");
     }
+  }
+
+  function decideKyc(userId: string, decision: "approve" | "reject") {
+    if (decision === "approve") {
+      void recordKycDecision(userId, "approve", "");
+      return;
+    }
+    setPromptValue("");
+    setPromptDialog({
+      title: "Reject KYC",
+      description: "Reason for rejection -- shown to the user. Required.",
+      required: true,
+      submitLabel: "Reject",
+      onSubmit: (notes) => recordKycDecision(userId, "reject", notes),
+    });
   }
 
   async function haltAll() {
@@ -449,6 +508,36 @@ function Admin() {
 
   return (
     <div className="min-h-screen bg-background">
+      <Dialog open={!!promptDialog} onOpenChange={(open) => !open && closePromptDialog()}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>{promptDialog?.title}</DialogTitle>
+            {promptDialog?.description && (
+              <DialogDescription>{promptDialog.description}</DialogDescription>
+            )}
+          </DialogHeader>
+          <Textarea
+            value={promptValue}
+            onChange={(e) => setPromptValue(e.target.value)}
+            placeholder="Note…"
+            autoFocus
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) submitPromptDialog();
+            }}
+          />
+          <DialogFooter>
+            <Button variant="outline" onClick={closePromptDialog}>
+              Cancel
+            </Button>
+            <Button
+              onClick={submitPromptDialog}
+              disabled={!!promptDialog?.required && !promptValue.trim()}
+            >
+              {promptDialog?.submitLabel ?? "Submit"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
       <header className="border-b border-border bg-surface/50 backdrop-blur">
         <div className="mx-auto flex max-w-7xl items-center justify-between px-6 py-5">
           <div>
@@ -522,9 +611,7 @@ function Admin() {
                   <tr key={a.id}>
                     <td className="p-4 font-medium">{a.strategies?.name}</td>
                     <td className="p-4 text-xs uppercase">{a.mode}</td>
-                    <td className="num p-4 text-right">
-                      {inr(Number(a.capital))}
-                    </td>
+                    <td className="num p-4 text-right">{inr(Number(a.capital))}</td>
                     <td className="p-4">
                       <span className="rounded-full bg-surface-2 px-2 py-1 text-[10px] uppercase">
                         {a.status}
@@ -554,17 +641,13 @@ function Admin() {
                 {(trades ?? []).map((t) => (
                   <tr key={t.id}>
                     <td className="p-4 font-medium">{t.symbol}</td>
-                    <td
-                      className={`p-4 text-xs uppercase ${t.side === "buy" ? "text-success" : "text-destructive"}`}
-                    >
-                      {t.side}
+                    <td className="p-4">
+                      <Side side={t.side} />
                     </td>
                     <td className="num p-4 text-right">{Number(t.qty)}</td>
                     <td className="num p-4 text-right">₹{Number(t.price).toFixed(2)}</td>
-                    <td
-                      className={`num p-4 text-right ${Number(t.pnl) >= 0 ? "text-success" : "text-destructive"}`}
-                    >
-                      {inr(Number(t.pnl), { sign: true })}
+                    <td className="p-4 text-right">
+                      <PnL value={Number(t.pnl)} />
                     </td>
                     <td className="p-4 text-right text-xs text-muted-foreground">
                       {relTime(t.executed_at)}
@@ -658,7 +741,9 @@ function Admin() {
                                 : "bg-destructive/10 text-destructive"
                             }`}
                           >
-                            PAN {k.pan_verification_status || (k.pan_verification_valid ? "valid" : "invalid")}
+                            PAN{" "}
+                            {k.pan_verification_status ||
+                              (k.pan_verification_valid ? "valid" : "invalid")}
                           </span>
                           {k.pan_verification_name_match && (
                             <span
@@ -692,7 +777,9 @@ function Admin() {
                 ))}
               </ul>
             ) : (
-              <div className="p-6 text-sm text-muted-foreground">No KYC submissions pending review.</div>
+              <div className="p-6 text-sm text-muted-foreground">
+                No KYC submissions pending review.
+              </div>
             )}
           </TabsContent>
           <TabsContent value="alerts" className="mt-4 space-y-4">
@@ -722,7 +809,12 @@ function Admin() {
                 >
                   <RefreshCw className="mr-1 h-3.5 w-3.5" /> Recompute all backtests
                 </Button>
-                <Button size="sm" variant="outline" disabled={!canTradingOps} onClick={raiseTestAlert}>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={!canTradingOps}
+                  onClick={raiseTestAlert}
+                >
                   <Bell className="mr-1 h-3.5 w-3.5" /> Raise test alert
                 </Button>
               </div>
@@ -760,7 +852,12 @@ function Admin() {
                         </p>
                       </div>
                       {!a.acknowledged_at && (
-                        <Button size="sm" variant="outline" className="shrink-0" onClick={() => acknowledgeAlert(a.id)}>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          className="shrink-0"
+                          onClick={() => acknowledgeAlert(a.id)}
+                        >
                           <BellOff className="mr-1 h-3.5 w-3.5" /> Acknowledge
                         </Button>
                       )}
@@ -855,7 +952,10 @@ function Admin() {
                       {ADMIN_SCOPES.map((scope) => {
                         const held = (selectedUser.admin_scopes ?? []).includes(scope);
                         return (
-                          <li key={scope} className="flex items-center justify-between gap-3 p-3 text-sm">
+                          <li
+                            key={scope}
+                            className="flex items-center justify-between gap-3 p-3 text-sm"
+                          >
                             <span className={held ? "font-medium" : "text-muted-foreground"}>
                               {scopeLabel(scope)}
                             </span>
@@ -883,7 +983,10 @@ function Admin() {
                     {(customerAutomations ?? []).length > 0 ? (
                       <ul className="divide-y divide-border">
                         {(customerAutomations ?? []).map((a) => (
-                          <li key={a.id} className="flex items-center justify-between gap-3 p-3 text-sm">
+                          <li
+                            key={a.id}
+                            className="flex items-center justify-between gap-3 p-3 text-sm"
+                          >
                             <span className="min-w-0 truncate">{a.strategies?.name}</span>
                             <span className="shrink-0 text-xs uppercase text-muted-foreground">
                               {a.mode} · {a.status}
@@ -903,7 +1006,10 @@ function Admin() {
                     {(customerBrokers ?? []).length > 0 ? (
                       <ul className="divide-y divide-border">
                         {(customerBrokers ?? []).map((b) => (
-                          <li key={b.id} className="flex items-center justify-between gap-3 p-3 text-sm">
+                          <li
+                            key={b.id}
+                            className="flex items-center justify-between gap-3 p-3 text-sm"
+                          >
                             <span>{b.broker}</span>
                             <span
                               className={`rounded-full px-2 py-0.5 text-[10px] uppercase ${b.status === "connected" ? "bg-success/10 text-success" : "bg-destructive/10 text-destructive"}`}
@@ -925,9 +1031,12 @@ function Admin() {
                     {(customerTrades ?? []).length > 0 ? (
                       <ul className="max-h-64 divide-y divide-border overflow-y-auto">
                         {(customerTrades ?? []).map((t) => (
-                          <li key={t.id} className="flex items-center justify-between gap-3 p-3 text-sm">
-                            <span className={t.side === "buy" ? "text-success" : "text-destructive"}>
-                              {t.side.toUpperCase()} {t.symbol}
+                          <li
+                            key={t.id}
+                            className="flex items-center justify-between gap-3 p-3 text-sm"
+                          >
+                            <span>
+                              <Side side={t.side} /> {t.symbol}
                             </span>
                             <span className="text-xs text-muted-foreground">
                               {Number(t.qty)} @ ₹{Number(t.price).toFixed(2)}
@@ -967,8 +1076,8 @@ function Admin() {
                       <p className="text-sm font-medium text-warning">Automations (this user)</p>
                       <p className="mt-1 text-xs text-muted-foreground">
                         Pauses every running/suspended automation for just this account, without
-                        stopping the platform for anyone else. Mirrors the platform-wide halt
-                        above, scoped to one user.
+                        stopping the platform for anyone else. Mirrors the platform-wide halt above,
+                        scoped to one user.
                         {!canTradingOps && " Requires trading-ops or platform-admin access."}
                       </p>
                     </div>
@@ -995,16 +1104,19 @@ function Admin() {
                   <div className="mt-4 border-t border-warning/20 pt-4">
                     <p className="text-sm font-medium text-warning">Restrictions</p>
                     <p className="mt-1 text-xs text-muted-foreground">
-                      Narrower than halting: each kind blocks one specific NEW action while
-                      leaving everything else (existing automations, existing positions) alone.
-                      Reducing risk is never restricted -- selling out of a position always works.
+                      Narrower than halting: each kind blocks one specific NEW action while leaving
+                      everything else (existing automations, existing positions) alone. Reducing
+                      risk is never restricted -- selling out of a position always works.
                       {!canTradingOps && " Requires trading-ops or platform-admin access."}
                     </p>
 
                     {(customerRestrictions ?? []).length > 0 && (
                       <ul className="mt-3 divide-y divide-border rounded-md border border-border bg-card">
                         {(customerRestrictions ?? []).map((r) => (
-                          <li key={r.id} className="flex items-center justify-between gap-3 p-3 text-sm">
+                          <li
+                            key={r.id}
+                            className="flex items-center justify-between gap-3 p-3 text-sm"
+                          >
                             <div className="min-w-0">
                               <p className="font-medium">
                                 {r.kind === "manual_trading_blocked"
@@ -1043,10 +1155,16 @@ function Admin() {
                         onChange={(e) => setRestrictionKind(e.target.value)}
                         className="rounded-md border border-border bg-surface px-2 py-2 text-sm"
                       >
-                        <option value="manual_trading_blocked" disabled={activeRestrictionKinds.has("manual_trading_blocked")}>
+                        <option
+                          value="manual_trading_blocked"
+                          disabled={activeRestrictionKinds.has("manual_trading_blocked")}
+                        >
                           Block manual buy orders
                         </option>
-                        <option value="deployments_blocked" disabled={activeRestrictionKinds.has("deployments_blocked")}>
+                        <option
+                          value="deployments_blocked"
+                          disabled={activeRestrictionKinds.has("deployments_blocked")}
+                        >
                           Block new automation deployments
                         </option>
                       </select>
@@ -1060,7 +1178,9 @@ function Admin() {
                         size="sm"
                         variant="outline"
                         disabled={
-                          imposingRestriction || activeRestrictionKinds.has(restrictionKind) || !canTradingOps
+                          imposingRestriction ||
+                          activeRestrictionKinds.has(restrictionKind) ||
+                          !canTradingOps
                         }
                         onClick={imposeRestriction}
                       >
@@ -1111,16 +1231,24 @@ function Admin() {
                 },
                 {
                   k: "DB connections",
-                  v: sysStats ? `${sysStats.db_open_connections} open / ${sysStats.db_idle_connections} idle` : "…",
+                  v: sysStats
+                    ? `${sysStats.db_open_connections} open / ${sysStats.db_idle_connections} idle`
+                    : "…",
                 },
                 { k: "Orders pending", v: sysStats ? `${sysStats.orders_pending}` : "…" },
-                { k: "Orders rejected (24h)", v: sysStats ? `${sysStats.orders_rejected_24h}` : "…" },
+                {
+                  k: "Orders rejected (24h)",
+                  v: sysStats ? `${sysStats.orders_rejected_24h}` : "…",
+                },
                 {
                   k: "NSE session",
                   v: sysStats ? (sysStats.market_open ? "Open" : "Closed") : "…",
                   sub: sysStats?.market_status,
                 },
-                { k: "Engine tick interval", v: sysStats ? `${sysStats.engine_tick_seconds}s` : "…" },
+                {
+                  k: "Engine tick interval",
+                  v: sysStats ? `${sysStats.engine_tick_seconds}s` : "…",
+                },
                 { k: "Goroutines", v: sysStats ? `${sysStats.goroutines}` : "…" },
                 {
                   k: "Static IP confirmed (SEBI)",
@@ -1225,7 +1353,7 @@ function Admin() {
               </p>
               {(sebiHistory ?? []).length > 0 ? (
                 <ul className="max-h-52 divide-y divide-border overflow-y-auto rounded-md border border-border">
-                  {(sebiHistory as SEBIRegistration[] | undefined ?? []).map((r) => (
+                  {((sebiHistory as SEBIRegistration[] | undefined) ?? []).map((r) => (
                     <li key={r.id} className="p-3 text-sm">
                       <div className="flex items-center justify-between gap-3">
                         <p className="font-medium">
