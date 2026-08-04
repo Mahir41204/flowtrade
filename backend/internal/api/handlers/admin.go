@@ -626,20 +626,30 @@ func (h *AdminHandler) RecomputeBacktests(c *gin.Context) {
 	c.JSON(http.StatusAccepted, gin.H{"success": true, "message": "Backtest sweep started -- an alert will appear on the Alerts tab when it finishes."})
 }
 
-type UpdateSEBIStatusRequest struct {
-	Status string `json:"status" binding:"required,oneof=unregistered pending registered"`
+type FileSEBIRegistrationRequest struct {
+	Status             string `json:"status" binding:"required,oneof=pending registered"`
+	RegistrationNumber string `json:"registration_number"`
+	DocumentReference  string `json:"document_reference"`
+	Notes              string `json:"notes"`
 }
 
-// UpdateSEBIStatus records an operator attestation, not a verified fact --
-// see the doc comment on models.Strategy.SEBIRegistrationStatus. It is,
-// however, a real enforcement gate: automation.go's Create refuses to
-// deploy mode "live" for any strategy whose status isn't "registered". This
-// endpoint is the only way that value ever changes, which is why every
-// change here is audit-logged below.
-func (h *AdminHandler) UpdateSEBIStatus(c *gin.Context) {
+// FileSEBIRegistration records a new filing for a strategy's SEBI
+// algo-registration -- an operator attestation, not a verified fact (see
+// models.SEBIRegistration's own doc comment), but a real enforcement gate:
+// automation.go's Create refuses to deploy mode "live" for any strategy
+// whose Strategy.SEBIRegistrationStatus isn't exactly "registered". Unlike
+// the bare status string this replaces, every filing is its own row --
+// who, when, under what registration number -- rather than an overwritable
+// snapshot.
+//
+// Refuses a second filing while one is already active (registered or
+// pending, not yet revoked) for the same reason ImposeRestriction refuses a
+// duplicate: revoke the existing one first if the facts have changed,
+// rather than creating a second row nothing can tell apart from the first.
+func (h *AdminHandler) FileSEBIRegistration(c *gin.Context) {
 	id := c.Param("id")
 
-	var req UpdateSEBIStatusRequest
+	var req FileSEBIRegistrationRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
@@ -651,24 +661,116 @@ func (h *AdminHandler) UpdateSEBIStatus(c *gin.Context) {
 		return
 	}
 
+	var activeCount int64
+	database.DB.Model(&models.SEBIRegistration{}).
+		Where("strategy_id = ? AND revoked_at IS NULL", strategy.ID).Count(&activeCount)
+	if activeCount > 0 {
+		c.JSON(http.StatusConflict, gin.H{"error": "this strategy already has an active (non-revoked) SEBI filing -- revoke it first to file a new one"})
+		return
+	}
+
+	var actorID uuid.UUID
+	if v, ok := c.Get("user_id"); ok {
+		actorID, _ = v.(uuid.UUID)
+	}
+
+	registration := models.SEBIRegistration{
+		ID: uuid.New(), StrategyID: strategy.ID, Status: req.Status,
+		RegistrationNumber: req.RegistrationNumber, DocumentReference: req.DocumentReference,
+		Notes: req.Notes, FiledBy: actorID,
+	}
+	if err := database.DB.Create(&registration).Error; err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to file SEBI registration"})
+		return
+	}
+
 	previous := strategy.SEBIRegistrationStatus
-	strategy.SEBIRegistrationStatus = req.Status
-	if err := database.DB.Save(&strategy).Error; err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to update SEBI status"})
+	if err := database.DB.Model(&strategy).Update("sebi_registration_status", req.Status).Error; err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to update strategy SEBI status"})
 		return
 	}
 
 	// Marking a strategy "registered" is one of the gates that lets it trade
-	// real money (see automation.go's Create). Who flipped it, and when, has
+	// real money (see automation.go's Create). Who filed it, and when, has
 	// to be on the record.
 	audit.Record(c, audit.Entry{
-		Action: audit.ActionAdminSEBIStatus, TargetType: "strategy", TargetID: strategy.ID.String(),
-		Summary: fmt.Sprintf("%s: SEBI status %s -> %s", strategy.Name, previous, req.Status),
+		Action: audit.ActionAdminSEBIFile, TargetType: "strategy", TargetID: strategy.ID.String(),
+		Summary: fmt.Sprintf("%s: SEBI registration filed, status %s -> %s (reg# %s)", strategy.Name, previous, req.Status, req.RegistrationNumber),
 		Before:  map[string]any{"sebi_registration_status": previous},
-		After:   map[string]any{"sebi_registration_status": req.Status},
+		After:   map[string]any{"sebi_registration_status": req.Status, "registration_number": req.RegistrationNumber},
 	})
 
-	c.JSON(http.StatusOK, strategy)
+	c.JSON(http.StatusCreated, registration)
+}
+
+type RevokeSEBIRegistrationRequest struct {
+	Reason string `json:"reason" binding:"required"`
+}
+
+// RevokeSEBIRegistration ends the active filing for one strategy (id in the
+// URL is the SEBIRegistration row's own ID, not the strategy's -- a
+// strategy can have more than one over its lifetime). Strategy.
+// SEBIRegistrationStatus goes to "revoked", not back to "unregistered" --
+// deliberately distinct in the UI: a revoked registration means something
+// happened, never-registered means nobody's gotten to it yet.
+func (h *AdminHandler) RevokeSEBIRegistration(c *gin.Context) {
+	id, err := uuid.Parse(c.Param("id"))
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid registration id"})
+		return
+	}
+	var req RevokeSEBIRegistrationRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+
+	var registration models.SEBIRegistration
+	if err := database.DB.Where("id = ? AND revoked_at IS NULL", id).First(&registration).Error; err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "no active SEBI registration with this id"})
+		return
+	}
+
+	var actorID uuid.UUID
+	if v, ok := c.Get("user_id"); ok {
+		actorID, _ = v.(uuid.UUID)
+	}
+	now := time.Now()
+	registration.RevokedBy = &actorID
+	registration.RevokedAt = &now
+	registration.RevokedReason = req.Reason
+	if err := database.DB.Save(&registration).Error; err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to revoke SEBI registration"})
+		return
+	}
+
+	if err := database.DB.Model(&models.Strategy{}).Where("id = ?", registration.StrategyID).
+		Update("sebi_registration_status", models.SEBIStrategyStatusRevoked).Error; err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to update strategy SEBI status"})
+		return
+	}
+
+	audit.Record(c, audit.Entry{
+		Action: audit.ActionAdminSEBIRevoke, TargetType: "strategy", TargetID: registration.StrategyID.String(),
+		Summary: fmt.Sprintf("SEBI registration revoked: %s", req.Reason),
+		Before:  map[string]any{"sebi_registration_status": registration.Status},
+		After:   map[string]any{"sebi_registration_status": models.SEBIStrategyStatusRevoked},
+	})
+
+	c.JSON(http.StatusOK, registration)
+}
+
+// ListSEBIRegistrations returns every filing ever made for one strategy,
+// most recent first -- active and revoked alike, so the admin console shows
+// the full compliance history, not just the current state.
+func (h *AdminHandler) ListSEBIRegistrations(c *gin.Context) {
+	strategyID := c.Param("id")
+	var rows []models.SEBIRegistration
+	if err := database.DB.Where("strategy_id = ?", strategyID).Order("filed_at desc").Find(&rows).Error; err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to fetch SEBI registration history"})
+		return
+	}
+	c.JSON(http.StatusOK, rows)
 }
 
 type UpdateMinCapitalRequest struct {

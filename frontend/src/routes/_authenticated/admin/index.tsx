@@ -4,10 +4,18 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useAuthUser, useIsAdmin } from "@/lib/use-auth";
 import { adminApi, strategiesApi } from "@/lib/api/resources";
 import { ApiError } from "@/lib/api/http";
-import type { AdminUserSummary } from "@/lib/api/types";
+import type { AdminUserSummary, SEBIRegistration } from "@/lib/api/types";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import {
+  Dialog,
+  DialogContent,
+  DialogHeader,
+  DialogTitle,
+  DialogDescription,
+  DialogFooter,
+} from "@/components/ui/dialog";
 import {
   ArrowLeft,
   ShieldOff,
@@ -256,13 +264,61 @@ function Admin() {
     }
   }
 
-  async function setSebiStatus(strategyId: string, status: "unregistered" | "pending" | "registered") {
+  // ---- SEBI registration (see models.SEBIRegistration) -------------------
+  const [sebiManage, setSebiManage] = useState<{ id: string; name: string } | null>(null);
+  const [sebiFileStatus, setSebiFileStatus] = useState<"pending" | "registered">("pending");
+  const [sebiRegNumber, setSebiRegNumber] = useState("");
+  const [sebiDocRef, setSebiDocRef] = useState("");
+  const [sebiNotes, setSebiNotes] = useState("");
+  const [filingSebi, setFilingSebi] = useState(false);
+
+  const { data: sebiHistory } = useQuery({
+    queryKey: ["adm-sebi-registrations", sebiManage?.id],
+    queryFn: () => adminApi.sebiRegistrations(sebiManage!.id),
+    enabled: isAdmin && !!sebiManage,
+  });
+
+  function openSebiManage(strategyId: string, strategyName: string) {
+    setSebiManage({ id: strategyId, name: strategyName });
+    setSebiFileStatus("pending");
+    setSebiRegNumber("");
+    setSebiDocRef("");
+    setSebiNotes("");
+  }
+
+  async function fileSebiRegistration() {
+    if (!sebiManage) return;
+    setFilingSebi(true);
     try {
-      await adminApi.updateSebiStatus(strategyId, status);
+      await adminApi.fileSebiRegistration(sebiManage.id, {
+        status: sebiFileStatus,
+        registration_number: sebiRegNumber.trim(),
+        document_reference: sebiDocRef.trim(),
+        notes: sebiNotes.trim(),
+      });
       qc.invalidateQueries({ queryKey: ["adm-strategies"] });
-      toast.success("SEBI registration status updated");
+      qc.invalidateQueries({ queryKey: ["adm-sebi-registrations", sebiManage.id] });
+      setSebiRegNumber("");
+      setSebiDocRef("");
+      setSebiNotes("");
+      toast.success("SEBI registration filed");
     } catch (err) {
-      toast.error(err instanceof ApiError ? err.message : "Failed to update status");
+      toast.error(err instanceof ApiError ? err.message : "Failed to file SEBI registration");
+    } finally {
+      setFilingSebi(false);
+    }
+  }
+
+  async function revokeSebiRegistration(id: string) {
+    const reason = window.prompt("Reason for revoking this registration (kept on record):");
+    if (!reason) return;
+    try {
+      await adminApi.revokeSebiRegistration(id, reason);
+      qc.invalidateQueries({ queryKey: ["adm-strategies"] });
+      if (sebiManage) qc.invalidateQueries({ queryKey: ["adm-sebi-registrations", sebiManage.id] });
+      toast.success("SEBI registration revoked");
+    } catch (err) {
+      toast.error(err instanceof ApiError ? err.message : "Failed to revoke SEBI registration");
     }
   }
 
@@ -962,27 +1018,22 @@ function Admin() {
                               ? "bg-success/10 text-success"
                               : s.sebi_registration_status === "pending"
                                 ? "bg-warning/10 text-warning"
-                                : "bg-muted text-muted-foreground"
+                                : s.sebi_registration_status === "revoked"
+                                  ? "bg-destructive/10 text-destructive"
+                                  : "bg-muted text-muted-foreground"
                           }`}
                         >
                           {s.sebi_registration_status}
                         </span>
                       </td>
                       <td className="p-4 text-right">
-                        <select
-                          value={s.sebi_registration_status}
-                          onChange={(e) =>
-                            setSebiStatus(
-                              s.id,
-                              e.target.value as "unregistered" | "pending" | "registered",
-                            )
-                          }
-                          className="rounded-md border border-border bg-surface px-2 py-1 text-xs"
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          onClick={() => openSebiManage(s.id, s.name)}
                         >
-                          <option value="unregistered">Unregistered</option>
-                          <option value="pending">Pending</option>
-                          <option value="registered">Registered</option>
-                        </select>
+                          Manage
+                        </Button>
                       </td>
                       <td className="p-4 text-right">
                         <input
@@ -1006,6 +1057,106 @@ function Admin() {
           </TabsContent>
         </Tabs>
       </main>
+
+      <Dialog open={!!sebiManage} onOpenChange={(open) => !open && setSebiManage(null)}>
+        <DialogContent className="sm:max-w-lg">
+          <DialogHeader>
+            <DialogTitle>SEBI registration — {sebiManage?.name}</DialogTitle>
+            <DialogDescription>
+              An operator attestation, not a verified fact -- but a real gate: mode "live"
+              deployment is refused for this strategy until its most recent filing here reads
+              "registered".
+            </DialogDescription>
+          </DialogHeader>
+
+          <div className="space-y-4">
+            <div>
+              <p className="mb-2 text-xs font-medium uppercase text-muted-foreground">
+                Filing history
+              </p>
+              {(sebiHistory ?? []).length > 0 ? (
+                <ul className="max-h-52 divide-y divide-border overflow-y-auto rounded-md border border-border">
+                  {(sebiHistory as SEBIRegistration[] | undefined ?? []).map((r) => (
+                    <li key={r.id} className="p-3 text-sm">
+                      <div className="flex items-center justify-between gap-3">
+                        <p className="font-medium">
+                          {r.status}
+                          {r.revoked_at && (
+                            <span className="ml-2 text-xs uppercase text-destructive">revoked</span>
+                          )}
+                          {r.registration_number && (
+                            <span className="ml-2 text-xs text-muted-foreground">
+                              reg# {r.registration_number}
+                            </span>
+                          )}
+                        </p>
+                        {!r.revoked_at && (
+                          <Button size="sm" variant="outline" onClick={() => revokeSebiRegistration(r.id)}>
+                            Revoke
+                          </Button>
+                        )}
+                      </div>
+                      <p className="mt-1 text-xs text-muted-foreground">
+                        filed {relTime(r.filed_at)}
+                        {r.notes ? ` · ${r.notes}` : ""}
+                        {r.revoked_at
+                          ? ` · revoked ${relTime(r.revoked_at)}: ${r.revoked_reason}`
+                          : ""}
+                      </p>
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <p className="text-xs text-muted-foreground">No filings yet for this strategy.</p>
+              )}
+            </div>
+
+            <div className="border-t border-border pt-4">
+              <p className="mb-2 text-xs font-medium uppercase text-muted-foreground">
+                File a new registration
+              </p>
+              <p className="mb-3 text-xs text-muted-foreground">
+                Refused while an active (non-revoked) filing already exists -- revoke it first if
+                the facts have changed.
+              </p>
+              <div className="grid gap-2">
+                <select
+                  value={sebiFileStatus}
+                  onChange={(e) => setSebiFileStatus(e.target.value as "pending" | "registered")}
+                  className="rounded-md border border-border bg-surface px-2 py-2 text-sm"
+                >
+                  <option value="pending">Pending</option>
+                  <option value="registered">Registered</option>
+                </select>
+                <Input
+                  value={sebiRegNumber}
+                  onChange={(e) => setSebiRegNumber(e.target.value)}
+                  placeholder="Registration / certificate number"
+                />
+                <Input
+                  value={sebiDocRef}
+                  onChange={(e) => setSebiDocRef(e.target.value)}
+                  placeholder="Document reference (optional)"
+                />
+                <Input
+                  value={sebiNotes}
+                  onChange={(e) => setSebiNotes(e.target.value)}
+                  placeholder="Notes (optional)"
+                />
+              </div>
+            </div>
+          </div>
+
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setSebiManage(null)}>
+              Close
+            </Button>
+            <Button disabled={filingSebi} onClick={fileSebiRegistration}>
+              {filingSebi ? "Filing…" : "File registration"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

@@ -17,7 +17,7 @@ import { PageHeader, PageBody, StatCard, Section, Empty } from "@/components/rf/
 import { inr, pct, relTime, dateTime } from "@/lib/format";
 import { AreaChart, Area, ResponsiveContainer, PieChart, Pie, Cell, Tooltip } from "recharts";
 import { LivePriceSpark } from "@/components/rf/charts";
-import { ArrowRight, Bot, ShieldCheck, TrendingUp, Star, Wallet } from "lucide-react";
+import { ArrowRight, Bot, ShieldCheck, TrendingUp, Star, Wallet, Moon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
@@ -162,6 +162,17 @@ function Dashboard() {
     queryKey: ["watchlist", user?.id],
     queryFn: () => watchlistApi.list(),
     enabled: !!user,
+  });
+  // Same check that gates every automation's tick (risk.IsMarketOpen), now
+  // shown here too -- see MarketHandler.GetStatus's own doc comment. A
+  // 5-minute refetch is plenty: the only things that change this are the
+  // clock crossing 9:15/15:30 IST or the calendar day changing, neither of
+  // which needs second-level freshness.
+  const marketStatus = useQuery({
+    queryKey: ["market-status"],
+    queryFn: () => marketApi.status(),
+    enabled: !!user,
+    refetchInterval: 5 * 60 * 1000,
   });
   const watchlistSymbols = (watchlist.data ?? []).slice(0, 4).map((w) => w.symbol);
   const watchlistQuotes = useQuery({
@@ -358,6 +369,18 @@ function Dashboard() {
         </DialogContent>
       </Dialog>
       <PageBody>
+        {marketStatus.data && !marketStatus.data.open && (
+          <div className="mb-6 flex items-center gap-3 rounded-xl border border-warning/30 bg-warning/5 px-4 py-3 text-sm">
+            <Moon className="h-4 w-4 shrink-0 text-warning" />
+            <p>
+              <span className="font-medium text-warning">Market closed.</span>{" "}
+              <span className="text-muted-foreground">
+                {marketStatus.data.reason} — your automations are correctly doing nothing right
+                now, not stuck. They'll resume evaluating at the next NSE session.
+              </span>
+            </p>
+          </div>
+        )}
         <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-4">
           <StatCard
             label="Portfolio value"

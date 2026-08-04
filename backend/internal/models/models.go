@@ -184,6 +184,55 @@ type Strategy struct {
 	CreatedAt        time.Time `gorm:"default:now();not null" json:"created_at"`
 }
 
+// SEBIRegistration is one filing record for one strategy's SEBI
+// algo-trading registration status -- replacing the bare
+// Strategy.SEBIRegistrationStatus string with something actually auditable:
+// who filed it, when, under what registration/certificate number, and (if
+// later revoked) who lifted it and why. Modeled as a log for the same
+// reason as UserRestriction: a compliance status that can change needs its
+// own history, not a single overwritable snapshot that loses the story the
+// moment someone edits it again.
+//
+// Strategy.SEBIRegistrationStatus stays as a denormalized cache of the
+// latest record's outcome (same pattern as Strategy.Stats caching the
+// latest canonical backtest) -- automation.go's live-mode gate reads that
+// single field with no join, exactly as before; this table is what makes
+// "registered" mean something checkable rather than a checkbox anyone with
+// admin access can flip with no trace of why.
+type SEBIRegistration struct {
+	ID         uuid.UUID `gorm:"type:uuid;primaryKey;default:gen_random_uuid()" json:"id"`
+	StrategyID uuid.UUID `gorm:"type:uuid;not null;index:idx_sebireg_strategy_filed" json:"strategy_id"`
+	// Status: pending | registered. Never "unregistered" here -- that's the
+	// ABSENCE of any record for a strategy, not a value a filing takes; and
+	// never "revoked" here either -- see RevokedAt below, which marks a
+	// registered/pending record as no longer active without rewriting what
+	// it originally said.
+	Status string `gorm:"type:text;not null" json:"status"`
+	// RegistrationNumber/DocumentReference are free text on purpose -- SEBI's
+	// actual certificate/reference format isn't encoded here as a validated
+	// pattern, since getting that wrong would silently reject a real
+	// registration number over a formatting guess.
+	RegistrationNumber string     `gorm:"type:text" json:"registration_number"`
+	DocumentReference  string     `gorm:"type:text" json:"document_reference"`
+	Notes              string     `gorm:"type:text" json:"notes"`
+	FiledBy            uuid.UUID  `gorm:"type:uuid;not null" json:"filed_by"`
+	FiledAt            time.Time  `gorm:"default:now();not null;index:idx_sebireg_strategy_filed" json:"filed_at"`
+	RevokedBy          *uuid.UUID `gorm:"type:uuid" json:"revoked_by"`
+	RevokedAt          *time.Time `json:"revoked_at"`
+	RevokedReason      string     `gorm:"type:text" json:"revoked_reason"`
+}
+
+const (
+	SEBIRegistrationStatusPending    = "pending"
+	SEBIRegistrationStatusRegistered = "registered"
+	// SEBIStrategyStatusUnregistered/Revoked are Strategy.SEBIRegistrationStatus
+	// values, not SEBIRegistration.Status values -- see that field's own doc
+	// comment on why "unregistered" and "revoked" never appear as a filing's
+	// own status.
+	SEBIStrategyStatusUnregistered = "unregistered"
+	SEBIStrategyStatusRevoked      = "revoked"
+)
+
 // DataQuality values. See Strategy.DataQuality.
 const (
 	DataQualityReal                  = "real"
@@ -922,6 +971,7 @@ func Migrate(db *gorm.DB) error {
 		&Profile{},
 		&UserRole{},
 		&Strategy{},
+		&SEBIRegistration{},
 		&UserStrategy{},
 		&BrokerConnection{},
 		&BrokerCredential{},

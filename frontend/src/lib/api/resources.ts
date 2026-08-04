@@ -39,6 +39,7 @@ import type {
   TradeStats,
   OpsAlert,
   UserRestriction,
+  SEBIRegistration,
 } from "./types";
 
 /** Safely parse a field the Go API sends as a raw JSON string (jsonb columns are typed `string` in Go). */
@@ -537,10 +538,21 @@ export const adminApi = {
       method: "POST",
       body: { decision, notes: notes ?? "" },
     }),
-  updateSebiStatus: (strategyId: string, status: "unregistered" | "pending" | "registered") =>
-    apiRequest<Strategy>(`/api/admin/strategies/${strategyId}/sebi-status`, {
-      method: "PATCH",
-      body: { status },
+  /** Full filing history for one strategy -- active and revoked alike. */
+  sebiRegistrations: (strategyId: string) =>
+    apiRequest<SEBIRegistration[]>(`/api/admin/strategies/${strategyId}/sebi-registrations`),
+  fileSebiRegistration: (
+    strategyId: string,
+    body: { status: "pending" | "registered"; registration_number?: string; document_reference?: string; notes?: string },
+  ) =>
+    apiRequest<SEBIRegistration>(`/api/admin/strategies/${strategyId}/sebi-registration`, {
+      method: "POST",
+      body,
+    }),
+  revokeSebiRegistration: (registrationId: string, reason: string) =>
+    apiRequest<SEBIRegistration>(`/api/admin/sebi-registrations/${registrationId}/revoke`, {
+      method: "POST",
+      body: { reason },
     }),
   updateMinCapital: (strategyId: string, minCapital: number) =>
     apiRequest<Strategy>(`/api/admin/strategies/${strategyId}/min-capital`, {
@@ -609,6 +621,10 @@ export const marketApi = {
     apiRequest<LiveCandle[]>("/api/market/candles", {
       query: { symbol, interval, outputsize },
     }),
+  /** NSE session open/closed right now, and why (weekend/holiday/after-hours)
+   * -- the same check that gates every automation's tick, surfaced so a
+   * quiet dashboard on a non-trading day doesn't read as a silent failure. */
+  status: () => apiRequest<{ open: boolean; reason: string }>("/api/market/status"),
 };
 
 export const watchlistApi = {

@@ -216,6 +216,10 @@ func SetupRoutes(r *gin.Engine) {
 				marketGroup.GET("/quote", marketHandler.GetQuote)
 				marketGroup.GET("/quotes", marketHandler.GetQuotes)
 				marketGroup.GET("/candles", marketHandler.GetCandles)
+				// NSE session open/closed + why -- see GetStatus's own doc
+				// comment for why this needed to exist outside the admin-only
+				// System tab.
+				marketGroup.GET("/status", marketHandler.GetStatus)
 			}
 
 			// Admin Group
@@ -258,7 +262,11 @@ func SetupRoutes(r *gin.Engine) {
 				adminGroup.POST("/backtests/recompute", adminHandler.RecomputeBacktests)
 				adminGroup.GET("/kyc", kycHandler.ListKYCSubmissions)
 				adminGroup.POST("/kyc/:userId/decision", kycHandler.ReviewKYC)
-				adminGroup.PATCH("/strategies/:id/sebi-status", adminHandler.UpdateSEBIStatus)
+				// SEBI algo-registration -- a real filing record per strategy,
+				// not a bare status string. See models.SEBIRegistration.
+				adminGroup.GET("/strategies/:id/sebi-registrations", adminHandler.ListSEBIRegistrations)
+				adminGroup.POST("/strategies/:id/sebi-registration", adminHandler.FileSEBIRegistration)
+				adminGroup.POST("/sebi-registrations/:id/revoke", adminHandler.RevokeSEBIRegistration)
 				adminGroup.PATCH("/strategies/:id/min-capital", adminHandler.UpdateMinCapital)
 				// The single most consequential endpoint in this app -- see
 				// handlers.FlattenHandler.FlattenAll's own doc comment.

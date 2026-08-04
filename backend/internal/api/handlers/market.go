@@ -4,9 +4,11 @@ import (
 	"flowtrade/internal/livemarket"
 	"flowtrade/internal/marketdata"
 	"flowtrade/internal/marketfeed"
+	"flowtrade/internal/risk"
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
 )
@@ -196,4 +198,20 @@ func (h *MarketHandler) GetCandles(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, candles)
+}
+
+// GetStatus handles GET /api/market/status -- NSE's real-time session
+// state (open/closed, and why), available to any authenticated user.
+//
+// Before this, "is the market open" was computed the exact same way
+// (risk.IsMarketOpen, the same check that gates every automation's tick)
+// but only ever surfaced on the admin System tab. A user watching their
+// dashboard on a weekend or a trading holiday had no way to tell "nothing
+// happened because the market is closed" from "something is silently
+// broken" -- every automation correctly does nothing on a non-trading day,
+// but nothing on the dashboard said so. This is the fix: the same fact,
+// shown to the person it actually matters to.
+func (h *MarketHandler) GetStatus(c *gin.Context) {
+	open, reason := risk.IsMarketOpen(time.Now())
+	c.JSON(http.StatusOK, gin.H{"open": open, "reason": reason})
 }

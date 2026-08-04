@@ -343,7 +343,7 @@ function Landing() {
               {
                 icon: Zap,
                 title: "Broker-agnostic",
-                body: "Motilal Oswal is live today. Zerodha, Groww, Upstox, Angel One and Dhan are on the roadmap behind the same adapter interface — not yet connectable.",
+                body: "Motilal Oswal is live today; Upstox is built and ready to switch on. Every broker connects through the same adapter interface, so adding the next one is a matter of demand, not a rewrite.",
               },
               {
                 icon: TrendingUp,

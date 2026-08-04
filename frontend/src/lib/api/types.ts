@@ -541,6 +541,23 @@ export interface UserRestriction {
   lifted_at: string | null;
 }
 
+/** One filing record for a strategy's SEBI algo-registration -- see
+ * models.SEBIRegistration. status is never "unregistered"/"revoked" here;
+ * those are Strategy.sebi_registration_status values (revoked = RevokedAt set). */
+export interface SEBIRegistration {
+  id: string;
+  strategy_id: string;
+  status: "pending" | "registered" | string;
+  registration_number: string;
+  document_reference: string;
+  notes: string;
+  filed_by: string;
+  filed_at: string;
+  revoked_by: string | null;
+  revoked_at: string | null;
+  revoked_reason: string;
+}
+
 /** Response shape of POST /api/admin/users/:userId/flatten -- see
  * FlattenHandler.FlattenAll. Best-effort per broker connection, so a 207 with
  * non-zero errors still returns this same shape. */
