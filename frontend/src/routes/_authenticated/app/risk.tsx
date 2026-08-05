@@ -12,10 +12,29 @@ import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { AlertTriangle, ShieldCheck } from "lucide-react";
 import { toast } from "sonner";
+import { cn } from "@/lib/utils";
 
 export const Route = createFileRoute("/_authenticated/app/risk")({
   component: Risk,
 });
+
+// Mirrors each NumberField's own min/max below -- kept separate from those
+// (rather than deriving one from the other) so this list can be used purely
+// to gate the Save button ("is anything invalid"); each field still shows
+// its own inline reason from its own min/max props.
+const NUMERIC_BOUNDS: [keyof RiskSettings, number, number][] = [
+  ["max_daily_loss_pct", 0, 20],
+  ["max_weekly_loss_pct", 0, 40],
+  ["max_monthly_loss_pct", 0, 60],
+  ["max_position_pct", 0, 100],
+  ["max_sector_pct", 0, 100],
+  ["cash_reserve_pct", 0, 100],
+  ["max_open_positions", 1, 50],
+  ["risk_per_trade_pct", 0, 10],
+  ["correlation_threshold", 0, 1],
+  ["max_correlated_positions", 1, 20],
+  ["account_auto_suspend_drawdown_pct", 0, 80],
+];
 
 const RISK_PROFILES = [
   "conservative",
@@ -47,6 +66,14 @@ function NumberField({
   max?: number;
   hint?: string;
 }) {
+  const error = !Number.isFinite(value)
+    ? "Enter a number"
+    : min !== undefined && value < min
+      ? `Must be at least ${min}`
+      : max !== undefined && value > max
+        ? `Must be at most ${max}`
+        : null;
+
   return (
     <div>
       <Label>{label}</Label>
@@ -57,9 +84,14 @@ function NumberField({
         max={max}
         value={value}
         onChange={(e) => onChange(Number(e.target.value))}
-        className="mt-1.5"
+        aria-invalid={!!error}
+        className={cn("mt-1.5", error && "border-destructive focus-visible:ring-destructive")}
       />
-      {hint && <p className="mt-1 text-xs text-muted-foreground">{hint}</p>}
+      {error ? (
+        <p className="mt-1 text-xs text-destructive">{error}</p>
+      ) : (
+        hint && <p className="mt-1 text-xs text-muted-foreground">{hint}</p>
+      )}
     </div>
   );
 }
@@ -103,6 +135,12 @@ function Risk() {
   if (!settings) {
     return <div className="p-10 text-sm text-muted-foreground">Loading…</div>;
   }
+
+  const invalidFieldCount = NUMERIC_BOUNDS.filter(([key, min, max]) => {
+    const v = settings[key] as number;
+    return !Number.isFinite(v) || v < min || v > max;
+  }).length;
+  const hasInvalidField = invalidFieldCount > 0;
 
   return (
     <>
@@ -239,7 +277,9 @@ function Risk() {
                   min={0}
                   max={80}
                   value={settings.account_auto_suspend_drawdown_pct}
-                  onChange={(v) => setSettings({ ...settings, account_auto_suspend_drawdown_pct: v })}
+                  onChange={(v) =>
+                    setSettings({ ...settings, account_auto_suspend_drawdown_pct: v })
+                  }
                   hint="An automation pauses itself once its own drawdown crosses this -- resumable from the Automations page."
                 />
                 <div className="flex items-center justify-between rounded-lg border border-border p-3">
@@ -287,13 +327,20 @@ function Risk() {
                 />
               </div>
             </Section>
-            <Button
-              onClick={save}
-              disabled={saving}
-              className="w-full gradient-primary text-primary-foreground md:w-auto"
-            >
-              Save changes
-            </Button>
+            <div className="space-y-2">
+              <Button
+                onClick={save}
+                disabled={saving || hasInvalidField}
+                className="w-full gradient-primary text-primary-foreground md:w-auto"
+              >
+                Save changes
+              </Button>
+              {hasInvalidField && (
+                <p className="text-xs text-destructive">
+                  Fix the highlighted field{invalidFieldCount === 1 ? "" : "s"} above before saving.
+                </p>
+              )}
+            </div>
           </div>
           <div className="rounded-xl border border-border bg-card p-5">
             <p className="text-xs uppercase tracking-widest text-muted-foreground">

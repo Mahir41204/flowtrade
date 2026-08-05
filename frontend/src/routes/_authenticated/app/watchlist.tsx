@@ -21,6 +21,23 @@ export const Route = createFileRoute("/_authenticated/app/watchlist")({
 // Matches portal-shell.tsx's own polling cadence for other "live-ish" data.
 const POLL_MS = 15_000;
 
+// A brand-new account's watchlist starts empty, and it's also the trading
+// universe (see engine.ResolveUniverse) -- so a new user staring at a blank
+// list doesn't just have nothing to look at, they have nothing a strategy
+// could trade either. These are large, recognizable names spanning several
+// sectors, offered as one-click adds rather than requiring the user to
+// already know what to search for.
+const STARTER_SYMBOLS = [
+  "RELIANCE",
+  "TCS",
+  "HDFCBANK",
+  "INFY",
+  "ICICIBANK",
+  "ITC",
+  "BHARTIARTL",
+  "SBIN",
+];
+
 function Watchlist() {
   const { user } = useAuthUser();
   const qc = useQueryClient();
@@ -238,7 +255,22 @@ function Watchlist() {
               ) : (
                 <Empty
                   title="Your watchlist is empty"
-                  body="Add NSE symbols from the list on the right to keep an eye on them."
+                  body="Add NSE symbols from the list on the right, or start with a few well-known names:"
+                  cta={
+                    <div className="flex flex-wrap justify-center gap-2">
+                      {STARTER_SYMBOLS.map((sym) => (
+                        <Button
+                          key={sym}
+                          variant="outline"
+                          size="sm"
+                          disabled={adding === sym}
+                          onClick={() => add(sym)}
+                        >
+                          {adding === sym ? "Adding…" : `+ ${sym}`}
+                        </Button>
+                      ))}
+                    </div>
+                  }
                 />
               )}
             </Section>

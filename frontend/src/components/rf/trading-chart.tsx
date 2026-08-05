@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
   createChart,
@@ -37,10 +37,25 @@ const TIMEFRAMES: { label: string; interval: string; outputsize: number; refetch
   { label: "All", interval: "all", outputsize: 10_000, refetchMs: 120_000 },
 ];
 
-const UP_COLOR = "#26a69a";
-const DOWN_COLOR = "#ef5350";
 const SMA20_COLOR = "#f0b90b";
 const SMA50_COLOR = "#7e57c2";
+
+// lightweight-charts renders to canvas, which (like every other CSS color
+// consumer in a modern browser) accepts oklch() directly -- so instead of a
+// second, hand-picked green/red that drifts from styles.css's --success/
+// --destructive over time (this app's actual gain/loss convention, used
+// everywhere else: badges, P/L figures, the recharts sparklines), this
+// reads the real tokens at chart-creation time. Falls back to the old
+// TradingView-standard hex only if run where `document` isn't available.
+function cssVar(name: string, fallback: string): string {
+  if (typeof document === "undefined") return fallback;
+  const v = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+  return v || fallback;
+}
+
+function withAlpha(oklchColor: string, alpha: number): string {
+  return oklchColor.includes("/") ? oklchColor : oklchColor.replace(/\)\s*$/, ` / ${alpha})`);
+}
 
 function toUTCTimestamp(iso: string): UTCTimestamp {
   return Math.floor(new Date(iso).getTime() / 1000) as UTCTimestamp;
@@ -91,12 +106,26 @@ export function TradingChart({ symbol, height = 480 }: { symbol: string; height?
     volume: number;
   } | null>(null);
 
+  // Read once rather than as module constants -- these come from the DOM
+  // (see cssVar's doc comment), which doesn't exist yet at import time
+  // during SSR.
+  const colors = useMemo(
+    () => ({
+      up: cssVar("--success", "#26a69a"),
+      down: cssVar("--destructive", "#ef5350"),
+      grid: cssVar("--border", "rgba(255,255,255,0.06)"),
+      axis: cssVar("--border-strong", "rgba(255,255,255,0.1)"),
+      text: cssVar("--muted-foreground", "#9ca3af"),
+    }),
+    [],
+  );
+
   const { data, isFetching, error } = useQuery({
     queryKey: ["trading-chart-candles", symbol, timeframe.interval],
     queryFn: () => marketApi.candles(symbol, timeframe.interval, timeframe.outputsize),
     refetchInterval: timeframe.refetchMs,
   });
-  const candles = data ?? [];
+  const candles = useMemo(() => data ?? [], [data]);
 
   // Create the chart once per mount (and on a symbol change, since a fresh
   // instance is simpler and cheaper than reconciling axes/series across an
@@ -108,27 +137,27 @@ export function TradingChart({ symbol, height = 480 }: { symbol: string; height?
     const chart = createChart(el, {
       layout: {
         background: { type: ColorType.Solid, color: "transparent" },
-        textColor: "#9ca3af",
+        textColor: colors.text,
         fontSize: 11,
         attributionLogo: false,
       },
       grid: {
-        vertLines: { color: "rgba(255,255,255,0.06)" },
-        horzLines: { color: "rgba(255,255,255,0.06)" },
+        vertLines: { color: colors.grid },
+        horzLines: { color: colors.grid },
       },
-      rightPriceScale: { borderColor: "rgba(255,255,255,0.1)" },
-      timeScale: { borderColor: "rgba(255,255,255,0.1)", timeVisible: true, secondsVisible: false },
+      rightPriceScale: { borderColor: colors.axis },
+      timeScale: { borderColor: colors.axis, timeVisible: true, secondsVisible: false },
       crosshair: { mode: 0 },
       width: el.clientWidth,
       height,
     });
 
     const candleSeries = chart.addSeries(CandlestickSeries, {
-      upColor: UP_COLOR,
-      downColor: DOWN_COLOR,
+      upColor: colors.up,
+      downColor: colors.down,
       borderVisible: false,
-      wickUpColor: UP_COLOR,
-      wickDownColor: DOWN_COLOR,
+      wickUpColor: colors.up,
+      wickDownColor: colors.down,
     });
 
     const volumeSeries = chart.addSeries(HistogramSeries, {
@@ -156,8 +185,7 @@ export function TradingChart({ symbol, height = 480 }: { symbol: string; height?
         return;
       }
       const bar = param.seriesData.get(candleSeries) as
-        | { open: number; high: number; low: number; close: number }
-        | undefined;
+        { open: number; high: number; low: number; close: number } | undefined;
       const vol = param.seriesData.get(volumeSeries) as { value: number } | undefined;
       if (!bar) {
         setHover(null);
@@ -213,7 +241,7 @@ export function TradingChart({ symbol, height = 480 }: { symbol: string; height?
         ? candles.map((c) => ({
             time: toUTCTimestamp(c.time),
             value: c.volume,
-            color: c.close >= c.open ? "rgba(38,166,154,0.5)" : "rgba(239,83,80,0.5)",
+            color: withAlpha(c.close >= c.open ? colors.up : colors.down, 0.5),
           }))
         : [],
     );
@@ -222,7 +250,7 @@ export function TradingChart({ symbol, height = 480 }: { symbol: string; height?
     sma50SeriesRef.current?.setData(showSMA50 ? sma(candles, 50) : []);
 
     chartRef.current?.timeScale().fitContent();
-  }, [candles, showVolume, showSMA20, showSMA50]);
+  }, [candles, showVolume, showSMA20, showSMA50, colors.up, colors.down]);
 
   const last = candles[candles.length - 1];
   const displayed = hover ?? (last ? { ...last } : null);
@@ -300,7 +328,8 @@ export function TradingChart({ symbol, height = 480 }: { symbol: string; height?
               </span>
             </span>
             <span className="text-muted-foreground">
-              Vol <span className="text-foreground">{displayed.volume.toLocaleString("en-IN")}</span>
+              Vol{" "}
+              <span className="text-foreground">{displayed.volume.toLocaleString("en-IN")}</span>
             </span>
           </div>
         ) : (
@@ -310,7 +339,11 @@ export function TradingChart({ symbol, height = 480 }: { symbol: string; height?
         )}
       </div>
 
-      <div ref={containerRef} style={{ height }} className="relative w-full min-w-0 overflow-hidden" />
+      <div
+        ref={containerRef}
+        style={{ height }}
+        className="relative w-full min-w-0 overflow-hidden"
+      />
     </div>
   );
 }

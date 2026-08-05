@@ -9,6 +9,14 @@ import { PageBody, PageHeader, Section } from "@/components/rf/primitives";
 import { Side } from "@/components/rf/badges";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogHeader,
+  DialogTitle,
+  DialogDescription,
+  DialogFooter,
+} from "@/components/ui/dialog";
 import { NIFTY50_INDEX_SYMBOL, isNifty50Index } from "@/lib/nifty50";
 import { TradingChart } from "@/components/rf/trading-chart";
 import { inr, pct } from "@/lib/format";
@@ -211,6 +219,26 @@ function ManualTrade() {
     return !q || s.ticker.toLowerCase().includes(q) || s.name.toLowerCase().includes(q);
   });
 
+  // Paper orders are simulated capital -- no real money moves, so they fire
+  // on the first click same as before. A real order via a connected broker
+  // gets one extra step: the button opens a review dialog instead of
+  // submitting directly, and only THAT dialog's confirm button calls
+  // place(). Deliberate friction before something irreversible, matching
+  // the same asymmetry the app already draws elsewhere between paper and
+  // live (e.g. Live being admin-only during rollout).
+  const [confirmOpen, setConfirmOpen] = useState(false);
+  function handleSubmitClick() {
+    if (venue === PAPER_VENUE) {
+      place();
+    } else {
+      setConfirmOpen(true);
+    }
+  }
+  async function confirmAndPlace() {
+    setConfirmOpen(false);
+    await place();
+  }
+
   async function place() {
     setPlacing(true);
     try {
@@ -258,6 +286,67 @@ function ManualTrade() {
         title="Manual trade"
         subtitle="Live NSE data for anyone logged in -- search a symbol, view the chart. Connect a broker only when you want to place a real order."
       />
+      <Dialog open={confirmOpen} onOpenChange={setConfirmOpen}>
+        <DialogContent className="sm:max-w-sm">
+          <DialogHeader>
+            <DialogTitle>Confirm real order</DialogTitle>
+            <DialogDescription>
+              This places a real order through your connected broker -- not simulated. Review before
+              confirming.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-2 rounded-lg border border-border bg-surface p-3 text-sm">
+            <div className="flex items-center justify-between">
+              <span className="text-muted-foreground">Side</span>
+              <Side side={side} />
+            </div>
+            <div className="flex items-center justify-between">
+              <span className="text-muted-foreground">Symbol</span>
+              <span className="font-medium">{symbol}</span>
+            </div>
+            <div className="flex items-center justify-between">
+              <span className="text-muted-foreground">Type</span>
+              <span className="uppercase">{type}</span>
+            </div>
+            <div className="flex items-center justify-between">
+              <span className="text-muted-foreground">Quantity</span>
+              <span className="num">{qty}</span>
+            </div>
+            {type === "limit" && (
+              <div className="flex items-center justify-between">
+                <span className="text-muted-foreground">Limit price</span>
+                <span className="num">{inr(limitPrice)}</span>
+              </div>
+            )}
+            {type === "stop" && (
+              <div className="flex items-center justify-between">
+                <span className="text-muted-foreground">Stop price</span>
+                <span className="num">{inr(stopPrice)}</span>
+              </div>
+            )}
+            <div className="flex items-center justify-between border-t border-border pt-2">
+              <span className="text-muted-foreground">Est. notional</span>
+              <span className="num font-medium">{inr(notional)}</span>
+            </div>
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setConfirmOpen(false)} disabled={placing}>
+              Cancel
+            </Button>
+            <Button
+              onClick={confirmAndPlace}
+              disabled={placing}
+              className={
+                side === "buy"
+                  ? "bg-success text-success-foreground hover:bg-success/90"
+                  : "bg-destructive text-destructive-foreground hover:bg-destructive/90"
+              }
+            >
+              {placing ? "Placing…" : `Confirm ${side === "buy" ? "buy" : "sell"}`}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
       <PageBody>
         <div className="grid gap-6 lg:grid-cols-3">
           <div className="min-w-0 space-y-4 lg:col-span-2">
@@ -483,7 +572,7 @@ function ManualTrade() {
                     </p>
                   )}
                   <Button
-                    onClick={place}
+                    onClick={handleSubmitClick}
                     disabled={placing}
                     className={cn(
                       "w-full",
@@ -492,7 +581,11 @@ function ManualTrade() {
                         : "bg-destructive text-destructive-foreground hover:bg-destructive/90",
                     )}
                   >
-                    {placing ? "Placing…" : `${side === "buy" ? "Buy" : "Sell"} ${qty} ${symbol}`}
+                    {placing
+                      ? "Placing…"
+                      : venue === PAPER_VENUE
+                        ? `${side === "buy" ? "Buy" : "Sell"} ${qty} ${symbol}`
+                        : `Review ${side === "buy" ? "buy" : "sell"} order`}
                   </Button>
                 </div>
               </Section>

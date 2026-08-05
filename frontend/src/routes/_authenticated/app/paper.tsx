@@ -5,6 +5,7 @@ import { useAuthUser } from "@/lib/use-auth";
 import { PageBody, PageHeader, Section, Empty } from "@/components/rf/primitives";
 import { Side, PnL } from "@/components/rf/badges";
 import { Skeleton } from "@/components/ui/skeleton";
+import { useIsMobile } from "@/hooks/use-mobile";
 import { inr, pct, dateTime } from "@/lib/format";
 import { LivePriceChart, LivePriceSpark } from "@/components/rf/charts";
 
@@ -14,6 +15,7 @@ export const Route = createFileRoute("/_authenticated/app/paper")({
 
 function PaperTrading() {
   const { user } = useAuthUser();
+  const isMobile = useIsMobile();
 
   const { data: portfolio, isLoading: portfolioLoading } = useQuery({
     queryKey: ["paper-portfolio", user?.id],
@@ -109,6 +111,52 @@ function PaperTrading() {
               {Array.from({ length: 4 }).map((_, i) => (
                 <Skeleton key={i} className="h-8 w-full" />
               ))}
+            </div>
+          ) : positions && positions.length > 0 && isMobile ? (
+            <div className="divide-y divide-border">
+              {positions.map((p) => {
+                const ltp = ltpFor(p.symbol, Number(p.avg_cost));
+                const value = Number(p.qty) * ltp;
+                const pl = value - Number(p.qty) * Number(p.avg_cost);
+                const plPct = ((ltp - Number(p.avg_cost)) / Number(p.avg_cost)) * 100;
+                const meta = symbolMeta?.find((s) => s.ticker === p.symbol);
+                return (
+                  <div key={p.id} className="p-4">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <p className="font-medium">{p.symbol}</p>
+                        {meta && (
+                          <p className="truncate text-xs text-muted-foreground">
+                            {meta.name} · {meta.sector}
+                          </p>
+                        )}
+                      </div>
+                      <PnL value={pl} suffix={`(${pct(plPct)})`} className="shrink-0" />
+                    </div>
+                    <div className="mt-2 grid grid-cols-4 gap-2 text-xs">
+                      <div>
+                        <p className="text-muted-foreground">Qty</p>
+                        <p className="num">{Number(p.qty)}</p>
+                      </div>
+                      <div>
+                        <p className="text-muted-foreground">Avg</p>
+                        <p className="num">₹{Number(p.avg_cost).toFixed(2)}</p>
+                      </div>
+                      <div>
+                        <p className="text-muted-foreground">LTP</p>
+                        <p className="num">₹{ltp.toFixed(2)}</p>
+                      </div>
+                      <div>
+                        <p className="text-muted-foreground">Value</p>
+                        <p className="num">{inr(value)}</p>
+                      </div>
+                    </div>
+                    <div className="mt-2">
+                      <LivePriceSpark symbol={p.symbol} height={28} points={30} />
+                    </div>
+                  </div>
+                );
+              })}
             </div>
           ) : positions && positions.length > 0 ? (
             <div className="overflow-x-auto">

@@ -17,7 +17,16 @@ import { PageHeader, PageBody, StatCard, Section, Empty } from "@/components/rf/
 import { Side, PnL } from "@/components/rf/badges";
 import { Skeleton } from "@/components/ui/skeleton";
 import { inr, pct, relTime, dateTime } from "@/lib/format";
-import { AreaChart, Area, ResponsiveContainer, PieChart, Pie, Cell, Tooltip, YAxis } from "recharts";
+import {
+  AreaChart,
+  Area,
+  ResponsiveContainer,
+  PieChart,
+  Pie,
+  Cell,
+  Tooltip,
+  YAxis,
+} from "recharts";
 import { LivePriceSpark } from "@/components/rf/charts";
 import { ArrowRight, Bot, ShieldCheck, TrendingUp, Star, Wallet, Moon } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -78,6 +87,11 @@ function Dashboard() {
   const [depositOpen, setDepositOpen] = useState(false);
   const [depositAmount, setDepositAmount] = useState("");
   const [depositing, setDepositing] = useState(false);
+  const depositAmountNum = Number(depositAmount);
+  const depositError =
+    depositAmount.trim() !== "" && (!Number.isFinite(depositAmountNum) || depositAmountNum <= 0)
+      ? "Enter an amount greater than zero"
+      : null;
 
   async function addFunds() {
     if (mode === "live") return; // the trigger button is hidden for this mode; belt-and-braces
@@ -203,6 +217,36 @@ function Dashboard() {
     enabled: !isLive && positionSymbols.length > 0,
     refetchInterval: 15_000,
   });
+
+  // Paper vs live-sim, side by side, purely for orientation -- each figure
+  // computed and shown independently (never added together). This is
+  // deliberately NOT how "Portfolio value" above is computed: see the
+  // BookMode doc comment for why summing books into one number was the
+  // original bug here. "Live" is left out of this strip -- it has no local
+  // position rows at all (broker-derived, see BookMode), so including it
+  // would mean a third, unrelated fetch just for a summary row.
+  const allBookPositions = useQuery({
+    queryKey: ["positions-all-books", user?.id],
+    queryFn: () => positionsApi.list(),
+    enabled: !!user,
+  });
+  const allBookSymbols = [...new Set((allBookPositions.data ?? []).map((p) => p.symbol))];
+  const allBookQuotes = useQuery({
+    queryKey: ["position-quotes-all-books", allBookSymbols.join(",")],
+    queryFn: () => marketApi.quotes(allBookSymbols),
+    enabled: allBookSymbols.length > 0,
+    refetchInterval: 15_000,
+  });
+  function bookTotal(bookMode: "paper" | "live_sim"): number {
+    const cash = Number((portfolios.data ?? []).find((p) => p.mode === bookMode)?.cash ?? 0);
+    const equity = (allBookPositions.data ?? [])
+      .filter((p) => p.mode === bookMode)
+      .reduce((sum, p) => {
+        const price = allBookQuotes.data?.[p.symbol]?.price ?? Number(p.avg_cost);
+        return sum + Number(p.qty) * price;
+      }, 0);
+    return cash + equity;
+  }
 
   const runningAutomations = (automations.data ?? []).filter((a) => a.status === "running");
   const recentNotifications = (notifications.data ?? []).slice(0, 5);
@@ -369,21 +413,29 @@ function Dashboard() {
               simulated capital -- no real money moves.
             </DialogDescription>
           </DialogHeader>
-          <Input
-            type="number"
-            min="0"
-            step="1"
-            placeholder="Amount (Rs.)"
-            value={depositAmount}
-            onChange={(e) => setDepositAmount(e.target.value)}
-            onKeyDown={(e) => e.key === "Enter" && addFunds()}
-            autoFocus
-          />
+          <div>
+            <Input
+              type="number"
+              min="0"
+              step="1"
+              placeholder="Amount (Rs.)"
+              value={depositAmount}
+              onChange={(e) => setDepositAmount(e.target.value)}
+              onKeyDown={(e) => e.key === "Enter" && !depositError && addFunds()}
+              aria-invalid={!!depositError}
+              className={cn(depositError && "border-destructive focus-visible:ring-destructive")}
+              autoFocus
+            />
+            {depositError && <p className="mt-1.5 text-xs text-destructive">{depositError}</p>}
+          </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => setDepositOpen(false)} disabled={depositing}>
               Cancel
             </Button>
-            <Button onClick={addFunds} disabled={depositing}>
+            <Button
+              onClick={addFunds}
+              disabled={depositing || !depositAmount.trim() || !!depositError}
+            >
               {depositing ? "Adding…" : "Add funds"}
             </Button>
           </DialogFooter>
@@ -401,6 +453,24 @@ function Dashboard() {
             </p>
           </div>
         )}
+        <div className="mb-6 flex flex-wrap items-center gap-2 text-xs">
+          <span className="text-muted-foreground">Your books:</span>
+          {(["paper", "live_sim"] as const).map((m) => (
+            <button
+              key={m}
+              onClick={() => setMode(m)}
+              className={cn(
+                "flex items-center gap-1.5 rounded-full border px-3 py-1 transition-colors",
+                mode === m
+                  ? "border-primary/40 bg-primary/10 text-primary"
+                  : "border-border text-muted-foreground hover:text-foreground",
+              )}
+            >
+              {bookModeLabel(m)}
+              <span className="num font-medium">{inr(bookTotal(m))}</span>
+            </button>
+          ))}
+        </div>
         <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-4">
           <StatCard
             label="Portfolio value"

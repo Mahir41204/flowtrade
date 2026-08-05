@@ -15,6 +15,8 @@ import {
   TableCell,
 } from "@/components/ui/table";
 import { Skeleton } from "@/components/ui/skeleton";
+import { Button } from "@/components/ui/button";
+import { useIsMobile } from "@/hooks/use-mobile";
 import { inr, price, dateTime } from "@/lib/format";
 import { X, ArrowUp, ArrowDown, ArrowUpDown } from "lucide-react";
 
@@ -31,17 +33,29 @@ export const Route = createFileRoute("/_authenticated/app/trades")({
 
 function Trades() {
   const { user } = useAuthUser();
+  const isMobile = useIsMobile();
   const [modeFilter, setModeFilter] = useState<string>("all");
   const [side, setSide] = useState<string>("all");
   const [selected, setSelected] = useState<string | null>(null);
   const [sortKey, setSortKey] = useState<SortKey>("date");
   const [sortDir, setSortDir] = useState<"asc" | "desc">("desc");
+  // Starts at the same 200-row cap as before (the "Executed today" stats
+  // below are computed off this same unfiltered fetch, so shrinking the
+  // default would make them undercount on an unusually active day) -- but
+  // now the cap is visible and liftable instead of a silent ceiling.
+  const PAGE_SIZE = 200;
+  const [limit, setLimit] = useState(PAGE_SIZE);
 
-  const { data: trades, isLoading } = useQuery({
-    queryKey: ["trades-full", user?.id],
-    queryFn: () => tradesApi.list({ limit: 200 }),
+  const {
+    data: trades,
+    isLoading,
+    isFetching,
+  } = useQuery({
+    queryKey: ["trades-full", user?.id, limit],
+    queryFn: () => tradesApi.list({ limit }),
     enabled: !!user,
   });
+  const hasMore = (trades ?? []).length >= limit;
 
   const filtered = (trades ?? []).filter(
     (t) => (modeFilter === "all" || t.mode === modeFilter) && (side === "all" || t.side === side),
@@ -188,6 +202,51 @@ function Trades() {
                 <Skeleton key={i} className="h-8 w-full" />
               ))}
             </div>
+          ) : filtered.length > 0 && isMobile ? (
+            <div>
+              <div className="flex items-center gap-2 border-b border-border px-4 py-2 text-xs">
+                <span className="text-muted-foreground">Sort:</span>
+                <button
+                  onClick={() => toggleSort("date")}
+                  className="flex items-center gap-1 rounded-md px-2 py-1 hover:bg-surface-2"
+                >
+                  Date <SortIcon active={sortKey === "date"} dir={sortDir} />
+                </button>
+                <button
+                  onClick={() => toggleSort("pnl")}
+                  className="flex items-center gap-1 rounded-md px-2 py-1 hover:bg-surface-2"
+                >
+                  P/L <SortIcon active={sortKey === "pnl"} dir={sortDir} />
+                </button>
+              </div>
+              <div className="divide-y divide-border">
+                {sorted.map((t) => (
+                  <button
+                    key={t.id}
+                    onClick={() => setSelected(t.id)}
+                    className="flex w-full flex-col gap-1.5 px-4 py-3 text-left text-sm hover:bg-surface-2"
+                  >
+                    <div className="flex items-center justify-between">
+                      <span className="font-medium">{t.symbol}</span>
+                      <Side side={t.side} />
+                    </div>
+                    <div className="flex items-center justify-between text-xs text-muted-foreground">
+                      <span className="truncate">{strategyOf(t)}</span>
+                      <span className="num shrink-0">{dateTime(t.executed_at)}</span>
+                    </div>
+                    <div className="flex items-center justify-between">
+                      <span className="num text-xs text-muted-foreground">
+                        {Number(t.qty)} @ {price(Number(t.price))}
+                      </span>
+                      <PnL value={Number(t.pnl)} zeroDash className="text-xs" />
+                    </div>
+                    <span className="text-[10px] uppercase text-muted-foreground">
+                      {t.mode.replace("_", "-")}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </div>
           ) : filtered.length > 0 ? (
             <Table>
               <TableHeader>
@@ -257,6 +316,18 @@ function Trades() {
               title="No trades yet"
               body="Deploy an automation or place a manual order to populate this list."
             />
+          )}
+          {hasMore && (
+            <div className="flex justify-center border-t border-border p-4">
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={isFetching}
+                onClick={() => setLimit((l) => l + PAGE_SIZE)}
+              >
+                {isFetching ? "Loading…" : `Load ${PAGE_SIZE} more`}
+              </Button>
+            </div>
           )}
         </Section>
 
