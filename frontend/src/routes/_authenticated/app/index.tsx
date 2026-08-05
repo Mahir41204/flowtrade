@@ -207,6 +207,18 @@ function Dashboard() {
   const runningAutomations = (automations.data ?? []).filter((a) => a.status === "running");
   const recentNotifications = (notifications.data ?? []).slice(0, 5);
 
+  // Capital assigned to a running automation is a target ceiling that
+  // sizing is capped at, not a segregated reservation -- every automation
+  // in a mode draws from that mode's ONE shared cash pool (see
+  // handlers.automation.go's Create doc comment). That's exactly why
+  // "Portfolio value" alone reads as confusing: it's cash+equity together,
+  // with no way to see how much of it strategies are targeting versus what's
+  // still genuinely free. Scoped to the selected book only -- an automation
+  // running in a different mode has no claim on this one's cash.
+  const capitalCommitted = runningAutomations
+    .filter((a) => a.mode === mode)
+    .reduce((sum, a) => sum + Number(a.capital), 0);
+
   // Unifies the two structurally different sources behind one shape so
   // everything below (equity, unrealized P/L, allocation) is computed once
   // rather than branching per mode -- paper/live_sim read this app's own
@@ -404,9 +416,32 @@ function Dashboard() {
                 ? live.data && live.data.connections_included === 0
                   ? "No real broker connected yet"
                   : "Real broker positions, marked to LTP"
-                : `${bookModeLabel(mode)} book, marked to live prices`
+                : `Cash + open positions, ${bookModeLabel(mode).toLowerCase()} book`
             }
           />
+          {!isLive && (
+            <>
+              <StatCard
+                label="Cash available"
+                loading={portfolios.isLoading}
+                value={inr(totalCash)}
+                delta="Not yet in any position"
+                deltaTone="muted"
+              />
+              <StatCard
+                label="Capital committed"
+                loading={automations.isLoading}
+                value={inr(capitalCommitted)}
+                delta={
+                  capitalCommitted > totalValue
+                    ? `Rs.${Math.round(capitalCommitted - totalValue).toLocaleString("en-IN")} more than you have -- strategies may be capital-limited`
+                    : `Across ${runningAutomations.filter((a) => a.mode === mode).length} running ${bookModeLabel(mode).toLowerCase()} strategies`
+                }
+                deltaTone={capitalCommitted > totalValue ? "destructive" : "muted"}
+                hint="What each strategy's sizing is capped at -- a target ceiling, not cash set aside. Every strategy still draws from the same shared balance above."
+              />
+            </>
+          )}
           <StatCard
             label="Unrealized P/L"
             loading={isLive ? live.isLoading : positions.isLoading}
