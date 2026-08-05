@@ -17,7 +17,7 @@ import { PageHeader, PageBody, StatCard, Section, Empty } from "@/components/rf/
 import { Side, PnL } from "@/components/rf/badges";
 import { Skeleton } from "@/components/ui/skeleton";
 import { inr, pct, relTime, dateTime } from "@/lib/format";
-import { AreaChart, Area, ResponsiveContainer, PieChart, Pie, Cell, Tooltip } from "recharts";
+import { AreaChart, Area, ResponsiveContainer, PieChart, Pie, Cell, Tooltip, YAxis } from "recharts";
 import { LivePriceSpark } from "@/components/rf/charts";
 import { ArrowRight, Bot, ShieldCheck, TrendingUp, Star, Wallet, Moon } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -396,8 +396,7 @@ function Dashboard() {
             <p>
               <span className="font-medium text-warning">Market closed.</span>{" "}
               <span className="text-muted-foreground">
-                {marketStatus.data.reason} — your automations are correctly doing nothing right now,
-                not stuck. They'll resume evaluating at the next NSE session.
+                {marketStatus.data.reason} They'll resume evaluating at the next NSE session.
               </span>
             </p>
           </div>
@@ -496,6 +495,18 @@ function Dashboard() {
                         <stop offset="100%" stopColor="oklch(0.78 0.13 170)" stopOpacity={0} />
                       </linearGradient>
                     </defs>
+                    {/* Without an explicit domain, Recharts anchors the Y axis
+                        at 0 -- fine for a bar chart, wrong here: equity moves
+                        by a fraction of a percent tick to tick, which is
+                        invisible against a scale running from 0 to ~10L. Real
+                        day-to-day fluctuation only reads as a curve once the
+                        axis is zoomed to the data itself, the same
+                        domain={["auto","auto"]} convention rf/charts.tsx
+                        already uses for price charts. Hidden since this is a
+                        sparkline-style overview, not a chart meant to be read
+                        by its axis labels -- the tooltip already gives the
+                        exact figure. */}
+                    <YAxis domain={["auto", "auto"]} hide />
                     <Tooltip
                       contentStyle={{
                         background: "oklch(0.21 0.013 260)",
