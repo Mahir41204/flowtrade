@@ -195,7 +195,22 @@ function Settings() {
   const [fullName, setFullName] = useState("");
   const [riskProfile, setRiskProfile] = useState("moderate");
   const [supportMsg, setSupportMsg] = useState("");
+  const [sendingSupportMsg, setSendingSupportMsg] = useState(false);
   const [saving, setSaving] = useState(false);
+
+  async function sendSupportMessage() {
+    if (!supportMsg.trim()) return;
+    setSendingSupportMsg(true);
+    try {
+      await userApi.submitSupportMessage(supportMsg.trim());
+      toast.success("Message sent — we'll reply within 1 business day.");
+      setSupportMsg("");
+    } catch (err) {
+      toast.error(err instanceof ApiError ? err.message : "Failed to send message");
+    } finally {
+      setSendingSupportMsg(false);
+    }
+  }
 
   const [kycFullName, setKycFullName] = useState("");
   const [pan, setPan] = useState("");
@@ -497,21 +512,21 @@ function Settings() {
                 <div className="flex items-center justify-between gap-3 rounded-lg border border-border p-3">
                   <div>
                     <p className="text-sm font-medium">Daily</p>
-                    <p className="text-xs text-muted-foreground">Every day</p>
+                    <p className="text-xs text-muted-foreground">Every trading day, 3:35 PM IST</p>
                   </div>
                   <Switch checked={dailyReports} onCheckedChange={setDailyReports} />
                 </div>
                 <div className="flex items-center justify-between gap-3 rounded-lg border border-border p-3">
                   <div>
                     <p className="text-sm font-medium">Weekly</p>
-                    <p className="text-xs text-muted-foreground">Every Sunday</p>
+                    <p className="text-xs text-muted-foreground">Friday, 3:45 PM IST</p>
                   </div>
                   <Switch checked={weeklyReports} onCheckedChange={setWeeklyReports} />
                 </div>
                 <div className="flex items-center justify-between gap-3 rounded-lg border border-border p-3">
                   <div>
                     <p className="text-sm font-medium">Monthly</p>
-                    <p className="text-xs text-muted-foreground">1st of each month</p>
+                    <p className="text-xs text-muted-foreground">Last trading day, 3:45 PM IST</p>
                   </div>
                   <Switch checked={monthlyReports} onCheckedChange={setMonthlyReports} />
                 </div>
@@ -519,8 +534,8 @@ function Settings() {
               <p className="text-xs text-muted-foreground">
                 Each report covers every account (paper, live-sim, and any real broker) with a full
                 trade-by-trade breakdown, P&amp;L, win rate, open positions, and any risk events --
-                delivered as an in-app notification with a downloadable file, and by email too if
-                email alerts are enabled above.
+                delivered as an in-app notification with a downloadable file, and by email (as a PDF
+                attachment) too if email alerts are enabled above.
               </p>
               <Button
                 onClick={saveReportPreferences}
@@ -565,13 +580,11 @@ function Settings() {
                 rows={5}
               />
               <Button
-                onClick={() => {
-                  toast.success("Message sent — we'll reply within 1 business day (simulated).");
-                  setSupportMsg("");
-                }}
+                onClick={sendSupportMessage}
+                disabled={sendingSupportMsg || !supportMsg.trim()}
                 className="gradient-primary text-primary-foreground"
               >
-                Send
+                {sendingSupportMsg ? "Sending…" : "Send"}
               </Button>
             </div>
           </Section>

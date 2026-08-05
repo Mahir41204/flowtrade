@@ -49,6 +49,15 @@ func SetupRoutes(r *gin.Engine) {
 			kycHandler := &handlers.KYCHandler{}
 			protected.POST("/user/kyc", kycHandler.SubmitKYC)
 
+			// Support -- previously a Settings-page form that called nothing
+			// and just showed a fake "sent" toast (see handlers.SupportHandler's
+			// own doc comment). Rate-limited: unlike every other route here
+			// this one exists specifically to let a caller create free-text
+			// content, the one shape a per-IP guard is worth having on its own
+			// rather than relying on the auth group's shared budget.
+			supportHandler := &handlers.SupportHandler{}
+			protected.POST("/user/support", middleware.RateLimit("support", 5, time.Hour), supportHandler.SubmitSupportMessage)
+
 			// MFA (TOTP) enrollment -- opt-in for a regular user, mandatory
 			// for admin (see middleware.RequireMFAEnrolled on the admin
 			// group below).

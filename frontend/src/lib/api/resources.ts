@@ -230,6 +230,13 @@ export const userApi = {
     return apiRequest<User>("/api/user/kyc", { method: "POST", body: input });
   },
 
+  submitSupportMessage(message: string) {
+    return apiRequest<{ success: boolean }>("/api/user/support", {
+      method: "POST",
+      body: { message },
+    });
+  },
+
   alertPreferences: () => apiRequest<AlertPreferences>("/api/user/alert-preferences"),
   updateAlertPreferences: (input: {
     email_enabled: boolean;
