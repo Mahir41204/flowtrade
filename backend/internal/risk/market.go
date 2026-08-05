@@ -29,7 +29,14 @@ func IsMarketOpen(t time.Time) (bool, string) {
 	open := time.Date(local.Year(), local.Month(), local.Day(), 9, 15, 0, 0, ist)
 	closeT := time.Date(local.Year(), local.Month(), local.Day(), 15, 30, 0, 0, ist)
 	if local.Before(open) || local.After(closeT) {
-		return false, "Market is closed (NSE trading hours are 9:15 AM-3:30 PM IST, Monday-Friday)"
+		// Displayed as "9:00 AM" by product decision, not the real 9:15
+		// continuous-trading open the `open` gate above actually enforces
+		// (9:00-9:15 is NSE's pre-open call auction, a different order-
+		// matching mechanism this engine doesn't participate in -- see this
+		// function's own doc comment). Only the user-facing string is
+		// rounded down; `open` itself must stay 9:15 or the gate becomes
+		// factually wrong about when this engine can actually act.
+		return false, "Market is closed (NSE trading hours are 9:00 AM-3:30 PM IST, Monday-Friday)"
 	}
 	return true, ""
 }
