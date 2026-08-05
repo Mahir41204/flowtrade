@@ -164,6 +164,7 @@ func TestAdminAutomationsSeesAllUsers(t *testing.T) {
 		}
 	}
 
+	testutil.DepositPaper(t, r, tokenOther, cheapest.MinCapital)
 	wDeploy := testutil.DoJSON(t, r, http.MethodPost, "/api/automations", map[string]any{
 		"strategy_id": cheapest.ID, "mode": "paper", "capital": cheapest.MinCapital,
 	}, tokenOther, nil)
@@ -214,6 +215,7 @@ func TestResumeAutomationsOnlyTouchesWhatItHalted(t *testing.T) {
 	// regardless of strategy, so two different strategies avoid needing to
 	// juggle modes at all.
 	sort.Slice(strategies, func(i, j int) bool { return strategies[i].MinCapital < strategies[j].MinCapital })
+	testutil.DepositPaper(t, r, tokenUser, strategies[0].MinCapital+strategies[1].MinCapital)
 
 	deploy := func(strategyID string, minCapital float64) string {
 		var resp struct {

@@ -298,17 +298,30 @@ func (h *AutomationHandler) Create(c *gin.Context) {
 	// Capital assigned at deploy time isn't a real, separately-funded pot --
 	// see loadOrCreatePortfolio in internal/engine/engine.go: it only seeds
 	// Portfolio.Cash with this figure when NO portfolio exists yet for this
-	// (user, mode) pair. Every later automation of the same mode shares
-	// that same portfolio row untouched, so "capital" here can promise more
-	// than is actually sitting in it. Nothing blocks that (the Risk
-	// Engine's exposure/cash-floor checks already prevent an actual
-	// overdraft at trade time -- see internal/risk/exposure.go), but the
-	// user deploying it deserves to know up front rather than discovering
-	// it later as a string of unexplained "no meaningful increment" no-ops.
+	// (user, mode) pair. Every later automation of the same mode shares that
+	// same portfolio row, so nothing stops "capital" from promising more
+	// than the account is actually worth unless it's checked here -- the
+	// Risk Engine's exposure/cash-floor checks (internal/risk/exposure.go)
+	// only prevent an actual overdraft at trade time, they don't stop a
+	// strategy from being deployed with a target the account can never
+	// fully fund in the first place. Blocked outright rather than allowed
+	// with a warning: a strategy sized against a budget the account doesn't
+	// have would just accumulate silent "no meaningful increment" no-ops
+	// once every OTHER running strategy's own target is accounted for too.
 	var existingPortfolio models.Portfolio
 	hasExistingPortfolio := database.DB.Where("user_id = ? AND mode = ?", userID, req.Mode).
 		First(&existingPortfolio).Error == nil
-	capitalShortfall := hasExistingPortfolio && existingPortfolio.Cash < req.Capital
+	if hasExistingPortfolio {
+		if exceeds, committed, portfolioValue := committedCapitalExceedsPortfolio(
+			userID.(uuid.UUID), req.Mode, req.Capital, nil); exceeds {
+			c.JSON(http.StatusUnprocessableEntity, gin.H{
+				"error": fmt.Sprintf(
+					"Deploying %s at Rs.%.0f would commit Rs.%.0f total to running %s strategies, but that account is only worth Rs.%.0f. Lower this strategy's capital, reduce another running strategy's allocation, or add funds first.",
+					strategy.Name, req.Capital, committed, automationModeLabel(req.Mode), portfolioValue),
+			})
+			return
+		}
+	}
 
 	var brokerConnID *uuid.UUID
 	if req.BrokerConnectionID != nil && *req.BrokerConnectionID != "" {
@@ -368,25 +381,57 @@ func (h *AutomationHandler) Create(c *gin.Context) {
 		return
 	}
 
-	strategyName := strategy.Name
-	modeLabel := "Paper"
-	switch auto.Mode {
-	case "live_sim":
-		modeLabel = "Live-sim"
-	case "live":
-		modeLabel = "Live"
-	}
-	notify.Create(auto.UserID, "strategy_started", strategyName+" deployed",
-		modeLabel+" · engine now evaluating market data.", "")
-
-	if capitalShortfall {
-		notify.Create(auto.UserID, "capital_shortfall",
-			fmt.Sprintf("%s: assigned capital exceeds available balance", strategyName),
-			fmt.Sprintf("You assigned Rs.%.0f, but your %s account currently has Rs.%.0f available -- other automations or trades already using that mode's shared balance. This automation will be limited to what's actually available (FlowTrade never lets a strategy overdraft) until you free up capital or lower its target.",
-				req.Capital, modeLabel, existingPortfolio.Cash), "")
-	}
+	notify.Create(auto.UserID, "strategy_started", strategy.Name+" deployed",
+		automationModeLabel(auto.Mode)+" · engine now evaluating market data.", "")
 
 	c.JSON(http.StatusCreated, auto)
+}
+
+// automationModeLabel is the display name for an Automation.Mode value --
+// shared by every place that needs to say "Paper"/"Live-sim"/"Live" in a
+// user-facing string.
+func automationModeLabel(mode string) string {
+	switch mode {
+	case "live_sim":
+		return "Live-sim"
+	case "live":
+		return "Live"
+	default:
+		return "Paper"
+	}
+}
+
+// committedCapitalExceedsPortfolio reports whether committing `capital` to a
+// (user, mode) book -- on top of every OTHER running automation's own
+// capital target in that same mode -- would push the total above what that
+// book is actually worth (cash + open positions, mark-to-market). Used to
+// block a deployment or a capital increase outright, not just warn about it
+// after the fact -- see the callers' own doc comments for why "capital" was
+// previously allowed to promise more than an account could ever fund.
+//
+// excludeAutomationID lets UpdateCapital re-check an automation against its
+// OWN new target without double-counting its current one.
+func committedCapitalExceedsPortfolio(userID uuid.UUID, mode string, capital float64, excludeAutomationID *uuid.UUID) (exceeds bool, committed, portfolioValue float64) {
+	var portfolio models.Portfolio
+	if database.DB.Where("user_id = ? AND mode = ?", userID, mode).First(&portfolio).Error != nil {
+		// No portfolio yet -- there's nothing to exceed. The first
+		// automation ever deployed in a mode seeds Portfolio.Cash with its
+		// own capital (loadOrCreatePortfolio), so it can't be "over" a
+		// value that doesn't exist until it runs.
+		return false, capital, 0
+	}
+	portfolioValue = portfolio.Cash + portfolio.EquityValue
+
+	q := database.DB.Model(&models.Automation{}).
+		Where("user_id = ? AND mode = ? AND status = ?", userID, mode, "running")
+	if excludeAutomationID != nil {
+		q = q.Where("id <> ?", *excludeAutomationID)
+	}
+	var otherCommitted float64
+	q.Select("COALESCE(SUM(capital), 0)").Scan(&otherCommitted)
+
+	committed = otherCommitted + capital
+	return committed > portfolioValue, committed, portfolioValue
 }
 
 type UpdateStatusRequest struct {
@@ -619,6 +664,23 @@ func (h *AutomationHandler) UpdateCapital(c *gin.Context) {
 			"error": fmt.Sprintf("This automation already has Rs.%.0f deployed in open positions. Lower it to at most that, or close some positions first.", deployed),
 		})
 		return
+	}
+
+	// Same cap Create enforces at deploy time, re-checked here since raising
+	// capital is the other way total committed capital across a book's
+	// running automations can be pushed past what that book is actually
+	// worth -- see committedCapitalExceedsPortfolio's own doc comment. Only
+	// relevant when RAISING: a decrease can only ever bring the total down.
+	if req.Capital > auto.Capital {
+		if exceeds, committed, portfolioValue := committedCapitalExceedsPortfolio(
+			userID, auto.Mode, req.Capital, &auto.ID); exceeds {
+			c.JSON(http.StatusUnprocessableEntity, gin.H{
+				"error": fmt.Sprintf(
+					"Raising %s to Rs.%.0f would commit Rs.%.0f total to running %s strategies, but that account is only worth Rs.%.0f. Choose a smaller increase, reduce another running strategy's allocation, or add funds first.",
+					auto.Strategy.Name, req.Capital, committed, automationModeLabel(auto.Mode), portfolioValue),
+			})
+			return
+		}
 	}
 
 	previous := auto.Capital

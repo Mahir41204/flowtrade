@@ -22,6 +22,7 @@ func TestDeploymentsBlockedRestrictionPreventsNewAutomation(t *testing.T) {
 	r := testutil.NewRouter()
 	tokenAdmin, _ := adminTokenFor(t, r, "restrict-deploy-admin-"+uuid.NewString()[:8]+"@example.com")
 	token, userID := testutil.RegisterAndLogin(t, r, "restrict-deploy-user-"+uuid.NewString()[:8]+"@example.com", "correct-horse-battery-staple")
+	testutil.DepositPaper(t, r, token, 50000)
 	strategyID := seedRegisteredStrategy(t, db, "registered")
 
 	var restriction struct {
@@ -145,6 +146,9 @@ func TestPerUserHaltOnlyAffectsThatUser(t *testing.T) {
 	tokenB, userIDB := testutil.RegisterAndLogin(t, r, "halt-user-b-"+uuid.NewString()[:8]+"@example.com", "correct-horse-battery-staple")
 	strategyID := seedRegisteredStrategy(t, db, "registered")
 
+	for _, tok := range []string{tokenA, tokenB} {
+		testutil.DepositPaper(t, r, tok, 50000)
+	}
 	for _, tok := range []string{tokenA, tokenB} {
 		w := testutil.DoJSON(t, r, http.MethodPost, "/api/automations", map[string]any{
 			"strategy_id": strategyID.String(), "mode": "paper", "capital": 5000,
