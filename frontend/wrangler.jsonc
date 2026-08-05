@@ -8,6 +8,17 @@
   // package.json instead (would produce "flowtrade-frontend-frontend").
   "name": "flowtrade",
 
+  // Pinned explicitly rather than left for Nitro to auto-derive from the
+  // build machine's local clock: that derivation uses local time, and this
+  // dev environment runs IST (UTC+5:30) -- any deploy started after 18:30
+  // UTC but before local midnight gets a compatibility_date one day ahead
+  // of Cloudflare's own UTC-based validation, which the API then rejects
+  // outright ("Can't set compatibility date in the future"), as happened
+  // 2026-08-05 ~19:00 UTC / 2026-08-06 00:30 IST. Bump this forward
+  // periodically to pick up newer Workers runtime behavior; it does not
+  // need to track "today" to keep working.
+  "compatibility_date": "2026-08-01",
+
   // Custom Domain (not a route pattern) -- Cloudflare provisions the DNS
   // record and TLS cert for this hostname automatically on deploy, since
   // wystone.tech's zone already lives in this Cloudflare account (see
