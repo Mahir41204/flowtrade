@@ -31,7 +31,15 @@ import { Toaster } from "@/components/ui/sonner";
 const BOOT_RECOVERY_SCRIPT = `(function(){
   var KEY = "rf-boot-recovery";
   function hasVisibleContent(){
-    return !!(document.body && document.body.textContent && document.body.textContent.trim().length > 0);
+    // innerText, NOT textContent: textContent concatenates every descendant
+    // text node including <script> bodies, so on the real deployed edge --
+    // which injects its own bot-detection <script> into every response --
+    // this was true even on a totally blank page, and the watchdog below
+    // never fired at all. innerText is layout-aware and reflects only what
+    // a person actually sees, the same way a screen reader or Ctrl+A would.
+    if (!document.body) return false;
+    var text = "innerText" in document.body ? document.body.innerText : document.body.textContent;
+    return !!(text && text.trim().length > 0);
   }
   function recover(){
     if (hasVisibleContent()) return;
