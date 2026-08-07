@@ -104,11 +104,18 @@ func (h *TradeHandler) GetStats(c *gin.Context) {
 			stats.Losses++
 			stats.GrossLoss += t.PnL
 		}
-		key := t.ExecutedAt.Format("2006-01")
-		monthlyPnl[key] += t.PnL
-		if !seenMonth[key] {
-			seenMonth[key] = true
-			monthOrder = append(monthOrder, key)
+		// Only sells realize P/L (see doc comment above) -- bucketing every
+		// trade meant a month with nothing but opening buys still produced a
+		// {month, pnl: 0} entry, which passed the frontend's "any months at
+		// all?" check and rendered a bar chart full of invisible zero-height
+		// bars instead of the "no realized trades yet" empty state.
+		if t.Side == "sell" {
+			key := t.ExecutedAt.Format("2006-01")
+			monthlyPnl[key] += t.PnL
+			if !seenMonth[key] {
+				seenMonth[key] = true
+				monthOrder = append(monthOrder, key)
+			}
 		}
 	}
 	if stats.Wins+stats.Losses > 0 {
