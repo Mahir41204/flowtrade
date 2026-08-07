@@ -52,6 +52,7 @@ const (
 	ActionPortfolioDeposit       = "portfolio.deposit"
 	ActionAutomationDelete       = "automation.delete"
 	ActionAutomationStatus       = "automation.status.update"
+	ActionAutomationRealize      = "automation.realize"
 	ActionBrokerDisconnect       = "broker.disconnect"
 	ActionAuthLogoutAll          = "auth.logout_all_sessions"
 	ActionAuthEmailVerified      = "auth.email.verified"

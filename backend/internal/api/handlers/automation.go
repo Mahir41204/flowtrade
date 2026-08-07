@@ -2,11 +2,13 @@ package handlers
 
 import (
 	"encoding/json"
+	"errors"
 	"flowtrade/internal/audit"
 	"flowtrade/internal/broker"
 	"flowtrade/internal/database"
 	"flowtrade/internal/engine"
 	"flowtrade/internal/ledger"
+	"flowtrade/internal/livemarket"
 	"flowtrade/internal/marketdata"
 	"flowtrade/internal/models"
 	"flowtrade/internal/notify"
@@ -740,4 +742,280 @@ func (h *AutomationHandler) Delete(c *gin.Context) {
 	})
 
 	c.JSON(http.StatusOK, gin.H{"success": true})
+}
+
+// AutomationHeldPosition is one symbol an automation's own trade history
+// shows it still holds (see risk.HeldLots), marked to the latest available
+// price.
+type AutomationHeldPosition struct {
+	Symbol        string  `json:"symbol"`
+	Qty           float64 `json:"qty"`
+	AvgBuyPrice   float64 `json:"avg_buy_price"`
+	CurrentPrice  float64 `json:"current_price"`
+	UnrealizedPnL float64 `json:"unrealized_pnl"`
+}
+
+// AutomationPnL is one automation's performance, computed fresh on every
+// request rather than stored anywhere. RealizedPnL sums Trade.PnL for trades
+// tagged with this automation's ID -- populated only on a closing sell (see
+// TradeHandler.GetStats' doc comment). UnrealizedPnL marks the automation's
+// own reconstructed open book (risk.HeldLots -- positions are shared per
+// (portfolio, symbol) rather than segregated per automation, so this is the
+// only way to attribute an open position back to the strategy that opened
+// it) to the latest available price.
+type AutomationPnL struct {
+	AutomationID    uuid.UUID                `json:"automation_id"`
+	RealizedPnL     float64                  `json:"realized_pnl"`
+	UnrealizedPnL   float64                  `json:"unrealized_pnl"`
+	TotalPnL        float64                  `json:"total_pnl"`
+	DeployedCapital float64                  `json:"deployed_capital"`
+	Positions       []AutomationHeldPosition `json:"positions"`
+}
+
+// GetPnL returns realized + unrealized P&L for every one of the caller's own
+// automations (optionally scoped to one ?mode=paper|live_sim|live), broken
+// down to the individual positions behind the unrealized figure. Without
+// this, a user could only ever see capital ALLOCATED to a strategy -- not
+// whether it's actually making or losing money -- short of manually
+// cross-referencing the trade history themselves.
+func (h *AutomationHandler) GetPnL(c *gin.Context) {
+	userIDVal, _ := c.Get("user_id")
+	userID := userIDVal.(uuid.UUID)
+
+	query := database.DB.Where("user_id = ?", userID)
+	if mode := c.Query("mode"); mode != "" {
+		query = query.Where("mode = ?", mode)
+	}
+	var automations []models.Automation
+	if err := query.Find(&automations).Error; err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to fetch automations"})
+		return
+	}
+
+	type realizedRow struct {
+		AutomationID uuid.UUID
+		Sum          float64
+	}
+	var realizedRows []realizedRow
+	database.DB.Model(&models.Trade{}).
+		Select("automation_id, SUM(pn_l) AS sum").
+		Where("user_id = ? AND automation_id IS NOT NULL", userID).
+		Group("automation_id").
+		Scan(&realizedRows)
+	realizedByAutomation := make(map[uuid.UUID]float64, len(realizedRows))
+	for _, r := range realizedRows {
+		realizedByAutomation[r.AutomationID] = r.Sum
+	}
+
+	// One HeldLots reconstruction per automation (small N -- a user's own
+	// deployments), then a single batched quote fetch across every symbol any
+	// of them hold, rather than a price lookup per symbol per automation.
+	lotsByAutomation := make(map[uuid.UUID]map[string]risk.HeldLot, len(automations))
+	symbolSet := map[string]bool{}
+	for _, a := range automations {
+		lots := risk.HeldLots(a.ID)
+		lotsByAutomation[a.ID] = lots
+		for symbol := range lots {
+			symbolSet[symbol] = true
+		}
+	}
+	symbols := make([]string, 0, len(symbolSet))
+	for s := range symbolSet {
+		symbols = append(symbols, s)
+	}
+	quotes := map[string]livemarket.Quote{}
+	if len(symbols) > 0 {
+		if q, err := livemarket.Svc.Quotes(c.Request.Context(), symbols); err == nil {
+			quotes = q
+		}
+		// A quote-fetch error is not fatal: positions still render, marked at
+		// cost (unrealized 0 for that leg) rather than failing the whole
+		// response -- same "unknown, not assumed worthless" stance ledger.go
+		// takes when it can't price a symbol.
+	}
+
+	out := make([]AutomationPnL, 0, len(automations))
+	for _, a := range automations {
+		lots := lotsByAutomation[a.ID]
+		positions := make([]AutomationHeldPosition, 0, len(lots))
+		var unrealized, deployed float64
+		for symbol, lot := range lots {
+			price := lot.AvgBuyPrice
+			if q, ok := quotes[symbol]; ok && q.Price > 0 {
+				price = q.Price
+			}
+			u := (price - lot.AvgBuyPrice) * lot.Qty
+			unrealized += u
+			deployed += lot.CostBasis()
+			positions = append(positions, AutomationHeldPosition{
+				Symbol: symbol, Qty: lot.Qty, AvgBuyPrice: lot.AvgBuyPrice,
+				CurrentPrice: price, UnrealizedPnL: u,
+			})
+		}
+		sort.Slice(positions, func(i, j int) bool { return positions[i].Symbol < positions[j].Symbol })
+		realized := realizedByAutomation[a.ID]
+		out = append(out, AutomationPnL{
+			AutomationID: a.ID, RealizedPnL: realized, UnrealizedPnL: unrealized,
+			TotalPnL: realized + unrealized, DeployedCapital: deployed, Positions: positions,
+		})
+	}
+
+	c.JSON(http.StatusOK, out)
+}
+
+type RealizeProfitRequest struct {
+	Symbol string  `json:"symbol" binding:"required"`
+	Qty    float64 `json:"qty" binding:"required,gt=0"`
+	// IdempotencyKey: see PlaceManualTradeRequest's doc comment -- same
+	// retry-safety reasoning applies to every order-creation path.
+	IdempotencyKey *string `json:"idempotency_key"`
+}
+
+// RealizeProfit lets a user crystallize some or all of an automation's own
+// attributed P&L into general wallet cash, on their own schedule rather than
+// waiting for the strategy's next sell signal.
+//
+// Mechanically this IS a sell -- it goes through the exact same
+// ledger.ApplyFill every other fill in this app uses, since that is the only
+// safe way to move Position.Qty/Portfolio.Cash (see internal/ledger's
+// package doc comment). What makes it a "realize" rather than an ordinary
+// manual sell is that the resulting Trade is tagged with THIS automation's
+// ID and its PnL is attributed against the automation's own average buy
+// price (risk.HeldLots), not the shared position's blended AvgCost --
+// mirroring engine.attributedRealizedPnL. That tag is what makes
+// risk.DeployedCapital correctly stop counting these shares as still
+// committed to the strategy the instant this fill lands: since
+// Portfolio.Cash is already one undivided pool per (user, mode) -- there is
+// no separate per-automation cash account to move money into -- that IS
+// "goes to the wallet instead of the strategy": the freed-up capital simply
+// stops being attributed to this automation's allocation and becomes
+// ordinary available cash.
+//
+// Scoped to the automation's own reconstructed holding (risk.HeldLots), not
+// the shared position: a request can never realize more than THIS automation
+// is attributed to hold, even if the same symbol is also held by another of
+// the user's automations. ledger.ApplyFill's own insufficient-position check
+// is the backstop if that attribution has ever drifted from the real shared
+// position (e.g. an earlier unattributed manual sell of the same symbol).
+func (h *AutomationHandler) RealizeProfit(c *gin.Context) {
+	userIDVal, _ := c.Get("user_id")
+	userID := userIDVal.(uuid.UUID)
+	id := c.Param("id")
+
+	var auto models.Automation
+	if err := database.DB.Preload("Strategy").Where("id = ? AND user_id = ?", id, userID).First(&auto).Error; err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "automation not found"})
+		return
+	}
+	if auto.Mode == "live" {
+		c.JSON(http.StatusBadRequest, gin.H{
+			"error": "Manual profit realization isn't available for live automations -- real positions are only ever closed at your broker, never simulated locally.",
+		})
+		return
+	}
+
+	var req RealizeProfitRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	if req.Qty != risk.RoundBuyQty(req.Qty) {
+		c.JSON(http.StatusBadRequest, gin.H{
+			"error": fmt.Sprintf("Quantity must be a whole number of shares -- NSE cash equity cannot trade %.4f units", req.Qty),
+		})
+		return
+	}
+
+	if blocked, reason := risk.CheckKillSwitch(loadRiskSettingsFor(userID)); blocked {
+		c.JSON(http.StatusForbidden, gin.H{"error": reason})
+		return
+	}
+
+	lot, held := risk.HeldLots(auto.ID)[req.Symbol]
+	if !held || lot.Qty <= 0 {
+		c.JSON(http.StatusUnprocessableEntity, gin.H{"error": fmt.Sprintf("This automation doesn't currently hold %s", req.Symbol)})
+		return
+	}
+	if req.Qty > lot.Qty+1e-9 {
+		c.JSON(http.StatusUnprocessableEntity, gin.H{
+			"error": fmt.Sprintf("Only %.4f share(s) of %s are attributed to this automation", lot.Qty, req.Symbol),
+		})
+		return
+	}
+
+	marketPrice, hasPrice := executionPrice(req.Symbol)
+	if !hasPrice {
+		c.JSON(http.StatusServiceUnavailable, gin.H{
+			"error": "No real market data for this symbol yet -- FlowTrade will not fill an order at a simulated price. Try again once the feed has caught up.",
+		})
+		return
+	}
+
+	idemKey := resolveIdempotencyKey(userID, req.IdempotencyKey)
+
+	order := models.Order{
+		ID: uuid.New(), UserID: userID, AutomationID: &auto.ID, Mode: auto.Mode,
+		Symbol: req.Symbol, Side: "sell", OrderType: "market", Qty: req.Qty,
+		Status: "filled", Purpose: "manual_realize",
+		Reason:         "User manually realized profit into wallet cash",
+		RiskEval:       "{}",
+		IdempotencyKey: idemKey,
+	}
+	createResult := database.DB.Clauses(clause.OnConflict{DoNothing: true}).Create(&order)
+	if createResult.Error != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to create order"})
+		return
+	}
+	if createResult.RowsAffected == 0 {
+		existing, found := findOrderByIdemKey(userID, idemKey)
+		if !found {
+			c.JSON(http.StatusConflict, gin.H{"error": "this order could not be recorded; nothing was realized"})
+			return
+		}
+		var existingTrade models.Trade
+		database.DB.Where("order_id = ?", existing.ID).First(&existingTrade)
+		c.JSON(http.StatusOK, gin.H{"order": existing, "trade": existingTrade, "duplicate": true})
+		return
+	}
+
+	fill, err := ledger.ApplyFill(ledger.Fill{
+		UserID: userID, Mode: auto.Mode, Symbol: req.Symbol,
+		Side: "sell", Qty: req.Qty, Price: marketPrice, PriceOf: storedPriceLookup,
+	})
+	if err != nil {
+		database.DB.Model(&models.Order{}).Where("id = ?", order.ID).
+			Updates(map[string]any{"status": "rejected", "reason": err.Error()})
+		status := http.StatusUnprocessableEntity
+		if !errors.Is(err, ledger.ErrInsufficientCash) && !errors.Is(err, ledger.ErrInsufficientPosition) {
+			status = http.StatusInternalServerError
+		}
+		c.JSON(status, gin.H{"error": err.Error()})
+		return
+	}
+
+	// Attributed to THIS automation's own average buy price, not the shared
+	// position's blended AvgCost -- see this function's doc comment.
+	pnl := (marketPrice - lot.AvgBuyPrice) * req.Qty
+
+	trade := models.Trade{
+		ID: uuid.New(), UserID: userID, OrderID: &order.ID, AutomationID: &auto.ID, Mode: auto.Mode,
+		Symbol: req.Symbol, Side: "sell", Qty: req.Qty,
+		Price: marketPrice, IntendedPrice: marketPrice, PriceSource: engine.PriceSourceStoredBar,
+		PnL:         pnl,
+		Explanation: `{"source":"manual_realize","reason":"User manually realized profit into wallet cash"}`,
+	}
+	database.DB.Create(&trade)
+
+	audit.Record(c, audit.Entry{
+		Action: audit.ActionAutomationRealize, TargetType: "automation", TargetID: auto.ID.String(),
+		Summary: fmt.Sprintf("realized %.0f %s @ Rs.%.2f -> wallet (Rs.%.2f)", req.Qty, req.Symbol, marketPrice, pnl),
+		After:   map[string]any{"symbol": req.Symbol, "qty": req.Qty, "price": marketPrice, "realized_pnl": pnl},
+	})
+	notify.Create(userID, "trade_executed",
+		fmt.Sprintf("Realized %.0f %s @ Rs.%.2f -- moved to wallet cash", req.Qty, req.Symbol, marketPrice),
+		fmt.Sprintf("%s -- manual profit realization, Rs.%.2f", auto.Strategy.Name, pnl), "")
+
+	c.JSON(http.StatusCreated, gin.H{
+		"order": order, "trade": trade, "portfolio": fill.Portfolio, "realized_pnl": pnl,
+	})
 }

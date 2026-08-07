@@ -7,6 +7,7 @@ import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
 import { Button } from "@/components/ui/button";
 import { usePromptDialog, PromptDialog } from "@/components/rf/admin/prompt-dialog";
 import { AutomationsTab } from "@/components/rf/admin/automations-tab";
+import { StrategiesTab } from "@/components/rf/admin/strategies-tab";
 import { TradesTab } from "@/components/rf/admin/trades-tab";
 import { BrokerHealthTab } from "@/components/rf/admin/brokers-tab";
 import { RiskEventsTab } from "@/components/rf/admin/risk-events-tab";
@@ -158,6 +159,7 @@ function Admin() {
         <Tabs defaultValue="automations" className="w-full">
           <TabsList>
             <TabsTrigger value="automations">Automations</TabsTrigger>
+            <TabsTrigger value="strategies">Strategies</TabsTrigger>
             <TabsTrigger value="trades">Trades</TabsTrigger>
             <TabsTrigger value="brokers">Broker health</TabsTrigger>
             <TabsTrigger value="risk">Risk events</TabsTrigger>
@@ -175,6 +177,9 @@ function Admin() {
           </TabsList>
           <TabsContent value="automations" className="mt-4 rounded-xl border border-border bg-card">
             <AutomationsTab automations={automations} />
+          </TabsContent>
+          <TabsContent value="strategies" className="mt-4 rounded-xl border border-border bg-card">
+            <StrategiesTab />
           </TabsContent>
           <TabsContent value="trades" className="mt-4 rounded-xl border border-border bg-card">
             <TradesTab trades={trades} />

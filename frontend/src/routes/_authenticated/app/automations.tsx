@@ -3,13 +3,23 @@ import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { automationsApi } from "@/lib/api/resources";
 import { ApiError } from "@/lib/api/http";
-import type { Automation } from "@/lib/api/types";
+import type { Automation, AutomationHeldPosition, AutomationPnL } from "@/lib/api/types";
 import { useAuthUser } from "@/lib/use-auth";
 import { PageBody, PageHeader, Section, Empty } from "@/components/rf/primitives";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { AlertTriangle, Bot, Pause, Play, ShieldAlert, Square, Trash2, Wallet } from "lucide-react";
-import { inr, relTime, dateTime } from "@/lib/format";
+import {
+  AlertTriangle,
+  Bot,
+  Coins,
+  Pause,
+  Play,
+  ShieldAlert,
+  Square,
+  Trash2,
+  Wallet,
+} from "lucide-react";
+import { inr, pct, relTime, dateTime } from "@/lib/format";
 import { toast } from "sonner";
 
 export const Route = createFileRoute("/_authenticated/app/automations")({
@@ -29,12 +39,54 @@ function Automations() {
   const [busyId, setBusyId] = useState<string | null>(null);
   const [capitalEdit, setCapitalEdit] = useState<Record<string, number>>({});
   const [confirmStop, setConfirmStop] = useState<Automation | null>(null);
+  const [realizeTarget, setRealizeTarget] = useState<{
+    automation: Automation;
+    position: AutomationHeldPosition;
+  } | null>(null);
+  const [realizeQty, setRealizeQty] = useState(0);
+  const [realizing, setRealizing] = useState(false);
 
   const { data: automations } = useQuery({
     queryKey: ["all-automations", user?.id],
     queryFn: () => automationsApi.list(),
     enabled: !!user,
   });
+  // Realized + unrealized P&L per automation, refreshed on its own interval
+  // since it marks open positions to the live price -- see
+  // handlers.AutomationHandler.GetPnL.
+  const { data: pnlList } = useQuery({
+    queryKey: ["automations-pnl", user?.id],
+    queryFn: () => automationsApi.pnl(),
+    enabled: !!user,
+    refetchInterval: 30_000,
+  });
+  const pnlByAutomation = new Map<string, AutomationPnL>((pnlList ?? []).map((p) => [p.automation_id, p]));
+
+  function openRealize(a: Automation, position: AutomationHeldPosition) {
+    setRealizeTarget({ automation: a, position });
+    setRealizeQty(position.qty);
+  }
+
+  async function confirmRealize() {
+    if (!realizeTarget) return;
+    const { automation, position } = realizeTarget;
+    setRealizing(true);
+    try {
+      const result = await automationsApi.realize(automation.id, {
+        symbol: position.symbol,
+        qty: realizeQty,
+      });
+      qc.invalidateQueries();
+      toast.success(
+        `Realized ${inr(result.realized_pnl, { sign: true })} from ${position.symbol} — moved to wallet cash`,
+      );
+      setRealizeTarget(null);
+    } catch (err) {
+      toast.error(err instanceof ApiError ? err.message : "Failed to realize profit");
+    } finally {
+      setRealizing(false);
+    }
+  }
 
   async function updateStatus(
     a: Automation,
@@ -234,6 +286,87 @@ function Automations() {
                       </p>
                     )}
 
+                    {/* Realized vs unrealized: what this strategy has already
+                        locked in versus what it's still sitting on. Neither
+                        figure alone answers "is this working" -- a big
+                        unrealized gain can evaporate before it's ever sold. */}
+                    {(() => {
+                      const p = pnlByAutomation.get(a.id);
+                      if (!p) return null;
+                      return (
+                        <div className="border-t border-border pt-3">
+                          <div className="grid grid-cols-3 gap-3 text-center sm:grid-cols-3">
+                            <div>
+                              <p className="text-[10px] uppercase text-muted-foreground">Realized</p>
+                              <p
+                                className={`num text-sm font-medium ${p.realized_pnl >= 0 ? "text-success" : "text-destructive"}`}
+                              >
+                                {inr(p.realized_pnl, { sign: true })}
+                              </p>
+                            </div>
+                            <div>
+                              <p className="text-[10px] uppercase text-muted-foreground">Unrealized</p>
+                              <p
+                                className={`num text-sm font-medium ${p.unrealized_pnl >= 0 ? "text-success" : "text-destructive"}`}
+                              >
+                                {inr(p.unrealized_pnl, { sign: true })}
+                              </p>
+                            </div>
+                            <div>
+                              <p className="text-[10px] uppercase text-muted-foreground">Total P/L</p>
+                              <p
+                                className={`num text-sm font-medium ${p.total_pnl >= 0 ? "text-success" : "text-destructive"}`}
+                              >
+                                {inr(p.total_pnl, { sign: true })}
+                              </p>
+                            </div>
+                          </div>
+
+                          {p.positions.length > 0 && (
+                            <div className="mt-3 space-y-1.5">
+                              {p.positions.map((pos) => {
+                                const gainPct =
+                                  pos.avg_buy_price > 0
+                                    ? ((pos.current_price - pos.avg_buy_price) / pos.avg_buy_price) * 100
+                                    : 0;
+                                return (
+                                  <div
+                                    key={pos.symbol}
+                                    className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-surface-2 px-3 py-2 text-xs"
+                                  >
+                                    <div>
+                                      <span className="font-medium">{pos.symbol}</span>{" "}
+                                      <span className="num text-muted-foreground">
+                                        {pos.qty} @ {inr(pos.avg_buy_price)}
+                                      </span>
+                                    </div>
+                                    <div className="flex items-center gap-3">
+                                      <span
+                                        className={`num ${pos.unrealized_pnl >= 0 ? "text-success" : "text-destructive"}`}
+                                      >
+                                        {inr(pos.unrealized_pnl, { sign: true })} ({pct(gainPct, 1)})
+                                      </span>
+                                      {a.mode !== "live" && (
+                                        <Button
+                                          size="sm"
+                                          variant="outline"
+                                          className="h-7 px-2 text-xs"
+                                          onClick={() => openRealize(a, pos)}
+                                        >
+                                          <Coins className="mr-1 h-3 w-3" />
+                                          Realize
+                                        </Button>
+                                      )}
+                                    </div>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })()}
+
                     {a.status !== "stopped" && (
                       <div className="flex flex-wrap items-end gap-2 border-t border-border pt-3">
                         <div>
@@ -324,6 +457,74 @@ function Automations() {
                 onClick={() => updateStatus(confirmStop, "stopped", true)}
               >
                 Stop and close positions
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Realizing sells some or all of THIS automation's own attributed
+          holding at market and moves the proceeds to wallet cash -- it does
+          not go back into this strategy's allocation, unlike its own sell
+          signals. See AutomationHandler.RealizeProfit's doc comment. */}
+      {realizeTarget && (
+        <div className="fixed inset-0 z-50 grid place-items-center bg-black/60 p-4">
+          <div className="w-full max-w-md rounded-xl border border-border bg-card p-6">
+            <h2 className="text-lg font-medium">
+              Realize {realizeTarget.position.symbol} profit
+            </h2>
+            <p className="mt-2 text-sm text-muted-foreground">
+              Sells at market and moves the proceeds to your wallet cash — not back into{" "}
+              {realizeTarget.automation.strategies?.name}'s allocation. The freed capital stops
+              counting as deployed for this automation.
+            </p>
+            <div className="mt-4">
+              <label className="text-xs text-muted-foreground">
+                Quantity — up to {realizeTarget.position.qty} attributed to this automation
+              </label>
+              <Input
+                type="number"
+                min={1}
+                max={realizeTarget.position.qty}
+                step={1}
+                value={realizeQty}
+                onChange={(e) => setRealizeQty(Number(e.target.value))}
+                className="mt-1"
+              />
+              <p className="num mt-2 text-sm text-muted-foreground">
+                At {inr(realizeTarget.position.current_price)}/share, roughly{" "}
+                <span
+                  className={
+                    (realizeTarget.position.current_price - realizeTarget.position.avg_buy_price) *
+                      realizeQty >=
+                    0
+                      ? "text-success"
+                      : "text-destructive"
+                  }
+                >
+                  {inr(
+                    (realizeTarget.position.current_price - realizeTarget.position.avg_buy_price) *
+                      realizeQty,
+                    { sign: true },
+                  )}
+                </span>{" "}
+                moves to your wallet.
+              </p>
+            </div>
+            <div className="mt-5 flex justify-end gap-2">
+              <Button variant="ghost" size="sm" onClick={() => setRealizeTarget(null)}>
+                Cancel
+              </Button>
+              <Button
+                size="sm"
+                className="gradient-primary text-primary-foreground"
+                disabled={
+                  realizing || realizeQty <= 0 || realizeQty > realizeTarget.position.qty
+                }
+                onClick={confirmRealize}
+              >
+                <Coins className="mr-1 h-3.5 w-3.5" />
+                Realize to wallet
               </Button>
             </div>
           </div>

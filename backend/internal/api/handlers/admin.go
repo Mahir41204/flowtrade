@@ -5,6 +5,7 @@ import (
 	"flowtrade/internal/backtest"
 	"flowtrade/internal/config"
 	"flowtrade/internal/database"
+	"flowtrade/internal/livemarket"
 	"flowtrade/internal/models"
 	"flowtrade/internal/notify"
 	"flowtrade/internal/risk"
@@ -75,6 +76,118 @@ func (h *AdminHandler) GetTrades(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, trades)
+}
+
+// StrategyPnL is one marketplace strategy's aggregate performance across
+// EVERY user who has ever deployed it -- the admin view of how a strategy
+// actually performs in the hands of real users, as distinct from its own
+// backtest numbers (Strategy.Stats).
+type StrategyPnL struct {
+	StrategyID      uuid.UUID `json:"strategy_id"`
+	Name            string    `json:"name"`
+	NumUsers        int       `json:"num_users"`
+	NumAutomations  int       `json:"num_automations"`
+	NumRunning      int       `json:"num_running"`
+	TotalCapital    float64   `json:"total_capital"`
+	DeployedCapital float64   `json:"deployed_capital"`
+	RealizedPnL     float64   `json:"realized_pnl"`
+	UnrealizedPnL   float64   `json:"unrealized_pnl"`
+	TotalPnL        float64   `json:"total_pnl"`
+}
+
+// GetStrategyPnL aggregates realized + unrealized P&L, deployed capital, and
+// adoption stats for every marketplace strategy, combined across every user
+// who has ever deployed it -- admin-only. Same building blocks
+// AutomationHandler.GetPnL uses per-user (Trade.PnL grouped by
+// automation_id for the realized leg, risk.HeldLots marked to market for the
+// unrealized one), just aggregated across every automation on the platform
+// and grouped by strategy_id instead of scoped to one caller.
+func (h *AdminHandler) GetStrategyPnL(c *gin.Context) {
+	var strategies []models.Strategy
+	if err := database.DB.Order("name asc").Find(&strategies).Error; err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to fetch strategies"})
+		return
+	}
+
+	var automations []models.Automation
+	if err := database.DB.Find(&automations).Error; err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to fetch automations"})
+		return
+	}
+	automationsByStrategy := map[uuid.UUID][]models.Automation{}
+	for _, a := range automations {
+		automationsByStrategy[a.StrategyID] = append(automationsByStrategy[a.StrategyID], a)
+	}
+
+	type realizedRow struct {
+		AutomationID uuid.UUID
+		Sum          float64
+	}
+	var realizedRows []realizedRow
+	database.DB.Model(&models.Trade{}).
+		Select("automation_id, SUM(pn_l) AS sum").
+		Where("automation_id IS NOT NULL").
+		Group("automation_id").
+		Scan(&realizedRows)
+	realizedByAutomation := make(map[uuid.UUID]float64, len(realizedRows))
+	for _, r := range realizedRows {
+		realizedByAutomation[r.AutomationID] = r.Sum
+	}
+
+	// One HeldLots reconstruction per automation across the whole platform,
+	// then a single batched quote fetch across every symbol any of them
+	// hold, rather than a price lookup per symbol per automation.
+	lotsByAutomation := make(map[uuid.UUID]map[string]risk.HeldLot, len(automations))
+	symbolSet := map[string]bool{}
+	for _, a := range automations {
+		lots := risk.HeldLots(a.ID)
+		lotsByAutomation[a.ID] = lots
+		for symbol := range lots {
+			symbolSet[symbol] = true
+		}
+	}
+	symbols := make([]string, 0, len(symbolSet))
+	for s := range symbolSet {
+		symbols = append(symbols, s)
+	}
+	quotes := map[string]livemarket.Quote{}
+	if len(symbols) > 0 {
+		if q, err := livemarket.Svc.Quotes(c.Request.Context(), symbols); err == nil {
+			quotes = q
+		}
+	}
+
+	out := make([]StrategyPnL, 0, len(strategies))
+	for _, s := range strategies {
+		autos := automationsByStrategy[s.ID]
+		userSet := map[uuid.UUID]bool{}
+		var totalCapital, deployedCapital, realized, unrealized float64
+		numRunning := 0
+		for _, a := range autos {
+			userSet[a.UserID] = true
+			totalCapital += a.Capital
+			if a.Status == models.AutomationRunning {
+				numRunning++
+			}
+			realized += realizedByAutomation[a.ID]
+			for symbol, lot := range lotsByAutomation[a.ID] {
+				price := lot.AvgBuyPrice
+				if q, ok := quotes[symbol]; ok && q.Price > 0 {
+					price = q.Price
+				}
+				unrealized += (price - lot.AvgBuyPrice) * lot.Qty
+				deployedCapital += lot.CostBasis()
+			}
+		}
+		out = append(out, StrategyPnL{
+			StrategyID: s.ID, Name: s.Name,
+			NumUsers: len(userSet), NumAutomations: len(autos), NumRunning: numRunning,
+			TotalCapital: totalCapital, DeployedCapital: deployedCapital,
+			RealizedPnL: realized, UnrealizedPnL: unrealized, TotalPnL: realized + unrealized,
+		})
+	}
+
+	c.JSON(http.StatusOK, out)
 }
 
 // GetBrokerConnections returns every broker connection across every user --

@@ -41,6 +41,8 @@ import type {
   UserRestriction,
   SEBIRegistration,
   AdminScopeSummary,
+  AutomationPnL,
+  StrategyPnL,
 } from "./types";
 
 /** Safely parse a field the Go API sends as a raw JSON string (jsonb columns are typed `string` in Go). */
@@ -469,6 +471,25 @@ export const automationsApi = {
     }).then(mapAutomation),
   remove: (id: string) =>
     apiRequest<{ success: boolean }>(`/api/automations/${id}`, { method: "DELETE" }),
+  /** Realized + unrealized P&L for every one of the caller's own automations
+   * -- see handlers.AutomationHandler.GetPnL. Optional mode filter. */
+  pnl: (mode?: string) => apiRequest<AutomationPnL[]>("/api/automations/pnl", { query: { mode } }),
+  /**
+   * Crystallize some or all of an automation's own attributed profit into
+   * wallet cash, on the user's own schedule rather than waiting for the
+   * strategy's next sell signal -- see AutomationHandler.RealizeProfit's doc
+   * comment for why the proceeds count as "no longer this automation's
+   * capital" the instant the fill lands, even though there's only ever one
+   * shared cash pool per (user, mode).
+   */
+  realize: (
+    id: string,
+    input: { symbol: string; qty: number; idempotency_key?: string },
+  ) =>
+    apiRequest<{ order: Order; trade: Trade; portfolio: Portfolio; realized_pnl: number }>(
+      `/api/automations/${id}/realize`,
+      { method: "POST", body: input },
+    ),
 };
 
 export const tradesApi = {
@@ -518,6 +539,11 @@ export const adminApi = {
     ).map(mapAutomation),
   trades: async (userId?: string) =>
     (await apiRequest<Trade[]>("/api/admin/trades", { query: { user_id: userId } })).map(mapTrade),
+  /** Realized + unrealized P&L combined across every user who has ever
+   * deployed each marketplace strategy -- see AdminHandler.GetStrategyPnL.
+   * Deliberately hits /admin/strategy-pnl, not /admin/strategies/pnl -- see
+   * that route's own comment in routes.go for why. */
+  strategyPnL: () => apiRequest<StrategyPnL[]>("/api/admin/strategy-pnl"),
   brokers: async (userId?: string) =>
     (
       await apiRequest<BrokerConnection[]>("/api/admin/brokers", { query: { user_id: userId } })

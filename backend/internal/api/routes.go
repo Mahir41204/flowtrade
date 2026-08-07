@@ -164,12 +164,20 @@ func SetupRoutes(r *gin.Engine) {
 			// Automations
 			automationHandler := &handlers.AutomationHandler{}
 			protected.GET("/automations", automationHandler.GetAll)
+			// Realized + unrealized P&L per automation -- see
+			// AutomationHandler.GetPnL. A literal path, not /automations/:id,
+			// so it never collides with the :id routes below.
+			protected.GET("/automations/pnl", automationHandler.GetPnL)
 			protected.POST("/automations", automationHandler.Create)
 			protected.PATCH("/automations/:id/status", automationHandler.UpdateStatus)
 			// Capital was fixed at deploy time with no way to change it, which
 			// made any capital-exhaustion state a dead end -- see
 			// AutomationHandler.UpdateCapital.
 			protected.PATCH("/automations/:id/capital", automationHandler.UpdateCapital)
+			// Lets a user crystallize an automation's own attributed P&L into
+			// wallet cash on their own schedule -- see
+			// AutomationHandler.RealizeProfit's doc comment.
+			protected.POST("/automations/:id/realize", automationHandler.RealizeProfit)
 			protected.DELETE("/automations/:id", automationHandler.Delete)
 
 			// Trades
@@ -259,6 +267,11 @@ func SetupRoutes(r *gin.Engine) {
 				// FlattenHandler.FlattenAll below unreachable from the UI.
 				adminGroup.GET("/users", anyAdminScope, adminHandler.SearchUsers)
 				adminGroup.GET("/automations", anyAdminScope, adminHandler.GetAutomations)
+				// Realized + unrealized P&L combined across every user who has
+				// deployed each strategy -- see AdminHandler.GetStrategyPnL.
+				// Deliberately NOT /strategies/pnl: that collides with the
+				// /strategies/:id/... wildcard routes below in Gin's route tree.
+				adminGroup.GET("/strategy-pnl", anyAdminScope, adminHandler.GetStrategyPnL)
 				adminGroup.GET("/trades", anyAdminScope, adminHandler.GetTrades)
 				adminGroup.GET("/brokers", anyAdminScope, adminHandler.GetBrokerConnections)
 				adminGroup.GET("/risk-events", anyAdminScope, adminHandler.GetRiskEvents)

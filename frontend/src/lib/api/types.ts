@@ -349,6 +349,42 @@ export interface Automation {
   strategies: Strategy;
 }
 
+/** One symbol an automation's own trade history shows it still holds,
+ * marked to the latest available price -- see handlers.AutomationHandler.GetPnL. */
+export interface AutomationHeldPosition {
+  symbol: string;
+  qty: number;
+  avg_buy_price: number;
+  current_price: number;
+  unrealized_pnl: number;
+}
+
+/** Realized + unrealized P&L for one automation, computed fresh server-side
+ * on every request -- see handlers.AutomationHandler.GetPnL. */
+export interface AutomationPnL {
+  automation_id: string;
+  realized_pnl: number;
+  unrealized_pnl: number;
+  total_pnl: number;
+  deployed_capital: number;
+  positions: AutomationHeldPosition[];
+}
+
+/** One marketplace strategy's aggregate performance across every user who
+ * has ever deployed it -- admin-only, see handlers.AdminHandler.GetStrategyPnL. */
+export interface StrategyPnL {
+  strategy_id: string;
+  name: string;
+  num_users: number;
+  num_automations: number;
+  num_running: number;
+  total_capital: number;
+  deployed_capital: number;
+  realized_pnl: number;
+  unrealized_pnl: number;
+  total_pnl: number;
+}
+
 export interface Order {
   id: string;
   user_id: string;
