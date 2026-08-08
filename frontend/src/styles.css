@@ -137,6 +137,56 @@
   letter-spacing: -0.01em;
 }
 
+/* A small dot traveling along a pipeline connector line -- used on the
+   landing page's how-it-works/engine sections to reinforce "watch it
+   work" with something that keeps moving after the one-shot scroll
+   reveal has already played. */
+@keyframes pipeline-flow-x {
+  0% {
+    left: 0%;
+    opacity: 0;
+  }
+  12% {
+    opacity: 1;
+  }
+  88% {
+    opacity: 1;
+  }
+  100% {
+    left: 100%;
+    opacity: 0;
+  }
+}
+@keyframes pipeline-flow-y {
+  0% {
+    top: 0%;
+    opacity: 0;
+  }
+  12% {
+    opacity: 1;
+  }
+  88% {
+    opacity: 1;
+  }
+  100% {
+    top: 100%;
+    opacity: 0;
+  }
+}
+@utility pipeline-pulse-x {
+  animation: pipeline-flow-x 2.6s ease-in-out infinite;
+}
+@utility pipeline-pulse-y {
+  animation: pipeline-flow-y 2.8s ease-in-out infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .pipeline-pulse-x,
+  .pipeline-pulse-y {
+    animation: none;
+    opacity: 0;
+  }
+}
+
 @layer base {
   html,
   body {

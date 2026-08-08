@@ -6,7 +6,6 @@ import {
   ArrowUpRight,
   Menu,
   Shield,
-  Sparkles,
   Square,
   X,
   Zap,
@@ -120,7 +119,10 @@ function Landing() {
             transition={{ duration: 0.6 }}
             className="mx-auto mb-6 inline-flex items-center gap-2 rounded-full border border-border bg-surface px-3 py-1 text-xs text-muted-foreground"
           >
-            <Sparkles className="h-3 w-3 text-primary" />
+            <span className="relative flex h-1.5 w-1.5">
+              <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-primary opacity-75 motion-reduce:hidden" />
+              <span className="relative inline-flex h-1.5 w-1.5 rounded-full bg-primary" />
+            </span>
             <span>Live-simulated engine · NSE India</span>
           </motion.div>
           <motion.h1
@@ -151,13 +153,14 @@ function Landing() {
             <Link
               to="/auth"
               search={{ mode: "signup" }}
-              className="inline-flex items-center gap-2 rounded-md gradient-primary px-6 py-3 text-sm font-medium text-primary-foreground shadow-lg shadow-primary/20"
+              className="group inline-flex items-center gap-2 rounded-md gradient-primary px-6 py-3 text-sm font-medium text-primary-foreground shadow-lg shadow-primary/20 transition-transform duration-200 motion-safe:hover:-translate-y-0.5 motion-safe:hover:shadow-xl motion-safe:hover:shadow-primary/30"
             >
-              Start paper trading free <ArrowRight className="h-4 w-4" />
+              Start paper trading free{" "}
+              <ArrowRight className="h-4 w-4 transition-transform duration-200 group-hover:translate-x-0.5" />
             </Link>
             <Link
               to="/auth"
-              className="inline-flex items-center gap-2 rounded-md border border-border bg-surface px-6 py-3 text-sm font-medium hover:bg-surface-2"
+              className="inline-flex items-center gap-2 rounded-md border border-border bg-surface px-6 py-3 text-sm font-medium transition-transform duration-200 hover:bg-surface-2 motion-safe:hover:-translate-y-0.5"
             >
               Sign in
             </Link>
@@ -239,7 +242,9 @@ function Landing() {
             variants={stagger}
             className="relative"
           >
-            <div className="absolute left-5 top-5 hidden h-px w-[calc(100%-2.5rem)] bg-border md:block" />
+            <div className="absolute left-5 top-5 hidden h-px w-[calc(100%-2.5rem)] bg-border md:block">
+              <span className="pipeline-pulse-x absolute -top-[3px] h-[7px] w-[7px] rounded-full bg-primary shadow-[0_0_8px_var(--color-primary)]" />
+            </div>
             <div className="grid gap-10 md:grid-cols-4 md:gap-6">
               {[
                 {
@@ -308,7 +313,9 @@ function Landing() {
             variants={stagger}
             className="relative rounded-2xl border border-border-strong bg-surface-2 p-6"
           >
-            <div className="absolute left-[2.75rem] top-8 bottom-8 w-px bg-border" />
+            <div className="absolute left-[2.75rem] top-8 bottom-8 w-px bg-border">
+              <span className="pipeline-pulse-y absolute -left-[3px] h-[7px] w-[7px] rounded-full bg-primary shadow-[0_0_8px_var(--color-primary)]" />
+            </div>
             {[
               { name: "Market Feed", body: "Real NSE bars, collected on a schedule" },
               { name: "Strategy Engine", body: "Evaluates every running automation each tick" },
@@ -392,7 +399,7 @@ function Landing() {
             ].map((s) => (
               <div
                 key={s.name}
-                className="rounded-lg border border-border bg-card p-5 pl-6"
+                className="rounded-lg border border-border bg-card p-5 pl-6 transition-all duration-200 hover:border-border-strong hover:bg-surface-2 motion-safe:hover:-translate-y-1 motion-safe:hover:shadow-lg"
                 style={{ borderLeft: `3px solid ${s.accent}` }}
               >
                 <p className="text-xs uppercase tracking-widest text-muted-foreground">{s.cat}</p>
@@ -408,9 +415,10 @@ function Landing() {
             <Link
               to="/auth"
               search={{ mode: "signup" }}
-              className="inline-flex items-center gap-2 rounded-md gradient-primary px-5 py-3 text-sm font-medium text-primary-foreground"
+              className="group inline-flex items-center gap-2 rounded-md gradient-primary px-5 py-3 text-sm font-medium text-primary-foreground transition-transform duration-200 motion-safe:hover:-translate-y-0.5"
             >
-              Explore all strategies <ArrowRight className="h-4 w-4" />
+              Explore all strategies{" "}
+              <ArrowRight className="h-4 w-4 transition-transform duration-200 group-hover:translate-x-0.5" />
             </Link>
           </div>
         </div>
@@ -460,8 +468,8 @@ function Landing() {
                   body: "Every trade has an explanation panel: rule triggered, market context, risk decision.",
                 },
               ].map((f) => (
-                <div key={f.title} className="p-6 md:p-8">
-                  <div className="mb-4 grid h-11 w-11 place-items-center rounded-full bg-primary/10 text-primary">
+                <div key={f.title} className="group p-6 transition-colors duration-200 hover:bg-surface/60 md:p-8">
+                  <div className="mb-4 grid h-11 w-11 place-items-center rounded-full bg-primary/10 text-primary transition-transform duration-200 motion-safe:group-hover:scale-110">
                     <f.icon className="h-5 w-5" />
                   </div>
                   <h3 className="text-lg font-medium">{f.title}</h3>
@@ -486,9 +494,10 @@ function Landing() {
           <Link
             to="/auth"
             search={{ mode: "signup" }}
-            className="mt-8 inline-flex items-center gap-2 rounded-md gradient-primary px-6 py-3 text-sm font-medium text-primary-foreground"
+            className="group mt-8 inline-flex items-center gap-2 rounded-md gradient-primary px-6 py-3 text-sm font-medium text-primary-foreground transition-transform duration-200 motion-safe:hover:-translate-y-0.5 motion-safe:hover:shadow-xl motion-safe:hover:shadow-primary/30"
           >
-            Create your account <ArrowRight className="h-4 w-4" />
+            Create your account{" "}
+            <ArrowRight className="h-4 w-4 transition-transform duration-200 group-hover:translate-x-0.5" />
           </Link>
         </div>
       </section>
