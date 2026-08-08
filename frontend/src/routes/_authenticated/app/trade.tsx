@@ -361,7 +361,10 @@ function ManualTrade() {
                       Reference index -- not individually tracked here, see below
                     </p>
                   ) : (
-                    <p className="mt-1 num text-3xl font-semibold">
+                    <p
+                      key={quote ? price.toFixed(2) : "--"}
+                      className="value-flash -mx-1 mt-1 num px-1 text-3xl font-semibold"
+                    >
                       {quote ? `₹${price.toFixed(2)}` : "--"}
                     </p>
                   )}

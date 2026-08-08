@@ -179,7 +179,12 @@ function Watchlist() {
                             <LivePriceSpark symbol={item.symbol} height={32} points={24} />
                           </div>
                           <div className="text-right">
-                            <p className="num font-medium">{q ? `₹${q.price.toFixed(2)}` : "—"}</p>
+                            <p
+                              key={q ? q.price.toFixed(2) : "—"}
+                              className="value-flash -mx-1 num px-1 font-medium"
+                            >
+                              {q ? `₹${q.price.toFixed(2)}` : "—"}
+                            </p>
                             {q && (
                               <p
                                 className={cn(

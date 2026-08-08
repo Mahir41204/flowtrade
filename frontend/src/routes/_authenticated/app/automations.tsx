@@ -60,7 +60,9 @@ function Automations() {
     enabled: !!user,
     refetchInterval: 30_000,
   });
-  const pnlByAutomation = new Map<string, AutomationPnL>((pnlList ?? []).map((p) => [p.automation_id, p]));
+  const pnlByAutomation = new Map<string, AutomationPnL>(
+    (pnlList ?? []).map((p) => [p.automation_id, p]),
+  );
 
   function openRealize(a: Automation, position: AutomationHeldPosition) {
     setRealizeTarget({ automation: a, position });
@@ -182,8 +184,12 @@ function Automations() {
                             · {inr(Number(a.capital))} · started {relTime(a.started_at)}
                           </p>
                           {a.symbols.length > 0 && (
-                            <p className="text-xs text-muted-foreground" title={a.symbols.join(", ")}>
-                              Own stock list ({a.symbols.length}): {a.symbols.slice(0, 6).join(", ")}
+                            <p
+                              className="text-xs text-muted-foreground"
+                              title={a.symbols.join(", ")}
+                            >
+                              Own stock list ({a.symbols.length}):{" "}
+                              {a.symbols.slice(0, 6).join(", ")}
                               {a.symbols.length > 6 ? ` +${a.symbols.length - 6} more` : ""}
                             </p>
                           )}
@@ -297,25 +303,34 @@ function Automations() {
                         <div className="border-t border-border pt-3">
                           <div className="grid grid-cols-3 gap-3 text-center sm:grid-cols-3">
                             <div>
-                              <p className="text-[10px] uppercase text-muted-foreground">Realized</p>
+                              <p className="text-[10px] uppercase text-muted-foreground">
+                                Realized
+                              </p>
                               <p
-                                className={`num text-sm font-medium ${p.realized_pnl >= 0 ? "text-success" : "text-destructive"}`}
+                                key={p.realized_pnl}
+                                className={`value-flash -mx-1 num px-1 text-sm font-medium ${p.realized_pnl >= 0 ? "text-success" : "text-destructive"}`}
                               >
                                 {inr(p.realized_pnl, { sign: true })}
                               </p>
                             </div>
                             <div>
-                              <p className="text-[10px] uppercase text-muted-foreground">Unrealized</p>
+                              <p className="text-[10px] uppercase text-muted-foreground">
+                                Unrealized
+                              </p>
                               <p
-                                className={`num text-sm font-medium ${p.unrealized_pnl >= 0 ? "text-success" : "text-destructive"}`}
+                                key={p.unrealized_pnl}
+                                className={`value-flash -mx-1 num px-1 text-sm font-medium ${p.unrealized_pnl >= 0 ? "text-success" : "text-destructive"}`}
                               >
                                 {inr(p.unrealized_pnl, { sign: true })}
                               </p>
                             </div>
                             <div>
-                              <p className="text-[10px] uppercase text-muted-foreground">Total P/L</p>
+                              <p className="text-[10px] uppercase text-muted-foreground">
+                                Total P/L
+                              </p>
                               <p
-                                className={`num text-sm font-medium ${p.total_pnl >= 0 ? "text-success" : "text-destructive"}`}
+                                key={p.total_pnl}
+                                className={`value-flash -mx-1 num px-1 text-sm font-medium ${p.total_pnl >= 0 ? "text-success" : "text-destructive"}`}
                               >
                                 {inr(p.total_pnl, { sign: true })}
                               </p>
@@ -327,7 +342,9 @@ function Automations() {
                               {p.positions.map((pos) => {
                                 const gainPct =
                                   pos.avg_buy_price > 0
-                                    ? ((pos.current_price - pos.avg_buy_price) / pos.avg_buy_price) * 100
+                                    ? ((pos.current_price - pos.avg_buy_price) /
+                                        pos.avg_buy_price) *
+                                      100
                                     : 0;
                                 return (
                                   <div
@@ -344,7 +361,8 @@ function Automations() {
                                       <span
                                         className={`num ${pos.unrealized_pnl >= 0 ? "text-success" : "text-destructive"}`}
                                       >
-                                        {inr(pos.unrealized_pnl, { sign: true })} ({pct(gainPct, 1)})
+                                        {inr(pos.unrealized_pnl, { sign: true })} ({pct(gainPct, 1)}
+                                        )
                                       </span>
                                       {a.mode !== "live" && (
                                         <Button
@@ -470,9 +488,7 @@ function Automations() {
       {realizeTarget && (
         <div className="fixed inset-0 z-50 grid place-items-center bg-black/60 p-4">
           <div className="w-full max-w-md rounded-xl border border-border bg-card p-6">
-            <h2 className="text-lg font-medium">
-              Realize {realizeTarget.position.symbol} profit
-            </h2>
+            <h2 className="text-lg font-medium">Realize {realizeTarget.position.symbol} profit</h2>
             <p className="mt-2 text-sm text-muted-foreground">
               Sells at market and moves the proceeds to your wallet cash — not back into{" "}
               {realizeTarget.automation.strategies?.name}'s allocation. The freed capital stops
@@ -518,9 +534,7 @@ function Automations() {
               <Button
                 size="sm"
                 className="gradient-primary text-primary-foreground"
-                disabled={
-                  realizing || realizeQty <= 0 || realizeQty > realizeTarget.position.qty
-                }
+                disabled={realizing || realizeQty <= 0 || realizeQty > realizeTarget.position.qty}
                 onClick={confirmRealize}
               >
                 <Coins className="mr-1 h-3.5 w-3.5" />

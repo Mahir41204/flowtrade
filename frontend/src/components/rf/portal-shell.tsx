@@ -121,7 +121,10 @@ function NavGroups({
                 />
                 <span className="relative z-10 flex-1">{item.label}</span>
                 {item.to === "/app/notifications" && unread > 0 && (
-                  <span className="num relative z-10 rounded-full bg-primary/20 px-2 py-0.5 text-[10px] text-primary">
+                  <span
+                    key={unread}
+                    className="value-flash-current num relative z-10 rounded-full bg-primary/20 px-2 py-0.5 text-[10px] text-primary"
+                  >
                     {unread}
                   </span>
                 )}
@@ -229,7 +232,10 @@ export function PortalShell() {
         <Link to="/app/notifications" className="relative">
           <Bell className="h-5 w-5" />
           {unread > 0 && (
-            <span className="absolute -right-1 -top-1 grid h-4 w-4 place-items-center rounded-full bg-primary text-[10px] text-primary-foreground">
+            <span
+              key={unread}
+              className="value-flash-current absolute -right-1 -top-1 grid h-4 w-4 place-items-center rounded-full bg-primary text-[10px] text-primary-foreground"
+            >
               {unread}
             </span>
           )}

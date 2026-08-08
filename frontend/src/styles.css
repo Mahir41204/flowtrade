@@ -205,8 +205,27 @@
   animation: value-flash 900ms ease-out;
   border-radius: 0.25rem;
 }
+
+/* Same idea, but tints from the element's own text color instead of a
+   fixed primary -- for a box whose color already carries meaning (e.g.
+   risk.tsx's kill-switch icon goes destructive/primary depending on
+   state), flashing a hardcoded primary tint would contradict a
+   destructive state instead of reinforcing it. */
+@keyframes value-flash-current {
+  0% {
+    background-color: color-mix(in oklch, currentColor 20%, transparent);
+  }
+  100% {
+    background-color: transparent;
+  }
+}
+@utility value-flash-current {
+  animation: value-flash-current 900ms ease-out;
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .value-flash {
+  .value-flash,
+  .value-flash-current {
     animation: none;
   }
 }

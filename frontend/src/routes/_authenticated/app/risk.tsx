@@ -302,7 +302,8 @@ function Risk() {
               <div className="flex items-center justify-between p-5">
                 <div className="flex items-start gap-3">
                   <div
-                    className={`grid h-10 w-10 place-items-center rounded-md ${settings.kill_switch ? "bg-destructive/10 text-destructive" : "bg-primary/10 text-primary"}`}
+                    key={String(settings.kill_switch)}
+                    className={`value-flash-current grid h-10 w-10 place-items-center rounded-md ${settings.kill_switch ? "bg-destructive/10 text-destructive" : "bg-primary/10 text-primary"}`}
                   >
                     {settings.kill_switch ? (
                       <AlertTriangle className="h-5 w-5" />
