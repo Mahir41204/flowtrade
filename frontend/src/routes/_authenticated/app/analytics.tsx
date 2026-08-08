@@ -101,10 +101,18 @@ function Analytics() {
     (a, b) => new Date(a.ts).getTime() - new Date(b.ts).getTime(),
   );
   let peak = -Infinity;
-  const dd = sortedHistory.map((h, i) => {
+  const dd = sortedHistory.map((h) => {
     const equity = Number(h.equity);
     peak = Math.max(peak, equity);
-    return { x: i, v: peak > 0 ? ((equity - peak) / peak) * 100 : 0 };
+    return {
+      x: new Date(h.ts).toLocaleString("en-IN", {
+        day: "2-digit",
+        month: "short",
+        hour: "2-digit",
+        minute: "2-digit",
+      }),
+      v: peak > 0 ? ((equity - peak) / peak) * 100 : 0,
+    };
   });
 
   // sector allocation, using real sector metadata and real live prices
@@ -293,7 +301,14 @@ function Analytics() {
                       <stop offset="100%" stopColor="oklch(0.65 0.24 25)" stopOpacity={0} />
                     </linearGradient>
                   </defs>
-                  <XAxis dataKey="x" hide />
+                  <XAxis
+                    dataKey="x"
+                    stroke="oklch(0.5 0.02 260)"
+                    fontSize={10}
+                    tickLine={false}
+                    axisLine={false}
+                    minTickGap={40}
+                  />
                   <YAxis
                     stroke="oklch(0.5 0.02 260)"
                     fontSize={10}

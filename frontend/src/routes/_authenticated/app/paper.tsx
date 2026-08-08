@@ -216,49 +216,32 @@ function PaperTrading() {
           )}
         </Section>
 
-        <div className="grid gap-6 lg:grid-cols-3">
-          <Section
-            title={positions && positions.length > 0 ? `${positions[0].symbol} · live` : "Chart"}
-            className="lg:col-span-2"
-          >
-            <div className="p-4">
-              {positions && positions.length > 0 ? (
-                <LivePriceChart symbol={positions[0].symbol} height={280} interval="1day" />
-              ) : (
-                <Empty
-                  title="No positions to chart"
-                  body="Once you hold a position, its live chart shows up here."
-                />
-              )}
-            </div>
-          </Section>
-          <Section title="Recent orders">
-            {orders && orders.length > 0 ? (
-              <ul className="divide-y divide-border">
-                {orders.map((o) => (
-                  <li key={o.id} className="px-5 py-3 text-sm">
-                    <div className="flex items-center justify-between">
-                      <p>
-                        <Side side={o.side} /> {Number(o.qty)} {o.symbol}
-                      </p>
-                      <span
-                        className={`num text-[10px] uppercase ${o.status === "rejected" ? "text-destructive" : "text-muted-foreground"}`}
-                      >
-                        {o.status}
-                      </span>
-                    </div>
-                    <p className="num mt-0.5 text-[11px] text-muted-foreground">
-                      {dateTime(o.created_at)}
+        <Section title="Recent orders">
+          {orders && orders.length > 0 ? (
+            <ul className="divide-y divide-border">
+              {orders.map((o) => (
+                <li key={o.id} className="px-5 py-3 text-sm">
+                  <div className="flex items-center justify-between">
+                    <p>
+                      <Side side={o.side} /> {Number(o.qty)} {o.symbol}
                     </p>
-                    {o.reason && <p className="mt-0.5 text-xs text-muted-foreground">{o.reason}</p>}
-                  </li>
-                ))}
-              </ul>
-            ) : (
-              <div className="p-6 text-sm text-muted-foreground">No orders yet.</div>
-            )}
-          </Section>
-        </div>
+                    <span
+                      className={`num text-[10px] uppercase ${o.status === "rejected" ? "text-destructive" : "text-muted-foreground"}`}
+                    >
+                      {o.status}
+                    </span>
+                  </div>
+                  <p className="num mt-0.5 text-[11px] text-muted-foreground">
+                    {dateTime(o.created_at)}
+                  </p>
+                  {o.reason && <p className="mt-0.5 text-xs text-muted-foreground">{o.reason}</p>}
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <div className="p-6 text-sm text-muted-foreground">No orders yet.</div>
+          )}
+        </Section>
       </PageBody>
     </>
   );

@@ -26,6 +26,7 @@ import {
   Pie,
   Cell,
   Tooltip,
+  XAxis,
   YAxis,
 } from "recharts";
 import { LivePriceSpark } from "@/components/rf/charts";
@@ -568,6 +569,14 @@ function Dashboard() {
                         sparkline-style overview, not a chart meant to be read
                         by its axis labels -- the tooltip already gives the
                         exact figure. */}
+                    <XAxis
+                      dataKey="ts"
+                      stroke="oklch(0.5 0.02 260)"
+                      fontSize={10}
+                      tickLine={false}
+                      axisLine={false}
+                      minTickGap={40}
+                    />
                     <YAxis domain={["auto", "auto"]} hide />
                     <Tooltip
                       contentStyle={{

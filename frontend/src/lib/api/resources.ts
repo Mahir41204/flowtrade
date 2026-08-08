@@ -103,10 +103,10 @@ export const authApi = {
    * (no real mailbox to check in dev/CI -- see handlers.devLinkForResponse);
    * it's undefined in a real deployment with SMTP configured.
    */
-  async register(email: string, password: string, fullName?: string) {
+  async register(email: string, password: string, phone: string, fullName?: string) {
     return apiRequest<{ message: string; email: string; dev_verification_link?: string }>(
       "/api/auth/register",
-      { method: "POST", body: { email, password, full_name: fullName }, anonymous: true },
+      { method: "POST", body: { email, password, phone, full_name: fullName }, anonymous: true },
     );
   },
 

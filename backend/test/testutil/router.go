@@ -133,6 +133,7 @@ func RegisterAndLogin(t *testing.T, r *gin.Engine, email, password string) (acce
 	wRegister := DoJSON(t, r, http.MethodPost, "/api/auth/register", map[string]string{
 		"email":    email,
 		"password": password,
+		"phone":    "9876543210",
 	}, "", &registerResp)
 	if wRegister.Code != http.StatusCreated {
 		t.Fatalf("register: status = %d, want 201, body: %s", wRegister.Code, wRegister.Body.String())

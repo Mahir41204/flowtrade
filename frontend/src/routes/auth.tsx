@@ -29,6 +29,7 @@ function AuthPage() {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [name, setName] = useState("");
+  const [phone, setPhone] = useState("");
   const [mfaCode, setMfaCode] = useState("");
   const [loading, setLoading] = useState(false);
   const [step, setStep] = useState<Step>({ kind: "form" });
@@ -39,7 +40,7 @@ function AuthPage() {
     setLoading(true);
     try {
       if (mode === "signup") {
-        const res = await authApi.register(email, password, name || email.split("@")[0]);
+        const res = await authApi.register(email, password, phone, name || email.split("@")[0]);
         setStep({ kind: "check-email", email: res.email, devLink: res.dev_verification_link });
         return;
       }
@@ -213,6 +214,20 @@ function AuthPage() {
                       onChange={(e) => setName(e.target.value)}
                       className="mt-1.5"
                       placeholder="Priya Sharma"
+                    />
+                  </div>
+                )}
+                {mode === "signup" && (
+                  <div>
+                    <Label htmlFor="phone">Phone number</Label>
+                    <Input
+                      id="phone"
+                      type="tel"
+                      required
+                      value={phone}
+                      onChange={(e) => setPhone(e.target.value)}
+                      className="mt-1.5"
+                      placeholder="98765 43210"
                     />
                   </div>
                 )}

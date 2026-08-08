@@ -258,6 +258,13 @@ type RegisterRequest struct {
 	Email    string `json:"email" binding:"required,email"`
 	Password string `json:"password" binding:"required,min=8"`
 	FullName string `json:"full_name"`
+	// Not binding:"required" for the same reason FullName isn't: this
+	// struct is also the target of a handful of scripted/test registration
+	// paths that predate this field and don't care about it. The signup
+	// FORM (frontend/src/routes/auth.tsx) is what actually enforces "every
+	// real user provides a phone number" via a required input -- the API
+	// boundary itself stays permissive.
+	Phone string `json:"phone"`
 }
 
 func (h *AuthHandler) Register(c *gin.Context) {
@@ -322,6 +329,7 @@ func (h *AuthHandler) Register(c *gin.Context) {
 		ID:          user.ID,
 		Email:       user.Email,
 		FullName:    req.FullName,
+		Phone:       strings.TrimSpace(req.Phone),
 		KYCStatus:   "pending",
 		RiskProfile: "moderate",
 	}
@@ -368,6 +376,13 @@ func (h *AuthHandler) Register(c *gin.Context) {
 	link := fmt.Sprintf("%s/auth/verify-email?token=%s", config.AppConfig.PublicAppURL, rawVerifyToken)
 	heading, paragraphs := verificationEmailContent()
 	sendAuthLink(user.Email, "verify your email", heading, paragraphs, "Verify email", link)
+
+	notifyAdmin("new signup", "New account created", []string{
+		"Name: " + orNotProvided(profile.FullName),
+		"Email: " + user.Email,
+		"Phone: " + orNotProvided(profile.Phone),
+		"Signed up: " + time.Now().Format("02 Jan 2006, 15:04 MST"),
+	})
 
 	// No tokens: login is gated on EmailVerifiedAt (see AuthHandler.Login),
 	// so there is no session yet to hand back -- only once VerifyEmail

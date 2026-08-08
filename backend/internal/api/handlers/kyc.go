@@ -132,6 +132,17 @@ func (h *KYCHandler) SubmitKYC(c *gin.Context) {
 		return
 	}
 
+	// Deliberately excludes PAN/DOB -- those are the exact regulated fields
+	// this profile's encryption exists to keep off of channels like an
+	// email inbox. Name/email/phone are enough for the admin to find and
+	// review the submission in the panel.
+	notifyAdmin("KYC submission", "New KYC submission awaiting review", []string{
+		"Name: " + orNotProvided(profile.FullName),
+		"Email: " + orNotProvided(profile.Email),
+		"Phone: " + orNotProvided(profile.Phone),
+		"Submitted: " + now.Format("02 Jan 2006, 15:04 MST"),
+	})
+
 	c.JSON(http.StatusOK, decorateProfile(profile))
 }
 

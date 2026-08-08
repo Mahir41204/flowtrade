@@ -64,10 +64,16 @@ type User struct {
 // A rejected user can resubmit (back to submitted); verified is terminal --
 // see api/handlers/kyc.go for the state machine.
 type Profile struct {
-	ID        uuid.UUID `gorm:"type:uuid;primaryKey" json:"id"`
-	FullName  string    `gorm:"type:text" json:"full_name"`
-	Email     string    `gorm:"type:text" json:"email"`
-	KYCStatus string    `gorm:"type:text;default:'pending';not null" json:"kyc_status"`
+	ID       uuid.UUID `gorm:"type:uuid;primaryKey" json:"id"`
+	FullName string    `gorm:"type:text" json:"full_name"`
+	Email    string    `gorm:"type:text" json:"email"`
+	// Phone is collected at signup (see AuthHandler.Register) -- plaintext,
+	// not encrypted like PAN/DOB below: it's contact information, not
+	// government ID material, and the admin notification email needs to
+	// read it directly. Empty for any account created before this field
+	// existed; no backfill possible (nothing to derive it from).
+	Phone     string `gorm:"type:text" json:"phone"`
+	KYCStatus string `gorm:"type:text;default:'pending';not null" json:"kyc_status"`
 	// PANEncrypted/DOBEncrypted hold the user's government ID material,
 	// AES-256-GCM encrypted with CREDENTIAL_ENCRYPTION_KEY exactly like
 	// BrokerCredential's secrets (see internal/crypto). A PAN is regulated

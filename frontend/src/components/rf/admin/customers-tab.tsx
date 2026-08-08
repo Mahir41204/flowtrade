@@ -269,6 +269,15 @@ export function CustomersTab({
             ))}
           </div>
         )}
+        {trimmedQuery.length > 0 && trimmedQuery.length < 3 && (
+          <p className="mt-3 text-xs text-muted-foreground">Type at least 3 characters to search.</p>
+        )}
+        {trimmedQuery.length === 0 && (
+          <p className="mt-3 text-xs text-muted-foreground">
+            Search by customer email to look up their account, automations, trades, and risk
+            events.
+          </p>
+        )}
       </div>
 
       {selectedUser && (

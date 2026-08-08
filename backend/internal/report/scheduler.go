@@ -99,14 +99,23 @@ func (s *Scheduler) Stop() {
 // order, so it isn't always the same users at the back of the list losing
 // the email specifically.
 func (s *Scheduler) sweep() {
+	// GROUP BY, not DISTINCT: portfolios.user_id isn't unique (a user has
+	// both a paper and a live_sim row, see models.Portfolio's
+	// idx_user_mode), so DISTINCT is what's needed semantically -- but
+	// Postgres rejects a DISTINCT query's ORDER BY referencing a column
+	// outside the DISTINCT list, which the joined report_preferences
+	// columns are (SQLSTATE 42P10, confirmed against the running instance).
+	// GROUP BY doesn't have that restriction, and MIN() is a no-op here
+	// since report_preferences.user_id is a primary key -- the LEFT JOIN
+	// only ever produces one matching row per user_id, if any.
 	var userIDs []uuid.UUID
 	if err := database.DB.Table("portfolios").
 		Joins("LEFT JOIN report_preferences ON report_preferences.user_id = portfolios.user_id").
-		Distinct("portfolios.user_id").
+		Group("portfolios.user_id").
 		Order("LEAST("+
-			"COALESCE(report_preferences.last_daily_report_at, 'epoch'), "+
-			"COALESCE(report_preferences.last_weekly_report_at, 'epoch'), "+
-			"COALESCE(report_preferences.last_monthly_report_at, 'epoch')"+
+			"COALESCE(MIN(report_preferences.last_daily_report_at), 'epoch'), "+
+			"COALESCE(MIN(report_preferences.last_weekly_report_at), 'epoch'), "+
+			"COALESCE(MIN(report_preferences.last_monthly_report_at), 'epoch')"+
 			") ASC").
 		Pluck("portfolios.user_id", &userIDs).Error; err != nil {
 		s.logger.Error("report: failed to list users with a portfolio", zap.Error(err))
