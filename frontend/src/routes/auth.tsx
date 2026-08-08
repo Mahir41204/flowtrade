@@ -9,6 +9,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { toast } from "sonner";
+import { MarketTextureCanvas } from "@/components/rf/market-texture-canvas";
 
 const searchSchema = z.object({ mode: z.enum(["signin", "signup"]).catch("signin") });
 
@@ -71,12 +72,12 @@ function AuthPage() {
 
   return (
     <div className="grid min-h-screen grid-cols-1 lg:grid-cols-2">
-      {/* Left: brand panel */}
+      {/* Left: brand panel -- same ambient market texture as the landing
+          hero instead of a plain static blur blob, so the funnel doesn't
+          drop back into a visually unrelated screen after the hero. */}
       <div className="relative hidden overflow-hidden bg-surface lg:block">
-        <div className="absolute inset-0 -z-10">
-          <div className="absolute left-1/2 top-1/3 h-[500px] w-[500px] -translate-x-1/2 rounded-full bg-primary/20 blur-3xl" />
-        </div>
-        <div className="flex h-full flex-col justify-between p-12">
+        <MarketTextureCanvas className="opacity-60" />
+        <div className="relative flex h-full flex-col justify-between p-12">
           <Link to="/" className="flex items-center gap-2 text-foreground">
             <div className="grid h-8 w-8 place-items-center rounded-md gradient-primary text-primary-foreground">
               <Layers className="h-4 w-4" />
@@ -96,9 +97,10 @@ function AuthPage() {
               enforced by the engine — not by hoping you'll stick to your plan.
             </p>
           </motion.div>
-          <p className="text-xs text-muted-foreground">
+          <div className="flex items-center gap-2 text-xs text-muted-foreground">
+            <ShieldCheck className="h-3.5 w-3.5 text-primary" />
             Simulated NSE market · No real capital at risk
-          </p>
+          </div>
         </div>
       </div>
 
