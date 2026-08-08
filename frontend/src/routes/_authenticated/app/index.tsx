@@ -13,6 +13,7 @@ import {
 } from "@/lib/api/resources";
 import { ApiError } from "@/lib/api/http";
 import { useAuthUser, useIsAdmin } from "@/lib/use-auth";
+import { useMarketOpen } from "@/lib/use-market-status";
 import { PageHeader, PageBody, StatCard, Section, Empty } from "@/components/rf/primitives";
 import { Side, PnL } from "@/components/rf/badges";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -75,6 +76,7 @@ function bookModeLabel(m: BookMode): string {
 function Dashboard() {
   const { user } = useAuthUser();
   const isAdmin = useIsAdmin();
+  const { isOpen: marketOpen, reason: marketClosedReason } = useMarketOpen();
   const qc = useQueryClient();
   const [mode, setMode] = useState<BookMode>("paper");
 
@@ -133,19 +135,19 @@ function Dashboard() {
     queryKey: ["portfolio-live", user?.id],
     queryFn: () => portfoliosApi.live(),
     enabled: !!user && isLive,
-    refetchInterval: ENGINE_TICK_MS,
+    refetchInterval: marketOpen ? ENGINE_TICK_MS : false,
   });
   const automations = useQuery({
     queryKey: ["automations", user?.id],
     queryFn: () => automationsApi.list(),
     enabled: !!user,
-    refetchInterval: ENGINE_TICK_MS,
+    refetchInterval: marketOpen ? ENGINE_TICK_MS : false,
   });
   const trades = useQuery({
     queryKey: ["trades", "recent", user?.id, mode],
     queryFn: () => tradesApi.list({ limit: 6, mode }),
     enabled: !!user,
-    refetchInterval: ENGINE_TICK_MS,
+    refetchInterval: marketOpen ? ENGINE_TICK_MS : false,
   });
   // Wider window than the "recent trades" list above, purely to compute a
   // real "today's P/L" from actual fills -- see pnlToday below. Not
@@ -154,7 +156,7 @@ function Dashboard() {
     queryKey: ["trades", "today", user?.id, mode],
     queryFn: () => tradesApi.list({ limit: 200, mode }),
     enabled: !!user,
-    refetchInterval: ENGINE_TICK_MS,
+    refetchInterval: marketOpen ? ENGINE_TICK_MS : false,
   });
   const risk = useQuery({
     queryKey: ["risk", user?.id],
@@ -179,23 +181,12 @@ function Dashboard() {
     queryFn: () => watchlistApi.list(),
     enabled: !!user,
   });
-  // Same check that gates every automation's tick (risk.IsMarketOpen), now
-  // shown here too -- see MarketHandler.GetStatus's own doc comment. A
-  // 5-minute refetch is plenty: the only things that change this are the
-  // clock crossing 9:15/15:30 IST or the calendar day changing, neither of
-  // which needs second-level freshness.
-  const marketStatus = useQuery({
-    queryKey: ["market-status"],
-    queryFn: () => marketApi.status(),
-    enabled: !!user,
-    refetchInterval: 5 * 60 * 1000,
-  });
   const watchlistSymbols = (watchlist.data ?? []).slice(0, 4).map((w) => w.symbol);
   const watchlistQuotes = useQuery({
     queryKey: ["watchlist-quotes-dash", watchlistSymbols.join(",")],
     queryFn: () => marketApi.quotes(watchlistSymbols),
     enabled: watchlistSymbols.length > 0,
-    refetchInterval: 15_000,
+    refetchInterval: marketOpen ? 15_000 : false,
   });
 
   // Real sector metadata + live prices for every held position -- both feed
@@ -215,7 +206,7 @@ function Dashboard() {
     queryKey: ["position-quotes-dash", positionSymbols.join(",")],
     queryFn: () => marketApi.quotes(positionSymbols),
     enabled: !isLive && positionSymbols.length > 0,
-    refetchInterval: 15_000,
+    refetchInterval: marketOpen ? 15_000 : false,
   });
 
   // Paper vs live-sim, side by side, purely for orientation -- each figure
@@ -235,7 +226,7 @@ function Dashboard() {
     queryKey: ["position-quotes-all-books", allBookSymbols.join(",")],
     queryFn: () => marketApi.quotes(allBookSymbols),
     enabled: allBookSymbols.length > 0,
-    refetchInterval: 15_000,
+    refetchInterval: marketOpen ? 15_000 : false,
   });
   function bookTotal(bookMode: "paper" | "live_sim"): number {
     const cash = Number((portfolios.data ?? []).find((p) => p.mode === bookMode)?.cash ?? 0);
@@ -442,13 +433,14 @@ function Dashboard() {
         </DialogContent>
       </Dialog>
       <PageBody>
-        {marketStatus.data && !marketStatus.data.open && (
+        {!marketOpen && marketClosedReason && (
           <div className="mb-6 flex items-center gap-3 rounded-xl border border-warning/30 bg-warning/5 px-4 py-3 text-sm">
             <Moon className="h-4 w-4 shrink-0 text-warning" />
             <p>
               <span className="font-medium text-warning">Market closed.</span>{" "}
               <span className="text-muted-foreground">
-                {marketStatus.data.reason} They'll resume evaluating at the next NSE session.
+                {marketClosedReason} Prices below are as of the last close -- live figures resume
+                once the next NSE session opens.
               </span>
             </p>
           </div>

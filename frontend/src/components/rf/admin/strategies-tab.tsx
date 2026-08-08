@@ -1,5 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { adminApi } from "@/lib/api/resources";
+import { useMarketOpen } from "@/lib/use-market-status";
 import { inr } from "@/lib/format";
 
 /**
@@ -9,10 +10,11 @@ import { inr } from "@/lib/format";
  * handlers.AdminHandler.GetStrategyPnL.
  */
 export function StrategiesTab() {
+  const { isOpen: marketOpen } = useMarketOpen();
   const { data: rows, isLoading } = useQuery({
     queryKey: ["adm-strategy-pnl"],
     queryFn: () => adminApi.strategyPnL(),
-    refetchInterval: 60_000,
+    refetchInterval: marketOpen ? 60_000 : false,
   });
 
   const sorted = [...(rows ?? [])].sort((a, b) => b.total_pnl - a.total_pnl);

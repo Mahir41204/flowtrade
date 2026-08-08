@@ -2,6 +2,7 @@ import { createFileRoute } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import { portfoliosApi, positionsApi, ordersApi, marketApi } from "@/lib/api/resources";
 import { useAuthUser } from "@/lib/use-auth";
+import { useMarketOpen } from "@/lib/use-market-status";
 import { PageBody, PageHeader, Section, Empty } from "@/components/rf/primitives";
 import { Side, PnL } from "@/components/rf/badges";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -15,6 +16,7 @@ export const Route = createFileRoute("/_authenticated/app/paper")({
 
 function PaperTrading() {
   const { user } = useAuthUser();
+  const { isOpen: marketOpen } = useMarketOpen();
   const isMobile = useIsMobile();
 
   const { data: portfolio, isLoading: portfolioLoading } = useQuery({
@@ -37,7 +39,7 @@ function PaperTrading() {
     queryKey: ["paper-quotes", symbols.join(",")],
     queryFn: () => marketApi.quotes(symbols),
     enabled: symbols.length > 0,
-    refetchInterval: 15_000,
+    refetchInterval: marketOpen ? 15_000 : false,
   });
   const { data: symbolMeta } = useQuery({
     queryKey: ["market-symbols"],

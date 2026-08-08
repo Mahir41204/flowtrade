@@ -11,6 +11,7 @@ import {
   type UTCTimestamp,
 } from "lightweight-charts";
 import { marketApi } from "@/lib/api/resources";
+import { useMarketOpen } from "@/lib/use-market-status";
 import type { LiveCandle } from "@/lib/api/types";
 import { cn } from "@/lib/utils";
 import { cssVarAsRgb, withAlpha } from "@/lib/chart-colors";
@@ -104,10 +105,11 @@ export function TradingChart({ symbol, height = 480 }: { symbol: string; height?
     [],
   );
 
+  const { isOpen: marketOpen } = useMarketOpen();
   const { data, isFetching, error } = useQuery({
     queryKey: ["trading-chart-candles", symbol, timeframe.interval],
     queryFn: () => marketApi.candles(symbol, timeframe.interval, timeframe.outputsize),
-    refetchInterval: timeframe.refetchMs,
+    refetchInterval: marketOpen ? timeframe.refetchMs : false,
   });
   const candles = useMemo(() => data ?? [], [data]);
 

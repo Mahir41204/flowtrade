@@ -5,6 +5,7 @@ import { automationsApi } from "@/lib/api/resources";
 import { ApiError } from "@/lib/api/http";
 import type { Automation, AutomationHeldPosition, AutomationPnL } from "@/lib/api/types";
 import { useAuthUser } from "@/lib/use-auth";
+import { useMarketOpen } from "@/lib/use-market-status";
 import { PageBody, PageHeader, Section, Empty } from "@/components/rf/primitives";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -35,6 +36,7 @@ const STATUS_STYLES: Record<string, string> = {
 
 function Automations() {
   const { user } = useAuthUser();
+  const { isOpen: marketOpen } = useMarketOpen();
   const qc = useQueryClient();
   const [busyId, setBusyId] = useState<string | null>(null);
   const [capitalEdit, setCapitalEdit] = useState<Record<string, number>>({});
@@ -58,7 +60,7 @@ function Automations() {
     queryKey: ["automations-pnl", user?.id],
     queryFn: () => automationsApi.pnl(),
     enabled: !!user,
-    refetchInterval: 30_000,
+    refetchInterval: marketOpen ? 30_000 : false,
   });
   const pnlByAutomation = new Map<string, AutomationPnL>(
     (pnlList ?? []).map((p) => [p.automation_id, p]),

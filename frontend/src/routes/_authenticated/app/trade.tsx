@@ -5,6 +5,7 @@ import { tradesApi, brokersApi, marketApi, ordersApi } from "@/lib/api/resources
 import type { Order } from "@/lib/api/types";
 import { ApiError } from "@/lib/api/http";
 import { useAuthUser, useIsAdmin } from "@/lib/use-auth";
+import { useMarketOpen } from "@/lib/use-market-status";
 import { PageBody, PageHeader, Section } from "@/components/rf/primitives";
 import { Side } from "@/components/rf/badges";
 import { Input } from "@/components/ui/input";
@@ -48,6 +49,7 @@ const POLL_MS = 10_000;
 function ManualTrade() {
   const { user } = useAuthUser();
   const isAdmin = useIsAdmin();
+  const { isOpen: marketOpen } = useMarketOpen();
   const qc = useQueryClient();
   const [symbol, setSymbol] = useState("RELIANCE");
   const [search, setSearch] = useState("");
@@ -116,7 +118,7 @@ function ManualTrade() {
     queryKey: ["open-orders", symbol],
     queryFn: () => ordersApi.list({ symbol, open: true }),
     enabled: !!user && !isNifty50Index(symbol),
-    refetchInterval: 15_000,
+    refetchInterval: marketOpen ? 15_000 : false,
   });
   const [orderEdits, setOrderEdits] = useState<Record<string, { qty: number; stopPrice: number }>>(
     {},
@@ -168,7 +170,7 @@ function ManualTrade() {
   const { data: quote, error: quoteError } = useQuery({
     queryKey: ["market-quote", symbol],
     queryFn: () => marketApi.quote(symbol),
-    refetchInterval: POLL_MS,
+    refetchInterval: marketOpen ? POLL_MS : false,
     enabled: !isIndex,
     retry: (failureCount, err) => {
       // A 4xx isn't worth retrying on a tight loop: 400 means the symbol

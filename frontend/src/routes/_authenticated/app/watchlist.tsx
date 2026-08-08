@@ -4,6 +4,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { watchlistApi, marketApi, positionsApi } from "@/lib/api/resources";
 import { ApiError } from "@/lib/api/http";
 import { useAuthUser } from "@/lib/use-auth";
+import { useMarketOpen } from "@/lib/use-market-status";
 import { PageBody, PageHeader, Section, Empty } from "@/components/rf/primitives";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
@@ -40,6 +41,7 @@ const STARTER_SYMBOLS = [
 
 function Watchlist() {
   const { user } = useAuthUser();
+  const { isOpen: marketOpen } = useMarketOpen();
   const qc = useQueryClient();
   const [search, setSearch] = useState("");
   const [selected, setSelected] = useState<string | null>(null);
@@ -70,7 +72,7 @@ function Watchlist() {
     queryKey: ["watchlist-quotes", symbols.join(",")],
     queryFn: () => marketApi.quotes(symbols),
     enabled: symbols.length > 0,
-    refetchInterval: POLL_MS,
+    refetchInterval: marketOpen ? POLL_MS : false,
   });
   const { data: allSymbols } = useQuery({
     queryKey: ["market-symbols"],

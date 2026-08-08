@@ -3,6 +3,7 @@ import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { positionsApi, marketApi, portfoliosApi, tradesApi } from "@/lib/api/resources";
 import { useAuthUser } from "@/lib/use-auth";
+import { useMarketOpen } from "@/lib/use-market-status";
 import { PageBody, PageHeader, Section, Empty } from "@/components/rf/primitives";
 import { inr, pct, dateTime } from "@/lib/format";
 import {
@@ -43,6 +44,7 @@ function monthLabel(key: string): string {
 
 function Analytics() {
   const { user } = useAuthUser();
+  const { isOpen: marketOpen } = useMarketOpen();
   const [mode, setMode] = useState<AnalyticsMode>("paper");
 
   // Server-computed over the mode's FULL trade history -- never capped like
@@ -69,7 +71,7 @@ function Analytics() {
     queryKey: ["a-quotes", symbols.join(",")],
     queryFn: () => marketApi.quotes(symbols),
     enabled: symbols.length > 0,
-    refetchInterval: 15_000,
+    refetchInterval: marketOpen ? 15_000 : false,
   });
   const { data: symbolMeta } = useQuery({
     queryKey: ["market-symbols"],

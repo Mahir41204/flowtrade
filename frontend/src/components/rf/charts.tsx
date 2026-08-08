@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { AreaChart, Area, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { marketApi, motilalApi } from "@/lib/api/resources";
+import { useMarketOpen } from "@/lib/use-market-status";
 
 /**
  * Real-data variants of the charts above. Backed by GET /api/market/candles
@@ -20,10 +21,11 @@ export function LivePriceSpark({
   height?: number;
   points?: number;
 }) {
+  const { isOpen: marketOpen } = useMarketOpen();
   const { data } = useQuery({
     queryKey: ["live-candles-spark", symbol, points],
     queryFn: () => marketApi.candles(symbol, "5min", points),
-    refetchInterval: 20_000,
+    refetchInterval: marketOpen ? 20_000 : false,
   });
   const candles = data ?? [];
   const first = candles[0]?.close ?? 0;
@@ -67,10 +69,11 @@ export function LivePriceChart({
   height?: number;
   interval?: string;
 }) {
+  const { isOpen: marketOpen } = useMarketOpen();
   const { data } = useQuery({
     queryKey: ["live-candles-full", symbol, interval],
     queryFn: () => marketApi.candles(symbol, interval, 60),
-    refetchInterval: 15_000,
+    refetchInterval: marketOpen ? 15_000 : false,
   });
   const candles = data ?? [];
 
