@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { Link, Outlet, useNavigate, useRouterState } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
+import { AnimatePresence, motion } from "framer-motion";
 import {
   LayoutDashboard,
   Store,
@@ -67,10 +68,17 @@ function NavGroups({
   pathname,
   unread,
   onNavigate,
+  layoutScope,
 }: {
   pathname: string;
   unread: number;
   onNavigate?: () => void;
+  /** Distinguishes the desktop sidebar's shared-layout pill from the mobile
+   *  drawer's -- both render a NavGroups instance, and framer-motion's
+   *  layoutId animation gets confused if two mounted elements claim the
+   *  same id at once (they're never both visible, but the desktop one
+   *  stays mounted, just CSS-hidden, so it's still "there"). */
+  layoutScope: "desktop" | "mobile";
 }) {
   const isActive = (to: string, exact?: boolean) =>
     exact ? pathname === to : pathname.startsWith(to);
@@ -92,18 +100,28 @@ function NavGroups({
                 to={item.to}
                 onClick={onNavigate}
                 className={cn(
-                  "group flex items-center gap-3 rounded-md px-3 py-2 text-sm transition-colors",
+                  "group relative flex items-center gap-3 rounded-md px-3 py-2 text-sm",
                   active
-                    ? "bg-sidebar-accent text-sidebar-accent-foreground"
-                    : "text-sidebar-foreground/70 hover:bg-sidebar-accent/50 hover:text-sidebar-foreground",
+                    ? "text-sidebar-accent-foreground"
+                    : "text-sidebar-foreground/70 transition-colors hover:bg-sidebar-accent/50 hover:text-sidebar-foreground",
                 )}
               >
+                {active && (
+                  <motion.span
+                    layoutId={`nav-active-pill-${layoutScope}`}
+                    className="absolute inset-0 rounded-md bg-sidebar-accent"
+                    transition={{ type: "spring", stiffness: 500, damping: 40 }}
+                  />
+                )}
                 <item.icon
-                  className={cn("h-4 w-4", active ? "text-primary" : "text-sidebar-foreground/60")}
+                  className={cn(
+                    "relative z-10 h-4 w-4",
+                    active ? "text-primary" : "text-sidebar-foreground/60",
+                  )}
                 />
-                <span className="flex-1">{item.label}</span>
+                <span className="relative z-10 flex-1">{item.label}</span>
                 {item.to === "/app/notifications" && unread > 0 && (
-                  <span className="num rounded-full bg-primary/20 px-2 py-0.5 text-[10px] text-primary">
+                  <span className="num relative z-10 rounded-full bg-primary/20 px-2 py-0.5 text-[10px] text-primary">
                     {unread}
                   </span>
                 )}
@@ -157,7 +175,7 @@ export function PortalShell() {
           </span>
         </div>
         <nav className="flex-1 space-y-0.5 overflow-y-auto p-3">
-          <NavGroups pathname={pathname} unread={unread} />
+          <NavGroups pathname={pathname} unread={unread} layoutScope="desktop" />
           {isAdmin && (
             <>
               <div className="my-3 h-px bg-sidebar-border" />
@@ -218,42 +236,61 @@ export function PortalShell() {
         </Link>
       </header>
 
-      {/* Mobile drawer */}
-      {mobileOpen && (
-        <div className="fixed inset-0 z-50 flex lg:hidden">
-          <div className="absolute inset-0 bg-black/60" onClick={() => setMobileOpen(false)} />
-          <aside className="relative flex w-72 flex-col bg-sidebar">
-            <div className="flex h-14 items-center justify-between border-b border-sidebar-border px-4">
-              <span className="text-sm font-semibold">FlowTrade</span>
-              <button onClick={() => setMobileOpen(false)}>
-                <X className="h-5 w-5" />
-              </button>
-            </div>
-            <nav className="flex-1 space-y-0.5 overflow-y-auto p-3">
-              <NavGroups
-                pathname={pathname}
-                unread={unread}
-                onNavigate={() => setMobileOpen(false)}
-              />
-              {isAdmin && (
-                <Link
-                  to="/admin"
-                  onClick={() => setMobileOpen(false)}
-                  className="flex items-center gap-3 rounded-md px-3 py-2 text-sm text-sidebar-foreground/70"
-                >
-                  <ShieldCheck className="h-4 w-4" /> Admin
-                </Link>
-              )}
-            </nav>
-            <button
-              onClick={signOut}
-              className="flex items-center gap-3 border-t border-sidebar-border px-6 py-4 text-sm text-sidebar-foreground/70"
+      {/* Mobile drawer -- was an instant show/hide with no transition at
+          all; a drawer opening is exactly the kind of real state change
+          that should get motion (unlike scroll-triggered choreography,
+          which has no place on a screen with real money on it). */}
+      <AnimatePresence>
+        {mobileOpen && (
+          <div className="fixed inset-0 z-50 flex lg:hidden">
+            <motion.div
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              transition={{ duration: 0.2 }}
+              className="absolute inset-0 bg-black/60"
+              onClick={() => setMobileOpen(false)}
+            />
+            <motion.aside
+              initial={{ x: "-100%" }}
+              animate={{ x: 0 }}
+              exit={{ x: "-100%" }}
+              transition={{ type: "tween", duration: 0.22, ease: "easeOut" }}
+              className="relative flex w-72 flex-col bg-sidebar"
             >
-              <LogOut className="h-4 w-4" /> Sign out
-            </button>
-          </aside>
-        </div>
-      )}
+              <div className="flex h-14 items-center justify-between border-b border-sidebar-border px-4">
+                <span className="text-sm font-semibold">FlowTrade</span>
+                <button onClick={() => setMobileOpen(false)}>
+                  <X className="h-5 w-5" />
+                </button>
+              </div>
+              <nav className="flex-1 space-y-0.5 overflow-y-auto p-3">
+                <NavGroups
+                  pathname={pathname}
+                  unread={unread}
+                  onNavigate={() => setMobileOpen(false)}
+                  layoutScope="mobile"
+                />
+                {isAdmin && (
+                  <Link
+                    to="/admin"
+                    onClick={() => setMobileOpen(false)}
+                    className="flex items-center gap-3 rounded-md px-3 py-2 text-sm text-sidebar-foreground/70"
+                  >
+                    <ShieldCheck className="h-4 w-4" /> Admin
+                  </Link>
+                )}
+              </nav>
+              <button
+                onClick={signOut}
+                className="flex items-center gap-3 border-t border-sidebar-border px-6 py-4 text-sm text-sidebar-foreground/70"
+              >
+                <LogOut className="h-4 w-4" /> Sign out
+              </button>
+            </motion.aside>
+          </div>
+        )}
+      </AnimatePresence>
 
       {/* Main */}
       <main className="min-w-0 flex-1 pt-14 lg:pt-0">

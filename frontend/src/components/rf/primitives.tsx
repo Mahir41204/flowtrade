@@ -49,7 +49,13 @@ export function StatCard({
         </>
       ) : (
         <>
-          <p className="num mt-2 text-2xl font-semibold">{value}</p>
+          {/* Keying on the formatted value remounts this span whenever it
+              changes, which restarts the value-flash CSS animation --
+              cheaper and more reliable than tracking "did it change" in
+              JS state. */}
+          <p key={String(value)} className="value-flash num -mx-1 mt-2 px-1 text-2xl font-semibold">
+            {value}
+          </p>
           {delta && (
             <p
               className={cn(

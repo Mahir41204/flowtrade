@@ -187,6 +187,30 @@
   }
 }
 
+/* A one-shot highlight on a figure that just changed -- StatCard remounts
+   this element (via a `key` on the value) whenever the formatted value
+   string differs from last render, which restarts the animation for
+   free. This is the app-shell's only "ambient" motion: it fires on a
+   real data change (the engine's 8s poll bringing back a new number),
+   never on scroll. */
+@keyframes value-flash {
+  0% {
+    background-color: color-mix(in oklch, var(--color-primary) 16%, transparent);
+  }
+  100% {
+    background-color: transparent;
+  }
+}
+@utility value-flash {
+  animation: value-flash 900ms ease-out;
+  border-radius: 0.25rem;
+}
+@media (prefers-reduced-motion: reduce) {
+  .value-flash {
+    animation: none;
+  }
+}
+
 @layer base {
   html,
   body {
