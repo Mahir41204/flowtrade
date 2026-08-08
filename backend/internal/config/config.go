@@ -1,6 +1,7 @@
 package config
 
 import (
+	"os"
 	"strings"
 
 	"github.com/spf13/viper"
@@ -421,6 +422,14 @@ func LoadConfig() {
 			"Set DATABASE_URL in .env to point at a different database.")
 		AppConfig.DatabaseURL = "postgres://flowtrade:flowtrade_dev_only@postgres:5432/flowtrade?sslmode=disable"
 	}
+
+	// TEMP DIAGNOSTIC -- remove once the EARLY_ACCESS_MODE mismatch is
+	// root-caused (2026-08-08).
+	zap.L().Info("DIAG early access raw values",
+		zap.String("os_getenv", os.Getenv("EARLY_ACCESS_MODE")),
+		zap.String("viper_get", viper.GetString("EARLY_ACCESS_MODE")),
+		zap.Bool("viper_getbool", viper.GetBool("EARLY_ACCESS_MODE")),
+		zap.Bool("parsed_struct_field", AppConfig.EarlyAccessMode))
 
 	AppConfig.EarlyAccessOwnerEmail = strings.ToLower(strings.TrimSpace(AppConfig.EarlyAccessOwnerEmail))
 	if AppConfig.EarlyAccessMode {
