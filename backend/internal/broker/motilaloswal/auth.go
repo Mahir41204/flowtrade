@@ -171,6 +171,27 @@ func (c *Client) lookupUserID(ctx context.Context, authToken string) (string, er
 	return id, nil
 }
 
+// Logout implements broker.LogoutBroker via the documented
+// /rest/login/v5/logout endpoint. Confirmed live to matter: a hosted-login
+// session that's still active on MO's own server when the user reconnects
+// (e.g. immediately after disconnecting here, which never told MO anything)
+// can make that next hosted login fail with "Invalid User Id, Api Key"
+// (MO1001) even though the apikey/userid pair is fine -- MO appears to
+// reject issuing a second live authtoken for the same pair. Calling this on
+// disconnect closes that window. Best-effort by design (see LogoutBroker's
+// doc comment): the caller logs a failure here and proceeds with the local
+// disconnect regardless.
+func (c *Client) Logout(ctx context.Context, session broker.Session) error {
+	if !c.Configured() {
+		return broker.ErrNotConfigured
+	}
+	_, err := c.do(ctx, "/rest/login/v5/logout", map[string]any{"userid": session.ExternalUserID}, &session)
+	if err != nil {
+		return fmt.Errorf("motilaloswal: logout: %w", err)
+	}
+	return nil
+}
+
 // firstQueryValue returns the first non-empty value among candidates, tried
 // in order -- used to defensively parse a callback whose exact param names
 // aren't fully documented (see CompleteHostedLogin).

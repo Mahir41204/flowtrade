@@ -377,6 +377,23 @@ func (h *BrokerHandler) Delete(c *gin.Context) {
 		return
 	}
 
+	// Best-effort: end the session on the broker's own server too, not just
+	// our copy of it. See broker.LogoutBroker's doc comment -- for a broker
+	// that tracks "is this apikey+userid pair already logged in" (confirmed
+	// for Motilal Oswal), skipping this can make the user's very next
+	// reconnect attempt fail even though nothing here is broken. Never blocks
+	// or fails the actual disconnect.
+	if lb, ok := broker.Get(conn.Broker); ok {
+		if logoutBroker, ok := lb.(broker.LogoutBroker); ok {
+			if session, err := resolveSession(c, conn); err == nil {
+				if err := logoutBroker.Logout(c.Request.Context(), session); err != nil {
+					zap.L().Warn("broker: best-effort logout on disconnect failed",
+						zap.String("broker", conn.Broker), zap.Error(err))
+				}
+			}
+		}
+	}
+
 	res := database.DB.Where("id = ? AND user_id = ?", connID, userID).
 		Delete(&models.BrokerConnection{})
 	if res.Error != nil {

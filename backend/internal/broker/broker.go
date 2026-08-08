@@ -189,3 +189,20 @@ type HostedLoginBroker interface {
 	// redirect appended to that callback URL for a full Session.
 	CompleteHostedLogin(ctx context.Context, callbackQuery url.Values) (Session, error)
 }
+
+// LogoutBroker is implemented by brokers whose API can actually end a
+// session server-side. Disconnecting a BrokerConnection (handlers.Delete)
+// only ever deleted this app's own copy of the credentials/session; for a
+// broker with no explicit logout call, that's the whole story -- the next
+// login is just a fresh one. For a broker that DOES track "is this
+// apikey+userid pair already logged in" (confirmed live for Motilal Oswal:
+// see motilaloswal.Client.Logout's doc comment), leaving that session live
+// on the broker's own server after "disconnecting" here can make the very
+// next reconnect attempt fail even though nothing in this app is broken.
+// Best-effort and optional on purpose -- a failed or unsupported logout
+// must never block a user from disconnecting their own account.
+type LogoutBroker interface {
+	Broker
+
+	Logout(ctx context.Context, session Session) error
+}
