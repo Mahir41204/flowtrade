@@ -27,6 +27,7 @@ import (
 	"flowtrade/internal/report"
 	"flowtrade/internal/risk"
 
+	"github.com/gin-contrib/gzip"
 	"github.com/gin-gonic/gin"
 	"go.uber.org/zap"
 )
@@ -259,6 +260,15 @@ func main() {
 	// Middleware
 	r.Use(middleware.SecurityHeaders())
 	r.Use(middleware.CORS())
+	// Every response was going out uncompressed -- for a JSON API this is
+	// routinely a 60-80% size cut for free, and bandwidth is exactly what
+	// pushed the free hosting plan into a billing suspension (see git log
+	// around 2026-08-08). gzip.DefaultCompression balances CPU against size;
+	// this box is bandwidth-constrained, not CPU-constrained, so it's the
+	// right tradeoff. gzip.WithExcludedPaths skips /health -- a monitoring
+	// ping's response is a few bytes already; compressing it only adds
+	// CPU/header overhead for no size benefit.
+	r.Use(gzip.Gzip(gzip.DefaultCompression, gzip.WithExcludedPaths([]string{"/health"})))
 
 	// Routes
 	api.SetupRoutes(r)
