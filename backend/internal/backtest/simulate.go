@@ -5,6 +5,7 @@ import (
 	"flowtrade/internal/marketdata"
 	"flowtrade/internal/models"
 	"math"
+	"sort"
 	"time"
 )
 
@@ -30,14 +31,29 @@ func lastClose(candles []marketdata.Candle) float64 {
 	return 0
 }
 
-// simulate runs one independent P&L period over days[startIdx:endIdx],
-// using dayCandles for full-history signal generation at every step (see
-// backtest.go's snapshotPerDay) regardless of where this period starts.
+// simulate runs one independent P&L period over days[startIdx:endIdx], using
+// full-history signal generation at every step regardless of where this
+// period starts -- a window starting on day 200 still sees days 1-200 of
+// price history, it just only starts COUNTING P&L from day 200 (see Run's
+// own doc comment on Windows).
+//
+// "As of this day" per-symbol candle slices used to be precomputed for
+// EVERY day up front (one map per day, ~500 symbols each, up to ~3800 days)
+// so the aggregate run and every window could all reuse identical history
+// without recomputing cursors -- cheap in CPU (re-slicing shares the
+// underlying array) but not in memory: holding all of them alive at once on
+// a free-tier 512MB deployment was enough to OOM-kill the process partway
+// through a canonical sweep (see backtest.Scheduler.sweep), silently
+// dropping whatever strategies hadn't been reached yet. This walks its own
+// cursor forward through fullCandles instead, holding only the current
+// day's snapshot at a time -- a bit more repeated cursor-advancing work
+// across the 4 calls Run makes (aggregate + 3 windows), but O(symbols) of
+// live memory instead of O(days x symbols).
 func simulate(
 	stratFn engine.StrategyFunc,
 	strategyCfg engine.StrategyConfig,
 	universe []marketdata.Symbol,
-	dayCandles []map[string][]marketdata.Candle,
+	fullCandles map[string][]marketdata.Candle,
 	days []time.Time,
 	startIdx, endIdx int,
 	capital float64,
@@ -48,9 +64,39 @@ func simulate(
 	var trades []Trade
 	equityCurve := make([]float64, 0, endIdx-startIdx)
 
+	// cursor[symbol] is how many of that symbol's bars (from the start) are
+	// "as of" the current day -- candles[symbol] == fullCandles[symbol][:cursor[symbol]],
+	// and a symbol absent from candles has cursor 0 (no bars yet). Seeded via
+	// binary search to just before startIdx rather than walking from day 0:
+	// a window partway through history still needs every earlier bar for
+	// signal generation, it just doesn't need to walk there one day at a
+	// time to get it.
+	cursor := make(map[string]int, len(fullCandles))
+	candles := make(map[string][]marketdata.Candle, len(fullCandles))
+	if startIdx > 0 {
+		beforeMs := days[startIdx-1].UnixMilli()
+		for symbol, cs := range fullCandles {
+			c := sort.Search(len(cs), func(i int) bool { return cs[i].Ts > beforeMs })
+			if c > 0 {
+				cursor[symbol] = c
+				candles[symbol] = cs[:c]
+			}
+		}
+	}
+
 	for i := startIdx; i < endIdx; i++ {
 		day := days[i]
-		candles := dayCandles[i]
+		dayMs := day.UnixMilli()
+		for symbol, cs := range fullCandles {
+			c := cursor[symbol]
+			for c < len(cs) && cs[c].Ts <= dayMs {
+				c++
+			}
+			if c != cursor[symbol] {
+				cursor[symbol] = c
+				candles[symbol] = cs[:c]
+			}
+		}
 
 		ctx := engine.StrategyContext{
 			Universe:         universe,

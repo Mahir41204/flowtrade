@@ -56,10 +56,8 @@ func fakeStrategy(days []time.Time, targetsByDay map[int][]engine.TargetPosition
 
 func TestSimulateOpensAndTracksAPosition(t *testing.T) {
 	days := []time.Time{day(0), day(1), day(2)}
-	dayCandles := []map[string][]marketdata.Candle{
-		{"TESTCO": {candle(0, 100)}},
-		{"TESTCO": {candle(0, 100), candle(1, 110)}},
-		{"TESTCO": {candle(0, 100), candle(1, 110), candle(2, 121)}},
+	fullCandles := map[string][]marketdata.Candle{
+		"TESTCO": {candle(0, 100), candle(1, 110), candle(2, 121)},
 	}
 	strat := fakeStrategy(days, map[int][]engine.TargetPosition{
 		0: {{Symbol: "TESTCO", TargetWeight: 1.0}},
@@ -67,7 +65,7 @@ func TestSimulateOpensAndTracksAPosition(t *testing.T) {
 		// unchanged and equity is marked to the new close.
 	})
 
-	result := simulate(strat, nil, nil, dayCandles, days, 0, 3, 10000)
+	result := simulate(strat, nil, nil, fullCandles, days, 0, 3, 10000)
 
 	if result.TotalTrades != 1 {
 		t.Fatalf("TotalTrades = %d, want 1 (a single opening buy)", result.TotalTrades)
@@ -95,16 +93,16 @@ func TestSimulateSellsBeforeBuysInTheSameTick(t *testing.T) {
 	// before the sell freed up cash, B's buy would be capped to near-zero
 	// leftover cash -- see simulate()'s own comment on why sells go first.
 	days := []time.Time{day(0), day(1)}
-	dayCandles := []map[string][]marketdata.Candle{
-		{"A": {candle(0, 100)}, "B": {candle(0, 50)}},
-		{"A": {candle(0, 100), candle(1, 100)}, "B": {candle(0, 50), candle(1, 50)}},
+	fullCandles := map[string][]marketdata.Candle{
+		"A": {candle(0, 100), candle(1, 100)},
+		"B": {candle(0, 50), candle(1, 50)},
 	}
 	strat := fakeStrategy(days, map[int][]engine.TargetPosition{
 		0: {{Symbol: "A", TargetWeight: 1.0}},
 		1: {{Symbol: "A", TargetWeight: 0}, {Symbol: "B", TargetWeight: 1.0}},
 	})
 
-	result := simulate(strat, nil, nil, dayCandles, days, 0, 2, 10000)
+	result := simulate(strat, nil, nil, fullCandles, days, 0, 2, 10000)
 
 	// Two trades on day 0 (the opening buy) + two on day 1 (sell A, buy B).
 	if result.TotalTrades != 3 {
@@ -122,16 +120,15 @@ func TestSimulateSellsBeforeBuysInTheSameTick(t *testing.T) {
 
 func TestSimulateClosesAPositionAndRecordsPnL(t *testing.T) {
 	days := []time.Time{day(0), day(1)}
-	dayCandles := []map[string][]marketdata.Candle{
-		{"TESTCO": {candle(0, 100)}},
-		{"TESTCO": {candle(0, 100), candle(1, 150)}}, // +50% before exit
+	fullCandles := map[string][]marketdata.Candle{
+		"TESTCO": {candle(0, 100), candle(1, 150)}, // +50% before exit
 	}
 	strat := fakeStrategy(days, map[int][]engine.TargetPosition{
 		0: {{Symbol: "TESTCO", TargetWeight: 1.0}},
 		1: {{Symbol: "TESTCO", TargetWeight: 0}}, // sell everything
 	})
 
-	result := simulate(strat, nil, nil, dayCandles, days, 0, 2, 10000)
+	result := simulate(strat, nil, nil, fullCandles, days, 0, 2, 10000)
 
 	if result.TotalTrades != 2 {
 		t.Fatalf("TotalTrades = %d, want 2 (open, close)", result.TotalTrades)
@@ -151,14 +148,14 @@ func TestSimulateSkipsARebalanceBelowMinNotional(t *testing.T) {
 	// skipped entirely -- no trade, no cash movement -- rather than
 	// recording a trade for float-rounding noise.
 	days := []time.Time{day(0)}
-	dayCandles := []map[string][]marketdata.Candle{
-		{"TESTCO": {candle(0, 100)}},
+	fullCandles := map[string][]marketdata.Candle{
+		"TESTCO": {candle(0, 100)},
 	}
 	strat := fakeStrategy(days, map[int][]engine.TargetPosition{
 		0: {{Symbol: "TESTCO", TargetWeight: 0.00001}}, // a few cents of notional on 10000 capital
 	})
 
-	result := simulate(strat, nil, nil, dayCandles, days, 0, 1, 10000)
+	result := simulate(strat, nil, nil, fullCandles, days, 0, 1, 10000)
 
 	if result.TotalTrades != 0 {
 		t.Errorf("TotalTrades = %d, want 0 -- a sub-minNotional target should be skipped, not traded", result.TotalTrades)
@@ -273,21 +270,39 @@ func TestTradingDaysDeduplicatesAndSorts(t *testing.T) {
 	}
 }
 
-func TestSnapshotPerDayIsAsOfHistoryOnly(t *testing.T) {
-	universe := map[string][]marketdata.Candle{
-		"A": {candle(0, 100), candle(1, 101), candle(2, 102)},
+// TestSimulateWindowSeesFullHistoryBeforeItsOwnStart exercises simulate's
+// binary-search cursor seeding (see its own doc comment) for a window that
+// doesn't start at day 0 -- e.g. a walk-forward window. It must see every
+// earlier bar for signal generation on its very first tick, not just the
+// bars from its own start onward, even though P&L is only tracked from
+// startIdx.
+func TestSimulateWindowSeesFullHistoryBeforeItsOwnStart(t *testing.T) {
+	days := []time.Time{day(0), day(1), day(2), day(3)}
+	fullCandles := map[string][]marketdata.Candle{
+		"A": {candle(0, 100), candle(1, 101), candle(2, 102), candle(3, 103)},
 	}
-	days := []time.Time{day(0), day(1), day(2)}
-	snaps := snapshotPerDay(universe, days)
 
-	if len(snaps[0]["A"]) != 1 {
-		t.Errorf("snapshot for day 0 has %d bars, want 1 (only day 0's own bar, nothing from the future)", len(snaps[0]["A"]))
+	var barsSeenOnFirstTick int
+	seen := false
+	strat := func(ctx engine.StrategyContext) engine.StrategyResult {
+		if !seen {
+			seen = true
+			barsSeenOnFirstTick = len(ctx.Candles["A"])
+		}
+		return engine.StrategyResult{}
 	}
-	if len(snaps[2]["A"]) != 3 {
-		t.Errorf("snapshot for day 2 has %d bars, want 3 (full history up to and including day 2)", len(snaps[2]["A"]))
+
+	// Window starts at day 2 (startIdx=2), skipping days 0-1 entirely --
+	// the only way it can correctly see 3 bars (days 0,1,2) on its first
+	// tick is via the pre-startIdx cursor seed, since the day-by-day cursor
+	// advance inside the loop only runs from startIdx onward.
+	simulate(strat, nil, nil, fullCandles, days, 2, 4, 10000)
+
+	if !seen {
+		t.Fatal("strategy was never invoked")
 	}
-	// The day-0 snapshot must not have "seen" day 1 or 2's close.
-	if snaps[0]["A"][len(snaps[0]["A"])-1].Close != 100 {
-		t.Errorf("day 0's snapshot's last close = %v, want 100 (must not leak future bars)", snaps[0]["A"][len(snaps[0]["A"])-1].Close)
+	if barsSeenOnFirstTick != 3 {
+		t.Errorf("bars seen on window's first tick (day 2) = %d, want 3 (days 0,1,2 -- full history up to and including the window's start)",
+			barsSeenOnFirstTick)
 	}
 }

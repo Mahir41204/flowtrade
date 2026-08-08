@@ -165,14 +165,6 @@ func Run(cfg Config) (Result, error) {
 		days = days[truncated:]
 	}
 
-	// dayCandles[i] is what the strategy would have seen AS OF days[i] --
-	// full history up to and including that day, regardless of which
-	// period (aggregate or a specific window) later replays it. This is
-	// what makes walk-forward windows meaningful for a long-lookback
-	// strategy: a window starting on day 200 still sees days 1-200 of
-	// price history, it just only starts COUNTING P&L from day 200.
-	dayCandles := snapshotPerDay(fullCandles, days)
-
 	result := Result{
 		StrategyEngineKey: cfg.EngineKey,
 		BarsAvailable:     barsAvailable,
@@ -188,7 +180,7 @@ func Run(cfg Config) (Result, error) {
 
 	strategyCfg := engine.ParseStrategyConfig(cfg.StrategyConfigJSON)
 
-	result.Aggregate = simulate(stratFn, strategyCfg, cfg.Universe, dayCandles, days, 0, len(days), cfg.Capital)
+	result.Aggregate = simulate(stratFn, strategyCfg, cfg.Universe, fullCandles, days, 0, len(days), cfg.Capital)
 
 	if cfg.Windows > 1 {
 		windowSize := len(days) / cfg.Windows
@@ -203,7 +195,7 @@ func Run(cfg Config) (Result, error) {
 			if w == cfg.Windows-1 {
 				end = len(days) // last window absorbs any remainder
 			}
-			result.Windows = append(result.Windows, simulate(stratFn, strategyCfg, cfg.Universe, dayCandles, days, start, end, cfg.Capital))
+			result.Windows = append(result.Windows, simulate(stratFn, strategyCfg, cfg.Universe, fullCandles, days, start, end, cfg.Capital))
 		}
 	}
 
@@ -292,29 +284,3 @@ func tradingDays(universe map[string][]marketdata.Candle) []time.Time {
 	return days
 }
 
-// snapshotPerDay precomputes, for every day index, each symbol's candle
-// slice truncated to "as of that day" -- cheap (re-slicing shares the
-// underlying array) and lets both the aggregate run and every window reuse
-// identical, correctly-scoped history without recomputing cursors per
-// period.
-func snapshotPerDay(universe map[string][]marketdata.Candle, days []time.Time) []map[string][]marketdata.Candle {
-	cursor := make(map[string]int, len(universe))
-	out := make([]map[string][]marketdata.Candle, len(days))
-
-	for i, day := range days {
-		dayMs := day.UnixMilli()
-		snap := make(map[string][]marketdata.Candle, len(universe))
-		for symbol, candles := range universe {
-			c := cursor[symbol]
-			for c < len(candles) && candles[c].Ts <= dayMs {
-				c++
-			}
-			cursor[symbol] = c
-			if c > 0 {
-				snap[symbol] = candles[:c]
-			}
-		}
-		out[i] = snap
-	}
-	return out
-}
