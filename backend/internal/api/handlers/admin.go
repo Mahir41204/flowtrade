@@ -260,15 +260,18 @@ type AdminUserSummary struct {
 // Matches on email substring only (case-insensitive) -- the one identifier a
 // support conversation reliably starts with. Requires at least 3 characters
 // so a single keystroke doesn't scan the whole users table on every request.
+// An empty q skips the filter entirely and just returns the most recent
+// signups -- the tab's default view (no query typed yet) used to show
+// nothing at all, so there was no way to browse new signups without already
+// knowing an email to search for.
 func (h *AdminHandler) SearchUsers(c *gin.Context) {
 	q := strings.TrimSpace(c.Query("q"))
-	if len(q) < 3 {
+	if q != "" && len(q) < 3 {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "q must be at least 3 characters"})
 		return
 	}
 
-	var rows []AdminUserSummary
-	err := database.DB.Table("users").
+	query := database.DB.Table("users").
 		Select(`users.id, users.email,
 		        COALESCE(profiles.full_name, '') AS full_name,
 		        COALESCE(profiles.kyc_status, 'pending') AS kyc_status,
@@ -280,8 +283,13 @@ func (h *AdminHandler) SearchUsers(c *gin.Context) {
 		// inserting a second one). Without the filter, an admin who also
 		// holds one or more granular scope rows (models.AdminScopes) would
 		// join once per row and come back as duplicate entries here.
-		Joins("LEFT JOIN user_roles ON user_roles.user_id = users.id AND user_roles.role IN ('user', 'admin')").
-		Where("users.email ILIKE ?", "%"+q+"%").
+		Joins("LEFT JOIN user_roles ON user_roles.user_id = users.id AND user_roles.role IN ('user', 'admin')")
+	if q != "" {
+		query = query.Where("users.email ILIKE ?", "%"+q+"%")
+	}
+
+	var rows []AdminUserSummary
+	err := query.
 		Order("users.created_at DESC").
 		Limit(25).
 		Scan(&rows).Error

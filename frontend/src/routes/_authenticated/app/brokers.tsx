@@ -108,9 +108,13 @@ function Brokers() {
   }
 
   async function disconnect(id: string) {
-    await brokersApi.disconnect(id);
-    qc.invalidateQueries();
-    toast.success("Disconnected");
+    try {
+      await brokersApi.disconnect(id);
+      qc.invalidateQueries();
+      toast.success("Disconnected");
+    } catch (err) {
+      toast.error(err instanceof ApiError ? err.message : "Couldn't disconnect");
+    }
   }
 
   async function toggleAutoTrading(conn: BrokerConnection) {

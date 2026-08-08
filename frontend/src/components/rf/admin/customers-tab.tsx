@@ -50,10 +50,14 @@ export function CustomersTab({
   const [flattening, setFlattening] = useState(false);
 
   const trimmedQuery = customerQuery.trim();
+  // An empty query is a valid request now (see handlers.AdminHandler.
+  // SearchUsers) -- it returns the most recent signups instead of erroring,
+  // so this tab has a default view instead of showing nothing until you
+  // already know an email to search for.
   const { data: customerResults, isFetching: searchingCustomers } = useQuery({
     queryKey: ["adm-user-search", trimmedQuery],
     queryFn: () => adminApi.searchUsers(trimmedQuery),
-    enabled: isAdmin && trimmedQuery.length >= 3,
+    enabled: isAdmin && (trimmedQuery.length === 0 || trimmedQuery.length >= 3),
   });
   const { data: customerAutomations } = useQuery({
     queryKey: ["adm-automations", selectedUser?.id],
@@ -226,11 +230,18 @@ export function CustomersTab({
             className="pl-9"
           />
         </div>
-        {trimmedQuery.length >= 3 && (
-          <div className="mt-3 divide-y divide-border rounded-md border border-border">
-            {searchingCustomers && <p className="p-3 text-xs text-muted-foreground">Searching…</p>}
+        {trimmedQuery.length === 0 && (
+          <p className="mb-2 mt-3 text-xs font-medium text-muted-foreground">
+            Recent signups
+          </p>
+        )}
+        {(trimmedQuery.length === 0 || trimmedQuery.length >= 3) && (
+          <div className="divide-y divide-border rounded-md border border-border">
+            {searchingCustomers && <p className="p-3 text-xs text-muted-foreground">Loading…</p>}
             {!searchingCustomers && (customerResults ?? []).length === 0 && (
-              <p className="p-3 text-xs text-muted-foreground">No matching accounts.</p>
+              <p className="p-3 text-xs text-muted-foreground">
+                {trimmedQuery.length === 0 ? "No accounts yet." : "No matching accounts."}
+              </p>
             )}
             {(customerResults ?? []).map((u) => (
               <button
@@ -271,12 +282,6 @@ export function CustomersTab({
         )}
         {trimmedQuery.length > 0 && trimmedQuery.length < 3 && (
           <p className="mt-3 text-xs text-muted-foreground">Type at least 3 characters to search.</p>
-        )}
-        {trimmedQuery.length === 0 && (
-          <p className="mt-3 text-xs text-muted-foreground">
-            Search by customer email to look up their account, automations, trades, and risk
-            events.
-          </p>
         )}
       </div>
 
