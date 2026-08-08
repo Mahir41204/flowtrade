@@ -1,0 +1,3 @@
+api.flowtrade.wystone.tech {
+	reverse_proxy localhost:3000
+}
