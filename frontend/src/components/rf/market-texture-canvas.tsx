@@ -27,7 +27,7 @@ export function MarketTextureCanvas({ className }: { className?: string }) {
 
     let width = 0;
     let height = 0;
-    let dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
 
     function resize() {
       const parent = canvas!.parentElement;
@@ -40,8 +40,19 @@ export function MarketTextureCanvas({ className }: { className?: string }) {
       ctx!.setTransform(dpr, 0, 0, dpr, 0, 0);
     }
 
-    function pathY(x: number, t: number, amp: number, freq: number, phase: number, baseline: number) {
-      return baseline + Math.sin(x * freq + t + phase) * amp + Math.sin(x * freq * 2.3 + t * 1.4) * (amp * 0.25);
+    function pathY(
+      x: number,
+      t: number,
+      amp: number,
+      freq: number,
+      phase: number,
+      baseline: number,
+    ) {
+      return (
+        baseline +
+        Math.sin(x * freq + t + phase) * amp +
+        Math.sin(x * freq * 2.3 + t * 1.4) * (amp * 0.25)
+      );
     }
 
     function drawFrame(t: number) {
