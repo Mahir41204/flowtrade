@@ -346,6 +346,12 @@ export interface Automation {
   /** This automation's own candidate-pool override, only meaningful when
    * universe_mode is "custom" -- see engine.ResolveUniverse. */
   symbols: string[];
+  /** Bar granularity strategy signals are generated from -- "1day" (or
+   * empty, same thing) is the pre-existing behavior. See
+   * models.Automation.Timeframe. */
+  timeframe: string;
+  /** Only meaningful when timeframe is "custom" -- bucket size in trading days. */
+  custom_timeframe_days: number;
   strategies: Strategy;
 }
 

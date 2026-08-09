@@ -223,8 +223,14 @@ func (s *LiveRuntime) evaluate(auto models.Automation, universeCandles map[strin
 	// for sector/correlation classification.
 	universe, universeSource := ResolveUniverse(auto.UserID, auto.UniverseMode, automationSymbols(auto.Symbols))
 
+	// Same per-automation timeframe resampling the simulated path applies
+	// (see engine.go's candlesForTimeframe) -- "1day"/empty is the identity,
+	// so a live automation that never opted into a coarser timeframe reads
+	// universeCandles unchanged. priceOf above deliberately stays on raw
+	// daily data regardless: a real fill always executes at today's actual
+	// price, never a resampled weekly/monthly aggregate's close.
 	sctx := StrategyContext{
-		Universe: universe, Candles: universeCandles,
+		Universe: universe, Candles: resampleForTimeframe(universeCandles, auto.Timeframe, auto.CustomTimeframeDays),
 		CurrentPositions: posMap, Exitable: exitableSymbols(auto.ID, posMap),
 		Config: cfg, Capital: auto.Capital, Now: now,
 	}

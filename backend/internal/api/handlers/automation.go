@@ -55,6 +55,13 @@ type CreateAutomationRequest struct {
 	// automation's candidate pool is confined to, independent of the user's
 	// shared watchlist and every other automation.
 	Symbols []string `json:"symbols"`
+	// Timeframe is the bar granularity this automation's strategy signals
+	// are generated from -- omitted/"1day" preserves the only behavior that
+	// existed before this field (see models.Automation.Timeframe and
+	// engine.ValidateTimeframe for the accepted values).
+	Timeframe string `json:"timeframe"`
+	// CustomTimeframeDays is only read when Timeframe == "custom".
+	CustomTimeframeDays int `json:"custom_timeframe_days"`
 }
 
 // validAutomationModes mirrors the three modes engine.go's tick()/live.go's
@@ -161,6 +168,11 @@ func (h *AutomationHandler) Create(c *gin.Context) {
 	}
 	if universeMode != engine.UniverseModeAll && universeMode != engine.UniverseModeWatchlist && universeMode != engine.UniverseModeCustom {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "universe_mode must be \"all\", \"watchlist\", or \"custom\""})
+		return
+	}
+
+	if err := engine.ValidateTimeframe(req.Timeframe, req.CustomTimeframeDays); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
 
@@ -362,16 +374,18 @@ func (h *AutomationHandler) Create(c *gin.Context) {
 	}
 
 	auto := models.Automation{
-		ID:                 uuid.New(),
-		UserID:             userID.(uuid.UUID),
-		StrategyID:         strategyUUID,
-		BrokerConnectionID: brokerConnID,
-		Mode:               req.Mode,
-		Capital:            req.Capital,
-		Status:             "running",
-		RiskConfig:         req.RiskConfig,
-		Symbols:            symbolsJSON,
-		UniverseMode:       universeMode,
+		ID:                  uuid.New(),
+		UserID:              userID.(uuid.UUID),
+		StrategyID:          strategyUUID,
+		BrokerConnectionID:  brokerConnID,
+		Mode:                req.Mode,
+		Capital:             req.Capital,
+		Status:              "running",
+		RiskConfig:          req.RiskConfig,
+		Symbols:             symbolsJSON,
+		UniverseMode:        universeMode,
+		Timeframe:           req.Timeframe,
+		CustomTimeframeDays: req.CustomTimeframeDays,
 	}
 
 	if auto.RiskConfig == "" {

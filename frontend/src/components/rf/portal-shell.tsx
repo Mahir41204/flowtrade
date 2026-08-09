@@ -20,6 +20,7 @@ import {
   X,
   ShieldCheck,
   Star,
+  CandlestickChart,
 } from "lucide-react";
 import { authApi } from "@/lib/api/resources";
 import { notificationsApi } from "@/lib/api/resources";
@@ -40,6 +41,7 @@ const NAV_GROUPS = [
     label: "Trading",
     items: [
       { to: "/app/watchlist", label: "Watchlist", icon: Star },
+      { to: "/app/charts", label: "Charts", icon: CandlestickChart },
       { to: "/app/trade", label: "Manual trade", icon: TrendingUp },
       { to: "/app/trades", label: "Trade history", icon: History },
       { to: "/app/analytics", label: "Analytics", icon: LineChart },

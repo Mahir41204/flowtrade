@@ -42,6 +42,56 @@ const TIMEFRAMES: { label: string; interval: string; outputsize: number; refetch
 const SMA20_COLOR = "#f0b90b";
 const SMA50_COLOR = "#7e57c2";
 
+type CustomUnit = "minutes" | "hours" | "days" | "weeks" | "months";
+
+const CUSTOM_UNIT_LABELS: Record<CustomUnit, string> = {
+  minutes: "min",
+  hours: "hr",
+  days: "day",
+  weeks: "wk",
+  months: "mo",
+};
+
+const MINUTES_PER_UNIT: Record<CustomUnit, number> = {
+  minutes: 1,
+  hours: 60,
+  days: 60 * 24,
+  weeks: 60 * 24 * 7,
+  months: 60 * 24 * 30,
+};
+
+// resolveCustomRange maps an arbitrary "look back N units" request (e.g. 45
+// minutes, 2 weeks) onto one of the SAME granularities the preset buttons
+// use, picking the finest one that can actually cover the requested span
+// without exceeding GetCandles' own per-interval outputsize cap (500
+// intraday, 10000 daily-and-up -- see handlers.maxOutputSize). There's no
+// bespoke "45-minute candle" bucket on the backend; this is "how far back",
+// not "what bucket size", matching how a charting platform's time-range
+// picker (as opposed to its timeframe/interval picker) actually works.
+function resolveCustomRange(
+  amount: number,
+  unit: CustomUnit,
+): { interval: string; outputsize: number; refetchMs: number } {
+  const totalMinutes = Math.max(1, amount * MINUTES_PER_UNIT[unit]);
+  const candidates: { interval: string; barMinutes: number; cap: number; refetchMs: number }[] = [
+    { interval: "1min", barMinutes: 1, cap: 500, refetchMs: 15_000 },
+    { interval: "5min", barMinutes: 5, cap: 500, refetchMs: 20_000 },
+    { interval: "30min", barMinutes: 30, cap: 500, refetchMs: 45_000 },
+    { interval: "1h", barMinutes: 60, cap: 500, refetchMs: 60_000 },
+    { interval: "1day", barMinutes: 60 * 24, cap: 10_000, refetchMs: 60_000 },
+    { interval: "1week", barMinutes: 60 * 24 * 7, cap: 10_000, refetchMs: 120_000 },
+  ];
+  for (const c of candidates) {
+    const bars = Math.ceil(totalMinutes / c.barMinutes);
+    if (bars <= c.cap) {
+      return { interval: c.interval, outputsize: Math.max(2, bars), refetchMs: c.refetchMs };
+    }
+  }
+  // Longer than 1week bars can cover within the cap (~192 years) -- fall
+  // back to "all" rather than an interval that would silently truncate.
+  return { interval: "all", outputsize: 10_000, refetchMs: 120_000 };
+}
+
 function toUTCTimestamp(iso: string): UTCTimestamp {
   return Math.floor(new Date(iso).getTime() / 1000) as UTCTimestamp;
 }
@@ -74,7 +124,23 @@ export function TradingChart({ symbol, height = 480 }: { symbol: string; height?
   const [showSMA20, setShowSMA20] = useState(true);
   const [showSMA50, setShowSMA50] = useState(true);
   const [showVolume, setShowVolume] = useState(true);
-  const timeframe = TIMEFRAMES[timeframeIdx];
+
+  // Custom range is a peer of the preset timeframe buttons, not a modifier
+  // on top of them -- picking one replaces the other as the active fetch,
+  // same as clicking a different preset would. customRange is null until
+  // the user actually applies one; customDraft holds the form's in-progress
+  // values so opening the popover doesn't immediately change the chart.
+  const [customRange, setCustomRange] = useState<{ amount: number; unit: CustomUnit } | null>(null);
+  const [customOpen, setCustomOpen] = useState(false);
+  const [customDraft, setCustomDraft] = useState<{ amount: number; unit: CustomUnit }>({
+    amount: 45,
+    unit: "minutes",
+  });
+
+  const timeframe = customRange
+    ? resolveCustomRange(customRange.amount, customRange.unit)
+    : TIMEFRAMES[timeframeIdx];
+  const customLabel = customRange ? `${customRange.amount}${CUSTOM_UNIT_LABELS[customRange.unit]}` : null;
 
   const containerRef = useRef<HTMLDivElement>(null);
   const chartRef = useRef<IChartApi | null>(null);
@@ -107,7 +173,7 @@ export function TradingChart({ symbol, height = 480 }: { symbol: string; height?
 
   const { isOpen: marketOpen } = useMarketOpen();
   const { data, isFetching, error } = useQuery({
-    queryKey: ["trading-chart-candles", symbol, timeframe.interval],
+    queryKey: ["trading-chart-candles", symbol, timeframe.interval, timeframe.outputsize],
     queryFn: () => marketApi.candles(symbol, timeframe.interval, timeframe.outputsize),
     refetchInterval: marketOpen ? timeframe.refetchMs : false,
   });
@@ -244,14 +310,17 @@ export function TradingChart({ symbol, height = 480 }: { symbol: string; height?
   return (
     <div className="w-full min-w-0 overflow-hidden rounded-xl border border-border bg-card">
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border p-3">
-        <div className="flex items-center gap-1">
+        <div className="relative flex flex-wrap items-center gap-1">
           {TIMEFRAMES.map((tf, i) => (
             <button
               key={tf.label}
-              onClick={() => setTimeframeIdx(i)}
+              onClick={() => {
+                setTimeframeIdx(i);
+                setCustomRange(null);
+              }}
               className={cn(
                 "rounded-md px-2.5 py-1 text-xs font-medium",
-                i === timeframeIdx
+                !customRange && i === timeframeIdx
                   ? "bg-primary/15 text-primary"
                   : "text-muted-foreground hover:bg-surface-2",
               )}
@@ -259,6 +328,54 @@ export function TradingChart({ symbol, height = 480 }: { symbol: string; height?
               {tf.label}
             </button>
           ))}
+          <button
+            onClick={() => {
+              setCustomDraft(customRange ?? customDraft);
+              setCustomOpen((v) => !v);
+            }}
+            className={cn(
+              "rounded-md px-2.5 py-1 text-xs font-medium",
+              customRange
+                ? "bg-primary/15 text-primary"
+                : "text-muted-foreground hover:bg-surface-2",
+            )}
+          >
+            {customLabel ?? "Custom"}
+          </button>
+          {customOpen && (
+            <div className="absolute left-0 top-full z-20 mt-1 flex items-center gap-2 rounded-md border border-border bg-card p-2 shadow-lg">
+              <span className="text-xs text-muted-foreground">Last</span>
+              <input
+                type="number"
+                min={1}
+                value={customDraft.amount}
+                onChange={(e) =>
+                  setCustomDraft((d) => ({ ...d, amount: Math.max(1, Number(e.target.value)) }))
+                }
+                className="w-16 rounded-md border border-border bg-surface px-2 py-1 text-xs"
+              />
+              <select
+                value={customDraft.unit}
+                onChange={(e) => setCustomDraft((d) => ({ ...d, unit: e.target.value as CustomUnit }))}
+                className="rounded-md border border-border bg-surface px-2 py-1 text-xs"
+              >
+                <option value="minutes">minutes</option>
+                <option value="hours">hours</option>
+                <option value="days">days</option>
+                <option value="weeks">weeks</option>
+                <option value="months">months</option>
+              </select>
+              <button
+                onClick={() => {
+                  setCustomRange(customDraft);
+                  setCustomOpen(false);
+                }}
+                className="rounded-md bg-primary/15 px-2.5 py-1 text-xs font-medium text-primary hover:bg-primary/25"
+              >
+                Apply
+              </button>
+            </div>
+          )}
         </div>
         <div className="flex items-center gap-3 text-xs">
           <button

@@ -475,10 +475,43 @@ type Automation struct {
 	// so every Automation row written before this field did keeps its exact
 	// original behavior (watchlist-if-set, else full index) with zero
 	// backfill needed.
-	UniverseMode    string     `gorm:"type:text;default:'watchlist';not null" json:"universe_mode"`
-	StartedAt       time.Time  `gorm:"default:now();not null" json:"started_at"`
-	LastTickAt      *time.Time `json:"last_tick_at"`
-	LastRebalanceAt *time.Time `json:"last_rebalance_at"`
+	UniverseMode string `gorm:"type:text;default:'watchlist';not null" json:"universe_mode"`
+	// Timeframe is the bar granularity this automation's strategy signals
+	// are generated from -- "1day" (the default, and the ONLY behavior that
+	// existed before this field) means every tick reads the same daily bars
+	// it always has; anything else means the engine first resamples that
+	// same stored daily history into coarser candles (see
+	// engine.resampleForTimeframe) before handing them to the strategy
+	// function, exactly the same "1week"/"1month"/"3month"/"6month"/"1year"
+	// buckets GET /api/market/candles already offers for chart viewing (see
+	// marketfeed.ResampleDaily) -- reusing proven bucketing rather than a
+	// second implementation. "custom" is a fixed N-trading-day bucket
+	// instead of a calendar one; see CustomTimeframeDays.
+	//
+	// A strategy's own period-based parameters (a "200-day SMA", a "12-1
+	// month momentum" lookback) are expressed in units of WHATEVER
+	// timeframe it's fed -- selecting "1week" doesn't rescale those
+	// parameters, it reinterprets what one period means, the same way
+	// switching a TradingView chart from daily to weekly candles changes
+	// what a "200" moving average means without changing the number 200.
+	// That's a deliberate, disclosed tradeoff (see the deploy UI's own
+	// copy), not an oversight: rescaling every strategy's own constants per
+	// timeframe would need per-strategy work this field doesn't attempt.
+	//
+	// The default ('1day') needs no backfill despite AutoMigrate never
+	// populating new columns for existing rows (see CLAUDE.md) -- an empty
+	// string reads identically to "1day" everywhere this is checked, so a
+	// pre-existing row is behaviorally unchanged whether or not the column
+	// default itself back-populated it.
+	Timeframe string `gorm:"type:text;default:'1day';not null" json:"timeframe"`
+	// CustomTimeframeDays is only read when Timeframe == "custom" -- the
+	// bucket size in trading days (e.g. 10 -- "every 10 stored daily bars
+	// become one candle"), not calendar days, so it isn't distorted by
+	// weekends/holidays the way a calendar-day count would be.
+	CustomTimeframeDays int        `gorm:"default:0;not null" json:"custom_timeframe_days"`
+	StartedAt           time.Time  `gorm:"default:now();not null" json:"started_at"`
+	LastTickAt          *time.Time `json:"last_tick_at"`
+	LastRebalanceAt     *time.Time `json:"last_rebalance_at"`
 
 	// EntriesHaltedAt/EntriesHaltedReason record that the engine has stopped
 	// opening NEW positions for this automation while leaving exits enabled

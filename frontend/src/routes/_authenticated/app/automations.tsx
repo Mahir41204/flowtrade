@@ -184,6 +184,15 @@ function Automations() {
                             {a.strategies?.category} ·{" "}
                             {a.mode === "paper" ? "Paper" : a.mode === "live" ? "Live" : "Live-sim"}{" "}
                             · {inr(Number(a.capital))} · started {relTime(a.started_at)}
+                            {a.timeframe && a.timeframe !== "1day" && (
+                              <>
+                                {" "}
+                                ·{" "}
+                                {a.timeframe === "custom"
+                                  ? `every ${a.custom_timeframe_days}d chart`
+                                  : `${a.timeframe} chart`}
+                              </>
+                            )}
                           </p>
                           {a.symbols.length > 0 && (
                             <p

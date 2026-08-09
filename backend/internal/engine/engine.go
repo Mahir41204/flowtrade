@@ -408,6 +408,27 @@ func (s *SimulationRuntime) tick() {
 	now := time.Now()
 	priceOf := priceLookup(universeCandles)
 
+	// Per-timeframe candle sets are resampled from universeCandles lazily,
+	// at most once per (timeframe, customDays) pair actually in use THIS
+	// tick, and reused across every automation sharing that pair -- most
+	// ticks only ever see "1day" (the default), which resolves to
+	// universeCandles itself with no resampling work at all (see
+	// resampleForTimeframe). priceOf above deliberately stays on the raw
+	// daily universeCandles regardless: a fill always executes at today's
+	// real price, never a resampled weekly/monthly aggregate's close, the
+	// same way trading off a weekly chart on a real platform still fills at
+	// today's price.
+	candlesByTimeframe := map[string]map[string][]marketdata.Candle{}
+	candlesForTimeframe := func(timeframe string, customDays int) map[string][]marketdata.Candle {
+		key := fmt.Sprintf("%s|%d", timeframe, customDays)
+		if cached, ok := candlesByTimeframe[key]; ok {
+			return cached
+		}
+		resampled := resampleForTimeframe(universeCandles, timeframe, customDays)
+		candlesByTimeframe[key] = resampled
+		return resampled
+	}
+
 	// Resting manual orders are worked FIRST, and unconditionally -- before
 	// the early return for "no automations", before the data and market
 	// gates. A user's limit order must be able to trigger (and, after the
@@ -520,7 +541,7 @@ func (s *SimulationRuntime) tick() {
 
 		ctx := StrategyContext{
 			Universe:         universe,
-			Candles:          universeCandles,
+			Candles:          candlesForTimeframe(auto.Timeframe, auto.CustomTimeframeDays),
 			CurrentPositions: posMap,
 			Exitable:         exitableSymbols(auto.ID, posMap),
 			Config:           cfg,

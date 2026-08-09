@@ -33,6 +33,19 @@ const ALL_BROKER_NAMES: Record<string, string> = {
 // backend/internal/broker's real (non-stub) registrations.
 const REAL_BROKER_CODES = new Set(["motilal_oswal", "upstox"]);
 
+// Mirrors the exact bucket names GET /api/market/candles already resamples
+// daily bars into for chart viewing (marketfeed.ResampleDaily) and
+// engine.ValidateTimeframe accepts on the backend -- reusing the same set
+// rather than inventing a parallel one.
+const TIMEFRAME_OPTIONS = [
+  { value: "1day", label: "Daily" },
+  { value: "1week", label: "Weekly" },
+  { value: "1month", label: "Monthly" },
+  { value: "3month", label: "Quarterly" },
+  { value: "6month", label: "Half-yearly" },
+  { value: "1year", label: "Yearly" },
+];
+
 function Deploy() {
   const { id } = Route.useParams();
   const { user } = useAuthUser();
@@ -55,6 +68,13 @@ function Deploy() {
   const [poolChoice, setPoolChoice] = useState<"all" | "watchlist" | "custom">("all");
   const [customSymbols, setCustomSymbols] = useState<string[]>([]);
   const [symbolSearch, setSymbolSearch] = useState("");
+  // Which bar granularity this deployment's strategy signals are generated
+  // from -- "1day" (the default) is the ONLY behavior that existed before
+  // this control did. See models.Automation.Timeframe's own doc comment for
+  // why a coarser choice REINTERPRETS a strategy's period-based parameters
+  // rather than rescaling them.
+  const [timeframe, setTimeframe] = useState("1day");
+  const [customDays, setCustomDays] = useState(10);
 
   const { data: strategy } = useQuery({
     queryKey: ["strategy", id],
@@ -144,6 +164,8 @@ function Deploy() {
         // doesn't carry a "custom"/"watchlist" value that would never apply.
         universe_mode: symbolScoped ? poolChoice : "all",
         symbols: symbolScoped && poolChoice === "custom" ? customSymbols : undefined,
+        timeframe,
+        custom_timeframe_days: timeframe === "custom" ? customDays : undefined,
       });
       qc.invalidateQueries();
       toast.success("Automation started");
@@ -495,6 +517,68 @@ function Deploy() {
               </div>
             </Section>
 
+            <Section
+              title="Trading timeframe"
+              subtitle="Which bar this strategy's rules read -- e.g. gold on a weekly chart instead of daily."
+            >
+              <div className="p-5">
+                <div className="flex flex-wrap items-center gap-1.5 rounded-md border border-border bg-surface p-0.5 text-xs w-fit">
+                  {TIMEFRAME_OPTIONS.map((opt) => (
+                    <button
+                      key={opt.value}
+                      onClick={() => setTimeframe(opt.value)}
+                      className={`rounded px-3 py-1.5 font-medium transition-colors ${timeframe === opt.value ? "bg-primary/10 text-primary" : "text-muted-foreground hover:text-foreground"}`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                  <button
+                    onClick={() => setTimeframe("custom")}
+                    className={`rounded px-3 py-1.5 font-medium transition-colors ${timeframe === "custom" ? "bg-primary/10 text-primary" : "text-muted-foreground hover:text-foreground"}`}
+                  >
+                    Custom
+                  </button>
+                </div>
+
+                {timeframe === "custom" && (
+                  <div className="mt-3 flex items-center gap-2">
+                    <span className="text-sm text-muted-foreground">Every</span>
+                    <Input
+                      type="number"
+                      min={2}
+                      max={90}
+                      value={customDays}
+                      onChange={(e) => setCustomDays(Number(e.target.value))}
+                      className="w-20"
+                    />
+                    <span className="text-sm text-muted-foreground">trading days = one candle</span>
+                  </div>
+                )}
+
+                {timeframe === "1day" ? (
+                  <p className="mt-3 text-xs text-muted-foreground">
+                    Reads the daily chart -- the same behavior every strategy has always had.
+                  </p>
+                ) : (
+                  <div className="mt-3 flex items-start gap-2 rounded-md border border-warning/30 bg-warning/5 p-3 text-xs text-warning">
+                    <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+                    <p>
+                      This strategy's rules will read{" "}
+                      {timeframe === "custom"
+                        ? `candles built from every ${customDays} trading days`
+                        : `${TIMEFRAME_OPTIONS.find((o) => o.value === timeframe)?.label.toLowerCase()} candles`}{" "}
+                      instead of daily ones. Any period-based setting it uses (e.g. a "200-day"
+                      moving average) is interpreted in units of THIS timeframe, not recalculated for
+                      it -- the same way switching a chart from daily to weekly changes what a "200"
+                      moving average means without changing the number 200. Orders still fill at
+                      today's real price regardless of timeframe; only signal generation is
+                      affected.
+                    </p>
+                  </div>
+                )}
+              </div>
+            </Section>
+
             <Section title="Risk controls">
               <div className="grid gap-4 p-5 md:grid-cols-2">
                 <div>
@@ -536,6 +620,14 @@ function Deploy() {
                 <div className="flex justify-between">
                   <span className="text-muted-foreground">Mode</span>
                   <span className="capitalize">{mode.replace("_", "-")}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-muted-foreground">Timeframe</span>
+                  <span>
+                    {timeframe === "custom"
+                      ? `Every ${customDays} days`
+                      : TIMEFRAME_OPTIONS.find((o) => o.value === timeframe)?.label}
+                  </span>
                 </div>
                 <div className="flex justify-between">
                   <span className="text-muted-foreground">Capital</span>

@@ -444,6 +444,12 @@ export const automationsApi = {
     /** Only read when universe_mode is "custom" -- confines THIS
      * automation's candidate pool to exactly these tickers. */
     symbols?: string[];
+    /** Bar granularity this automation's strategy signals are generated
+     * from -- omitted/"1day" is the pre-existing behavior. See
+     * models.Automation.Timeframe. */
+    timeframe?: string;
+    /** Only read when timeframe is "custom" -- bucket size in trading days. */
+    custom_timeframe_days?: number;
   }) =>
     apiRequest<Automation>("/api/automations", {
       method: "POST",
