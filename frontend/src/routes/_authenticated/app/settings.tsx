@@ -595,21 +595,21 @@ function Settings() {
                 <div className="flex items-center justify-between gap-3 rounded-lg border border-border p-3">
                   <div>
                     <p className="text-sm font-medium">Daily</p>
-                    <p className="text-xs text-muted-foreground">Every trading day, 3:35 PM IST</p>
+                    <p className="text-xs text-muted-foreground">Every trading day, 3:40 PM IST</p>
                   </div>
                   <Switch checked={dailyReports} onCheckedChange={setDailyReports} />
                 </div>
                 <div className="flex items-center justify-between gap-3 rounded-lg border border-border p-3">
                   <div>
                     <p className="text-sm font-medium">Weekly</p>
-                    <p className="text-xs text-muted-foreground">Friday, 3:45 PM IST</p>
+                    <p className="text-xs text-muted-foreground">Friday, 3:50 PM IST</p>
                   </div>
                   <Switch checked={weeklyReports} onCheckedChange={setWeeklyReports} />
                 </div>
                 <div className="flex items-center justify-between gap-3 rounded-lg border border-border p-3">
                   <div>
                     <p className="text-sm font-medium">Monthly</p>
-                    <p className="text-xs text-muted-foreground">Last trading day, 3:45 PM IST</p>
+                    <p className="text-xs text-muted-foreground">Last trading day, 3:50 PM IST</p>
                   </div>
                   <Switch checked={monthlyReports} onCheckedChange={setMonthlyReports} />
                 </div>
