@@ -127,6 +127,13 @@ func (h *AutomationHandler) Create(c *gin.Context) {
 		return
 	}
 
+	// Applies to every mode -- paper, live_sim, and live -- not just real
+	// money. See phoneNotVerified's own doc comment.
+	if blocked, reason := phoneNotVerified(userID.(uuid.UUID)); blocked {
+		c.JSON(http.StatusForbidden, gin.H{"error": reason})
+		return
+	}
+
 	var req CreateAutomationRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})

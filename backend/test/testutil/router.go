@@ -116,8 +116,16 @@ func CookieFrom(t *testing.T, w *httptest.ResponseRecorder, name string) *http.C
 
 // RegisterAndLogin creates a fresh user via the real /api/auth/register
 // endpoint, completes email verification (login is hard-gated on it -- see
-// handlers.AuthHandler.Login), and returns their access token and user ID.
-// Fails the test immediately on any unexpected response.
+// handlers.AuthHandler.Login) and phone verification (trading is hard-gated
+// on it -- see handlers.phoneNotVerified), and returns their access token
+// and user ID. Fails the test immediately on any unexpected response.
+//
+// Every caller of this gets a fully-onboarded user by default, the same
+// reasoning as verifying email here rather than leaving every other test
+// to do it: a test isn't usually ABOUT the phone-verification gate itself
+// (TestManualTradeRequiresVerifiedPhone and its siblings are), it just
+// needs a user who can place trades. Register a second user manually via
+// DoJSON directly if a test specifically wants an unverified one.
 //
 // Register itself no longer returns a session (see handlers.AuthHandler.
 // Register) -- it hands back a dev_verification_link instead, the same
@@ -162,6 +170,11 @@ func RegisterAndLogin(t *testing.T, r *gin.Engine, email, password string) (acce
 	}
 	if verifyResp.AccessToken == "" || verifyResp.User.ID == "" {
 		t.Fatalf("verify-email: expected an access token and user id in the response, got: %s", wVerify.Body.String())
+	}
+
+	wVerifyPhone := DoJSON(t, r, http.MethodPost, "/api/user/phone/verify", nil, verifyResp.AccessToken, nil)
+	if wVerifyPhone.Code != http.StatusOK {
+		t.Fatalf("verify-phone: status = %d, want 200, body: %s", wVerifyPhone.Code, wVerifyPhone.Body.String())
 	}
 
 	return verifyResp.AccessToken, verifyResp.User.ID

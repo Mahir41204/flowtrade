@@ -21,3 +21,21 @@ func activeRestriction(userID uuid.UUID, kind string) (blocked bool, reason stri
 	}
 	return true, r.Reason
 }
+
+// phoneNotVerified gates opening new risk (a manual buy, deploying an
+// automation in any mode) on models.Profile.PhoneVerified -- see that
+// field's own doc comment for why verification is self-attested rather
+// than a real SMS/OTP check. Mirrors activeRestriction's "reducing risk is
+// never blocked" posture: this is only ever checked before something NEW
+// gets opened, never before an exit, so a phone edit that resets
+// verification can't trap anyone in a position they can no longer close.
+func phoneNotVerified(userID uuid.UUID) (blocked bool, reason string) {
+	var profile models.Profile
+	if err := database.DB.Select("phone_verified").Where("id = ?", userID).First(&profile).Error; err != nil {
+		return true, "Verify your phone number on the Settings page before trading."
+	}
+	if profile.PhoneVerified {
+		return false, ""
+	}
+	return true, "Verify your phone number on the Settings page before trading."
+}

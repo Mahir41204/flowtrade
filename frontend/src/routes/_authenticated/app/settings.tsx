@@ -13,7 +13,7 @@ import { toast } from "sonner";
 import { Textarea } from "@/components/ui/textarea";
 import { dateTime } from "@/lib/format";
 import { useTheme } from "@/lib/theme";
-import { Moon, Sun } from "lucide-react";
+import { Moon, Sun, CheckCircle2 } from "lucide-react";
 
 export const Route = createFileRoute("/_authenticated/app/settings")({
   component: Settings,
@@ -197,6 +197,8 @@ function Settings() {
   const qc = useQueryClient();
   const [theme, setTheme] = useTheme();
   const [fullName, setFullName] = useState("");
+  const [phone, setPhone] = useState("");
+  const [verifyingPhone, setVerifyingPhone] = useState(false);
   const [riskProfile, setRiskProfile] = useState("moderate");
   const [supportMsg, setSupportMsg] = useState("");
   const [sendingSupportMsg, setSendingSupportMsg] = useState(false);
@@ -251,6 +253,7 @@ function Settings() {
   useEffect(() => {
     if (user) {
       setFullName(user.full_name ?? "");
+      setPhone(user.phone ?? "");
       setRiskProfile(user.risk_profile ?? "moderate");
       setKycFullName(user.full_name ?? "");
       // PAN/DOB are never sent back to the client -- they're encrypted at rest
@@ -325,13 +328,36 @@ function Settings() {
     if (!user) return;
     setSaving(true);
     try {
-      await userApi.updateProfile({ full_name: fullName, risk_profile: riskProfile });
+      await userApi.updateProfile({ full_name: fullName, risk_profile: riskProfile, phone });
       qc.invalidateQueries({ queryKey: ["auth", "me"] });
       toast.success("Profile updated");
     } catch (err) {
       toast.error(err instanceof ApiError ? err.message : "Failed to update profile");
     } finally {
       setSaving(false);
+    }
+  }
+
+  // Self-attested, not a real SMS/OTP check -- see models.Profile.
+  // PhoneVerified's own doc comment for why (no viable free SMS gateway
+  // for a product this size). Blocked server-side if there's an unsaved
+  // phone edit sitting in the input, since verifying would otherwise
+  // attest to whatever number is currently on file, not what's on screen.
+  async function verifyPhone() {
+    if (!user) return;
+    if (phone !== (user.phone ?? "")) {
+      toast.error("Save your phone number first, then verify it");
+      return;
+    }
+    setVerifyingPhone(true);
+    try {
+      await userApi.verifyPhone();
+      qc.invalidateQueries({ queryKey: ["auth", "me"] });
+      toast.success("Phone verified");
+    } catch (err) {
+      toast.error(err instanceof ApiError ? err.message : "Failed to verify phone");
+    } finally {
+      setVerifyingPhone(false);
     }
   }
 
@@ -369,6 +395,41 @@ function Settings() {
                   onChange={(e) => setFullName(e.target.value)}
                   className="mt-1.5"
                 />
+              </div>
+              <div>
+                <Label>Phone number</Label>
+                <div className="mt-1.5 flex items-center gap-2">
+                  <Input
+                    type="tel"
+                    value={phone}
+                    onChange={(e) => setPhone(e.target.value)}
+                    placeholder="98765 43210"
+                    className="flex-1"
+                  />
+                  {user?.phone_verified && phone === (user.phone ?? "") ? (
+                    <span className="flex shrink-0 items-center gap-1 rounded-full bg-success/10 px-2.5 py-1.5 text-xs font-medium text-success">
+                      <CheckCircle2 className="h-3.5 w-3.5" /> Verified
+                    </span>
+                  ) : (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      className="shrink-0"
+                      onClick={verifyPhone}
+                      disabled={verifyingPhone || !phone.trim()}
+                    >
+                      {verifyingPhone ? "Verifying…" : "Verify"}
+                    </Button>
+                  )}
+                </div>
+                <p className="mt-1.5 text-xs text-muted-foreground">
+                  {phone !== (user?.phone ?? "")
+                    ? "Save your number below, then verify it."
+                    : user?.phone_verified
+                      ? "Verified -- required before paper, live-sim, or live trades."
+                      : "Not verified yet -- required before paper, live-sim, or live trades."}
+                </p>
               </div>
               <div>
                 <Label>Risk profile</Label>

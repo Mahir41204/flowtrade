@@ -224,8 +224,13 @@ export const userApi = {
     return user;
   },
 
-  updateProfile(updates: { full_name?: string; risk_profile?: string }) {
+  updateProfile(updates: { full_name?: string; risk_profile?: string; phone?: string }) {
     return apiRequest<User>("/api/user/profile", { method: "POST", body: updates });
+  },
+
+  /** Self-attested, not a real SMS/OTP check -- see models.Profile.PhoneVerified. */
+  verifyPhone() {
+    return apiRequest<User>("/api/user/phone/verify", { method: "POST" });
   },
 
   submitKYC(input: { full_name: string; pan: string; dob: string }) {

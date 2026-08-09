@@ -44,6 +44,7 @@ func SetupRoutes(r *gin.Engine) {
 			userHandler := &handlers.UserHandler{}
 			protected.GET("/user/profile", userHandler.GetProfile)
 			protected.POST("/user/profile", userHandler.UpdateProfile)
+			protected.POST("/user/phone/verify", userHandler.VerifyPhone)
 			protected.GET("/user/role", userHandler.GetRole)
 
 			kycHandler := &handlers.KYCHandler{}

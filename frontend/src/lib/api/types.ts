@@ -2,6 +2,10 @@ export interface User {
   id: string;
   email: string;
   full_name: string;
+  phone: string;
+  /** Self-attested -- there's no free SMS/OTP gateway wired in (see
+   * models.Profile.PhoneVerified). Gates paper/live_sim/live trading. */
+  phone_verified: boolean;
   kyc_status: string;
   risk_profile: string;
   role: string;

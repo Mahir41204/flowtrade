@@ -72,8 +72,19 @@ type Profile struct {
 	// government ID material, and the admin notification email needs to
 	// read it directly. Empty for any account created before this field
 	// existed; no backfill possible (nothing to derive it from).
-	Phone     string `gorm:"type:text" json:"phone"`
-	KYCStatus string `gorm:"type:text;default:'pending';not null" json:"kyc_status"`
+	Phone string `gorm:"type:text" json:"phone"`
+	// PhoneVerified gates paper/live_sim/live trading (see handlers.
+	// ManualTradeHandler.Place and handlers.AutomationHandler.Create) --
+	// there's no free SMS/OTP gateway wired in (every real provider --
+	// MSG91, Twilio, Vonage -- charges per message, none has a viable
+	// permanent free tier), so this is self-attested: VerifyPhone flips it
+	// straight to true on request, the same posture SubmitKYC's own doc
+	// comment already discloses for identity details generally. Resets to
+	// false whenever Phone changes (see UpdateProfile) -- otherwise a
+	// verified flag would keep applying to a DIFFERENT, never-verified
+	// number after an edit.
+	PhoneVerified bool   `gorm:"not null;default:false" json:"phone_verified"`
+	KYCStatus     string `gorm:"type:text;default:'pending';not null" json:"kyc_status"`
 	// PANEncrypted/DOBEncrypted hold the user's government ID material,
 	// AES-256-GCM encrypted with CREDENTIAL_ENCRYPTION_KEY exactly like
 	// BrokerCredential's secrets (see internal/crypto). A PAN is regulated

@@ -146,6 +146,10 @@ func (h *ManualTradeHandler) Place(c *gin.Context) {
 			c.JSON(http.StatusForbidden, gin.H{"error": "Manual buy orders are currently restricted on this account: " + reason})
 			return
 		}
+		if blocked, reason := phoneNotVerified(userID); blocked {
+			c.JSON(http.StatusForbidden, gin.H{"error": reason})
+			return
+		}
 	}
 
 	if _, ok := marketdata.SymbolMap[req.Symbol]; !ok {
