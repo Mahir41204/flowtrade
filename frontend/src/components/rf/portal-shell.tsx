@@ -21,6 +21,7 @@ import {
   ShieldCheck,
   Star,
   CandlestickChart,
+  Compass,
 } from "lucide-react";
 import { authApi } from "@/lib/api/resources";
 import { notificationsApi } from "@/lib/api/resources";
@@ -28,6 +29,19 @@ import { useAuthUser, useIsAdmin } from "@/lib/use-auth";
 import { Button } from "@/components/ui/button";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
+import { AppTour } from "@/components/rf/app-tour";
+
+// Small, always-visible label -- the whole point is that it's seen without
+// anyone having to go looking for it. See the beta-mode gate in
+// handlers/broker.go for what it actually means (real broker connections
+// and live trading aren't open yet).
+function BetaBadge() {
+  return (
+    <span className="rounded-full border border-primary/30 bg-primary/10 px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wider text-primary">
+      Beta
+    </span>
+  );
+}
 
 // Grouped rather than one flat list -- 12 ungrouped items made it hard to
 // scan for "where's the thing I want" at a glance. Dashboard stays
@@ -145,6 +159,7 @@ export function PortalShell() {
   const navigate = useNavigate();
   const pathname = useRouterState({ select: (r) => r.location.pathname });
   const [mobileOpen, setMobileOpen] = useState(false);
+  const [tourOpen, setTourOpen] = useState(false);
 
   // The trading engine itself now runs autonomously server-side (Go), on
   // an 8-second tick, independent of whether anyone has this tab open --
@@ -178,6 +193,17 @@ export function PortalShell() {
           <span className="text-base font-semibold tracking-tight text-sidebar-foreground">
             FlowTrade
           </span>
+          <BetaBadge />
+          <Button
+            variant="ghost"
+            size="icon"
+            className="ml-auto h-7 w-7 shrink-0 text-sidebar-foreground/60"
+            onClick={() => setTourOpen(true)}
+            aria-label="Take a tour"
+            title="Take a tour"
+          >
+            <Compass className="h-4 w-4" />
+          </Button>
         </div>
         <nav className="flex-1 space-y-0.5 overflow-y-auto p-3">
           <NavGroups pathname={pathname} unread={unread} layoutScope="desktop" />
@@ -230,6 +256,7 @@ export function PortalShell() {
             <Layers className="h-4 w-4" />
           </div>
           <span className="text-sm font-semibold">FlowTrade</span>
+          <BetaBadge />
         </div>
         <Link to="/app/notifications" className="relative">
           <Bell className="h-5 w-5" />
@@ -267,7 +294,10 @@ export function PortalShell() {
               className="relative flex w-72 flex-col bg-sidebar"
             >
               <div className="flex h-14 items-center justify-between border-b border-sidebar-border px-4">
-                <span className="text-sm font-semibold">FlowTrade</span>
+                <div className="flex items-center gap-2">
+                  <span className="text-sm font-semibold">FlowTrade</span>
+                  <BetaBadge />
+                </div>
                 <button onClick={() => setMobileOpen(false)} aria-label="Close menu">
                   <X className="h-5 w-5" />
                 </button>
@@ -288,6 +318,15 @@ export function PortalShell() {
                     <ShieldCheck className="h-4 w-4" /> Admin
                   </Link>
                 )}
+                <button
+                  onClick={() => {
+                    setMobileOpen(false);
+                    setTourOpen(true);
+                  }}
+                  className="flex w-full items-center gap-3 rounded-md px-3 py-2 text-sm text-sidebar-foreground/70"
+                >
+                  <Compass className="h-4 w-4" /> Take a tour
+                </button>
               </nav>
               <button
                 onClick={signOut}
@@ -304,6 +343,8 @@ export function PortalShell() {
       <main className="min-w-0 flex-1 pt-14 lg:pt-0">
         <Outlet />
       </main>
+
+      <AppTour open={tourOpen} onOpenChange={setTourOpen} />
     </div>
   );
 }

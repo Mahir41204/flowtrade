@@ -32,6 +32,7 @@ import {
 import { LivePriceSpark } from "@/components/rf/charts-lazy";
 import { ArrowRight, Bot, ShieldCheck, TrendingUp, Star, Wallet, Moon, Sun } from "lucide-react";
 import { useTheme } from "@/lib/theme";
+import { FirstTradeGuide } from "@/components/rf/first-trade-guide";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
@@ -125,6 +126,16 @@ function Dashboard() {
   const portfolios = useQuery({
     queryKey: ["portfolios", user?.id],
     queryFn: () => portfoliosApi.list(),
+    enabled: !!user,
+  });
+  // Deliberately mode: "paper", independent of the mode toggle above --
+  // FirstTradeGuide below asks "has this account EVER made a paper trade,"
+  // not "does the currently-selected book have one." An admin viewing
+  // "live" would otherwise see the guide's last step as incomplete despite
+  // having traded in paper long ago.
+  const paperTrackRecord = useQuery({
+    queryKey: ["trades", "paper-track-record", user?.id],
+    queryFn: () => tradesApi.list({ limit: 1, mode: "paper" }),
     enabled: !!user,
   });
   // Structurally empty for mode "live" (no Position row is ever written for
@@ -419,6 +430,15 @@ function Dashboard() {
         </DialogContent>
       </Dialog>
       <PageBody>
+        <FirstTradeGuide
+          phoneVerified={!!user?.phone_verified}
+          hasFunds={Number((portfolios.data ?? []).find((p) => p.mode === "paper")?.cash ?? 0) > 0}
+          hasTraded={(paperTrackRecord.data ?? []).length > 0}
+          onAddFunds={() => {
+            setMode("paper");
+            setDepositOpen(true);
+          }}
+        />
         {!marketOpen && marketClosedReason && (
           <div className="mb-6 flex items-center gap-3 rounded-xl border border-warning/30 bg-warning/5 px-4 py-3 text-sm">
             <Moon className="h-4 w-4 shrink-0 text-warning" />
