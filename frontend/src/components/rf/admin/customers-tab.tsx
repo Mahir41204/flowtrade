@@ -612,7 +612,7 @@ export function CustomersTab({
             </p>
             <p className="mt-1 text-xs text-muted-foreground">
               Cancels every resting real-broker order and closes every open real-broker position for
-              this user, across every connected broker. Does not touch paper or live-sim books. This
+              this user, across every connected broker. Does not touch the paper book. This
               does not pause the user's automations -- halt them first (or as a follow-up) if you
               don't want a live strategy re-entering on its next tick.
               {!canTradingOps && " Requires trading-ops or platform-admin access."}

@@ -393,9 +393,9 @@ func (s *SimulationRuntime) tick() {
 	// sizing depends on, and populates a local Portfolio row for "live"
 	// that has nothing to do with the broker's actual account -- exactly
 	// what LiveRuntime's own doc comment says must never happen ("Positions
-	// /cash for a live automation are never simulated locally"). paper and
-	// live_sim both stay on this simulated path; only real-money "live" is
-	// LiveRuntime's exclusively.
+	// /cash for a live automation are never simulated locally"). paper
+	// stays on this simulated path; only real-money "live" is LiveRuntime's
+	// exclusively.
 	if err := database.DB.Preload("Strategy").
 		Where("status IN ? AND mode != ?",
 			[]string{models.AutomationRunning, models.AutomationSuspended}, "live").

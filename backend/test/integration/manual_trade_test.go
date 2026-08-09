@@ -21,23 +21,20 @@ func TestRegisterSeedsStarterPortfolios(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Fatalf("list portfolios: status = %d, want 200", w.Code)
 	}
-	if len(portfolios) != 2 {
-		t.Fatalf("expected 2 starter portfolios (paper + live_sim), got %d: %+v", len(portfolios), portfolios)
+	if len(portfolios) != 1 {
+		t.Fatalf("expected 1 starter portfolio (paper), got %d: %+v", len(portfolios), portfolios)
 	}
 
 	byMode := map[string]float64{}
 	for _, p := range portfolios {
 		byMode[p.Mode] = p.Cash
 	}
-	// Both start at zero -- no fabricated demo balance, a deliberate product
+	// Starts at zero -- no fabricated demo balance, a deliberate product
 	// choice (see handlers.AuthHandler.Register's starterPortfolios). Funding
 	// a fresh account happens through POST /api/portfolios/:mode/deposit
 	// instead, which the rest of this test exercises.
 	if byMode["paper"] != 0 {
 		t.Errorf("paper portfolio cash = %v, want 0 (no pre-loaded demo balance)", byMode["paper"])
-	}
-	if byMode["live_sim"] != 0 {
-		t.Errorf("live_sim portfolio cash = %v, want 0 (no pre-loaded demo balance)", byMode["live_sim"])
 	}
 
 	var deposited struct {

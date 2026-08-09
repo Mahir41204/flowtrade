@@ -29,19 +29,29 @@ const CATEGORIES = [
 ];
 const RISKS = ["All", "low", "medium", "high"];
 
+// "Most liked" mirrors a Reels/Shorts-style sort by public approval --
+// Strategy.like_count (see handlers.likeCountsByStrategy), not a 5-star
+// average. "Name" stays the default so the list doesn't reorder itself the
+// moment someone likes something.
+const SORTS = [
+  { value: "name", label: "Name" },
+  { value: "likes", label: "Most liked" },
+] as const;
+type SortMode = (typeof SORTS)[number]["value"];
+
 function Marketplace() {
   const { user } = useAuthUser();
   const qc = useQueryClient();
   const [q, setQ] = useState("");
   const [cat, setCat] = useState("All");
   const [risk, setRisk] = useState("All");
+  const [sort, setSort] = useState<SortMode>("name");
   const [beginnerOnly, setBeginnerOnly] = useState(false);
   const [detailId, setDetailId] = useState<string | null>(null);
 
   const { data: strategies } = useQuery({
     queryKey: ["marketplace"],
-    queryFn: async () =>
-      (await strategiesApi.listPublic()).sort((a, b) => a.name.localeCompare(b.name)),
+    queryFn: () => strategiesApi.listPublic(),
   });
   const { data: favs } = useQuery({
     queryKey: ["favs", user?.id],
@@ -57,14 +67,17 @@ function Marketplace() {
   const favIds = new Set((favs ?? []).filter((f) => f.is_favorite).map((f) => f.strategy_id));
 
   const filtered = useMemo(() => {
-    return (strategies ?? []).filter((s) => {
+    const matches = (strategies ?? []).filter((s) => {
       if (beginnerOnly && !s.beginner_friendly) return false;
       if (cat !== "All" && s.category !== cat) return false;
       if (risk !== "All" && s.risk_level !== risk) return false;
       if (q && !`${s.name} ${s.description}`.toLowerCase().includes(q.toLowerCase())) return false;
       return true;
     });
-  }, [strategies, cat, risk, q, beginnerOnly]);
+    return sort === "likes"
+      ? matches.sort((a, b) => (b.like_count ?? 0) - (a.like_count ?? 0))
+      : matches.sort((a, b) => a.name.localeCompare(b.name));
+  }, [strategies, cat, risk, q, beginnerOnly, sort]);
 
   const beginnerStrategies = useMemo(
     () => (strategies ?? []).filter((s) => s.beginner_friendly),
@@ -75,6 +88,11 @@ function Marketplace() {
     if (!user) return;
     await strategiesApi.toggleFavorite(strategyId);
     qc.invalidateQueries({ queryKey: ["favs", user.id] });
+    // The like COUNT shown on each card comes from the marketplace list
+    // itself (Strategy.like_count), not the favs query above -- without
+    // this, liking/unliking wouldn't move the number until an unrelated
+    // refetch happened to occur.
+    qc.invalidateQueries({ queryKey: ["marketplace"] });
   }
 
   return (
@@ -205,6 +223,17 @@ function Marketplace() {
                 </option>
               ))}
             </select>
+            <select
+              value={sort}
+              onChange={(e) => setSort(e.target.value as SortMode)}
+              className="rounded-md border border-input bg-surface px-3 py-1.5 text-sm"
+            >
+              {SORTS.map((s) => (
+                <option key={s.value} value={s.value}>
+                  Sort: {s.label}
+                </option>
+              ))}
+            </select>
           </div>
         </div>
 
@@ -230,11 +259,15 @@ function Marketplace() {
                     )}
                   </div>
                   <button
-                    aria-label="Favorite"
+                    aria-label={fav ? "Unlike" : "Like"}
                     onClick={() => toggleFav(s.id)}
-                    className="text-muted-foreground hover:text-primary"
+                    className={cn(
+                      "flex items-center gap-1 text-xs text-muted-foreground hover:text-primary",
+                      fav && "text-primary",
+                    )}
                   >
                     <Heart className={cn("h-4 w-4", fav && "fill-primary text-primary")} />
+                    <span className="num">{s.like_count ?? 0}</span>
                   </button>
                 </div>
                 <h3 className="text-lg font-medium">{s.name}</h3>

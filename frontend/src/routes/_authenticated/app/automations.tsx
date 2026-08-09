@@ -182,7 +182,7 @@ function Automations() {
                           <p className="text-sm font-medium">{a.strategies?.name}</p>
                           <p className="text-xs text-muted-foreground">
                             {a.strategies?.category} ·{" "}
-                            {a.mode === "paper" ? "Paper" : a.mode === "live" ? "Live" : "Live-sim"}{" "}
+                            {a.mode === "paper" ? "Paper" : "Live"}{" "}
                             · {inr(Number(a.capital))} · started {relTime(a.started_at)}
                             {a.timeframe && a.timeframe !== "1day" && (
                               <>

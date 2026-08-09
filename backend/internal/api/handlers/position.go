@@ -12,12 +12,12 @@ type PositionHandler struct{}
 
 // GetAll returns the caller's open positions.
 //
-// Supports ?mode=paper|live_sim. Without it this returns EVERY mode's
-// positions in one undifferentiated list, and Position carried no mode field,
-// so the frontend had no way to tell a paper holding from a live-sim one --
-// which is why the dashboard was summing both books into a single "portfolio
-// value" and drawing an equity curve labelled "Paper portfolio" from
-// interleaved snapshots of two different portfolios.
+// Supports ?mode=paper. Without it this returns EVERY mode's positions in
+// one undifferentiated list, and Position carried no mode field, so the
+// frontend had no way to tell a paper holding from a live one -- which is
+// why the dashboard was summing both books into a single "portfolio value"
+// and drawing an equity curve labelled "Paper portfolio" from interleaved
+// snapshots of two different portfolios.
 func (h *PositionHandler) GetAll(c *gin.Context) {
 	userID, _ := c.Get("user_id")
 

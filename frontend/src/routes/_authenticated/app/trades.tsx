@@ -157,7 +157,6 @@ function Trades() {
           >
             <option value="all">All modes</option>
             <option value="paper">Paper</option>
-            <option value="live_sim">Live-sim</option>
             <option value="live">Live</option>
           </select>
           <select

@@ -427,8 +427,8 @@ function Settings() {
                   {phone !== (user?.phone ?? "")
                     ? "Save your number below, then verify it."
                     : user?.phone_verified
-                      ? "Verified -- required before paper, live-sim, or live trades."
-                      : "Not verified yet -- required before paper, live-sim, or live trades."}
+                      ? "Verified -- required before paper or live trades."
+                      : "Not verified yet -- required before paper or live trades."}
                 </p>
               </div>
               <div>
@@ -615,7 +615,7 @@ function Settings() {
                 </div>
               </div>
               <p className="text-xs text-muted-foreground">
-                Each report covers every account (paper, live-sim, and any real broker) with a full
+                Each report covers every account (paper and any real broker) with a full
                 trade-by-trade breakdown, P&amp;L, win rate, open positions, and any risk events --
                 delivered as an in-app notification with a downloadable file, and by email (as a PDF
                 attachment) too if email alerts are enabled above.

@@ -30,7 +30,8 @@ import {
   YAxis,
 } from "recharts";
 import { LivePriceSpark } from "@/components/rf/charts-lazy";
-import { ArrowRight, Bot, ShieldCheck, TrendingUp, Star, Wallet, Moon } from "lucide-react";
+import { ArrowRight, Bot, ShieldCheck, TrendingUp, Star, Wallet, Moon, Sun } from "lucide-react";
+import { useTheme } from "@/lib/theme";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
@@ -56,22 +57,22 @@ const ENGINE_TICK_MS = 8000;
 // The dashboard shows ONE book at a time.
 //
 // It used to sum cash across every portfolio and equity across every position
-// into a single "Portfolio value", so a paper book and a live-sim book were
+// into a single "Portfolio value", so a paper book and a live book were
 // added together into a number that described neither -- while the equity
 // curve directly beneath it, labelled "Paper portfolio", was drawn from both
 // modes' snapshots interleaved by timestamp and visibly zig-zagged between
 // them. Positions now carry a mode and the API can filter on it.
 //
-// "live" is a THIRD, structurally different book: paper/live_sim are rows
-// this app's own ledger owns (internal/ledger), but a live position is never
-// stored locally at all (CLAUDE.md's rule -- broker-derived, never assumed)
-// -- so portfoliosApi.live() reads it fresh from the connected broker on
-// every call instead of the local /api/portfolios + /api/positions pair the
-// other two modes use. See the bookCash/bookPositions unification below.
-type BookMode = "paper" | "live_sim" | "live";
+// "live" is a structurally different book: paper is a row this app's own
+// ledger owns (internal/ledger), but a live position is never stored
+// locally at all (CLAUDE.md's rule -- broker-derived, never assumed) -- so
+// portfoliosApi.live() reads it fresh from the connected broker on every
+// call instead of the local /api/portfolios + /api/positions pair paper
+// uses. See the bookCash/bookPositions unification below.
+type BookMode = "paper" | "live";
 
 function bookModeLabel(m: BookMode): string {
-  return m === "paper" ? "Paper" : m === "live_sim" ? "Live-sim" : "Live";
+  return m === "paper" ? "Paper" : "Live";
 }
 
 function Dashboard() {
@@ -80,13 +81,14 @@ function Dashboard() {
   const { isOpen: marketOpen, reason: marketClosedReason } = useMarketOpen();
   const qc = useQueryClient();
   const [mode, setMode] = useState<BookMode>("paper");
+  const [theme, setTheme] = useTheme();
 
-  // Add-funds dialog. Exists because registration seeds both the paper and
-  // live-sim portfolios at zero cash on purpose (no fabricated demo
-  // balance) -- so without this there was no path to a fundable account
-  // short of editing the database directly. See backend's
-  // ledger.Deposit for why "live" isn't an option here: that book's cash
-  // comes from the connected broker, never from this app's own ledger.
+  // Add-funds dialog. Exists because registration seeds the paper
+  // portfolio at zero cash on purpose (no fabricated demo balance) -- so
+  // without this there was no path to a fundable account short of editing
+  // the database directly. See backend's ledger.Deposit for why "live"
+  // isn't an option here: that book's cash comes from the connected
+  // broker, never from this app's own ledger.
   const [depositOpen, setDepositOpen] = useState(false);
   const [depositAmount, setDepositAmount] = useState("");
   const [depositing, setDepositing] = useState(false);
@@ -171,7 +173,7 @@ function Dashboard() {
     refetchInterval: ENGINE_TICK_MS,
   });
   // No history exists for "live" either -- equity snapshots are only ever
-  // written for the local paper/live_sim ledger (see engine.snapshotEquity).
+  // written for the local paper ledger (see engine.snapshotEquity).
   const history = useQuery({
     queryKey: ["portfolio-history", user?.id, mode],
     queryFn: () => portfoliosApi.history({ mode }),
@@ -210,36 +212,6 @@ function Dashboard() {
     refetchInterval: marketOpen ? 15_000 : false,
   });
 
-  // Paper vs live-sim, side by side, purely for orientation -- each figure
-  // computed and shown independently (never added together). This is
-  // deliberately NOT how "Portfolio value" above is computed: see the
-  // BookMode doc comment for why summing books into one number was the
-  // original bug here. "Live" is left out of this strip -- it has no local
-  // position rows at all (broker-derived, see BookMode), so including it
-  // would mean a third, unrelated fetch just for a summary row.
-  const allBookPositions = useQuery({
-    queryKey: ["positions-all-books", user?.id],
-    queryFn: () => positionsApi.list(),
-    enabled: !!user,
-  });
-  const allBookSymbols = [...new Set((allBookPositions.data ?? []).map((p) => p.symbol))];
-  const allBookQuotes = useQuery({
-    queryKey: ["position-quotes-all-books", allBookSymbols.join(",")],
-    queryFn: () => marketApi.quotes(allBookSymbols),
-    enabled: allBookSymbols.length > 0,
-    refetchInterval: marketOpen ? 15_000 : false,
-  });
-  function bookTotal(bookMode: "paper" | "live_sim"): number {
-    const cash = Number((portfolios.data ?? []).find((p) => p.mode === bookMode)?.cash ?? 0);
-    const equity = (allBookPositions.data ?? [])
-      .filter((p) => p.mode === bookMode)
-      .reduce((sum, p) => {
-        const price = allBookQuotes.data?.[p.symbol]?.price ?? Number(p.avg_cost);
-        return sum + Number(p.qty) * price;
-      }, 0);
-    return cash + equity;
-  }
-
   const runningAutomations = (automations.data ?? []).filter((a) => a.status === "running");
   const recentNotifications = (notifications.data ?? []).slice(0, 5);
 
@@ -257,7 +229,7 @@ function Dashboard() {
 
   // Unifies the two structurally different sources behind one shape so
   // everything below (equity, unrealized P/L, allocation) is computed once
-  // rather than branching per mode -- paper/live_sim read this app's own
+  // rather than branching per mode -- paper reads this app's own
   // ledger (positions + a local Portfolio.cash row); "live" reads
   // portfoliosApi.live(), which has no local row at all (see the BookMode
   // doc comment) and already carries each position's LTP from the broker
@@ -356,25 +328,37 @@ function Dashboard() {
         actions={
           <>
             {/* Which book everything below describes. Previously there was no
-                such choice and the two were silently added together. */}
-            <div className="flex items-center rounded-md border border-border bg-surface p-0.5 text-xs">
-              {(isAdmin
-                ? (["paper", "live_sim", "live"] as const)
-                : (["paper", "live_sim"] as const)
-              ).map((m) => (
-                <button
-                  key={m}
-                  onClick={() => setMode(m)}
-                  className={`rounded px-3 py-1.5 font-medium transition-colors ${
-                    mode === m
-                      ? "bg-primary/10 text-primary"
-                      : "text-muted-foreground hover:text-foreground"
-                  }`}
-                >
-                  {bookModeLabel(m)}
-                </button>
-              ))}
-            </div>
+                such choice and the two were silently added together. Only
+                admins currently have a second mode to pick from -- "live" is
+                admin-only during rollout (see automation.go's Create) -- so a
+                non-admin's book is always paper and there's nothing to
+                toggle. */}
+            {isAdmin && (
+              <div className="flex items-center rounded-md border border-border bg-surface p-0.5 text-xs">
+                {(["paper", "live"] as const).map((m) => (
+                  <button
+                    key={m}
+                    onClick={() => setMode(m)}
+                    className={`rounded px-3 py-1.5 font-medium transition-colors ${
+                      mode === m
+                        ? "bg-primary/10 text-primary"
+                        : "text-muted-foreground hover:text-foreground"
+                    }`}
+                  >
+                    {bookModeLabel(m)}
+                  </button>
+                ))}
+              </div>
+            )}
+            <Button
+              variant="outline"
+              size="icon"
+              className="h-8 w-8 shrink-0"
+              onClick={() => setTheme(theme === "dark" ? "light" : "dark")}
+              aria-label={theme === "dark" ? "Switch to light mode" : "Switch to dark mode"}
+            >
+              {theme === "dark" ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+            </Button>
             {/* Live cash comes from the connected broker, never a deposit
                 here (see ledger.Deposit) -- nothing to click for that mode. */}
             {!isLive && (
@@ -441,30 +425,12 @@ function Dashboard() {
             <p>
               <span className="font-medium text-warning">Market closed.</span>{" "}
               <span className="text-muted-foreground">
-                {marketClosedReason} Prices below are as of the last close -- live figures resume
+                {marketClosedReason}. Prices below are as of the last close -- live figures resume
                 once the next NSE session opens.
               </span>
             </p>
           </div>
         )}
-        <div className="mb-6 flex flex-wrap items-center gap-2 text-xs">
-          <span className="text-muted-foreground">Your books:</span>
-          {(["paper", "live_sim"] as const).map((m) => (
-            <button
-              key={m}
-              onClick={() => setMode(m)}
-              className={cn(
-                "flex items-center gap-1.5 rounded-full border px-3 py-1 transition-colors",
-                mode === m
-                  ? "border-primary/40 bg-primary/10 text-primary"
-                  : "border-border text-muted-foreground hover:text-foreground",
-              )}
-            >
-              {bookModeLabel(m)}
-              <span className="num font-medium">{inr(bookTotal(m))}</span>
-            </button>
-          ))}
-        </div>
         <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-4">
           <StatCard
             label="Portfolio value"
@@ -754,7 +720,7 @@ function Dashboard() {
                         <p className="text-sm font-medium">{a.strategies?.name}</p>
                         <p className="text-xs text-muted-foreground">
                           {a.strategies?.category} ·{" "}
-                          {a.mode === "paper" ? "Paper" : a.mode === "live" ? "Live" : "Live-sim"} ·{" "}
+                          {a.mode === "paper" ? "Paper" : "Live"} ·{" "}
                           {inr(Number(a.capital))}
                         </p>
                       </div>

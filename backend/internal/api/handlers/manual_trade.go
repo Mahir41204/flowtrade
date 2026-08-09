@@ -464,7 +464,7 @@ func placeViaBroker(c *gin.Context, userID uuid.UUID, req PlaceManualTradeReques
 	// gate and comment on automation.go's Create -- lift both together.
 	if role, _ := c.Get("role"); role != "admin" {
 		reject(http.StatusForbidden,
-			"live trading is temporarily restricted to platform administrators while it's being verified end-to-end -- paper and live_sim remain fully available", nil, nil)
+			"live trading is temporarily restricted to platform administrators while it's being verified end-to-end -- paper remains fully available", nil, nil)
 		return
 	}
 

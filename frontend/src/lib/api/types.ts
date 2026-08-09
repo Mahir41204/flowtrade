@@ -4,7 +4,7 @@ export interface User {
   full_name: string;
   phone: string;
   /** Self-attested -- there's no free SMS/OTP gateway wired in (see
-   * models.Profile.PhoneVerified). Gates paper/live_sim/live trading. */
+   * models.Profile.PhoneVerified). Gates paper/live trading. */
   phone_verified: boolean;
   kyc_status: string;
   risk_profile: string;
@@ -28,7 +28,7 @@ export interface ShadowStatus {
   ever_paper: boolean;
   days_in_paper: number;
   days_required: number;
-  eligible_for_live_sim: boolean;
+  eligible_for_live: boolean;
 }
 
 /** GET/POST /api/strategies/:id/backtest[s] -- see backend internal/backtest. */
@@ -147,7 +147,7 @@ export interface KYCSubmission {
 export interface Portfolio {
   id: string;
   user_id: string;
-  mode: "paper" | "live_sim";
+  mode: "paper" | "live";
   cash: number;
   /** Marked to market, refreshed every engine tick -- not the cost basis it used to accumulate. */
   equity_value: number;
@@ -169,8 +169,8 @@ export interface Position {
   id: string;
   portfolio_id: string;
   user_id: string;
-  /** Which book this position belongs to. Without it paper and live-sim holdings are indistinguishable. */
-  mode: "paper" | "live_sim";
+  /** Which book this position belongs to. Without it paper and live holdings are indistinguishable. */
+  mode: "paper" | "live";
   symbol: string;
   qty: number;
   avg_cost: number;
@@ -318,6 +318,12 @@ export interface Strategy {
    * anything. Fixed-sleeve strategies (Permanent Portfolio, Dual Momentum
    * GEM, ...) are false. See engine.SymbolScoped. */
   symbol_scoped?: boolean;
+  /** Only present on GetPublic (the marketplace listing) -- how many users
+   * currently have this strategy favorited. There's no separate like/rating
+   * table: a favorite already IS one user's "I like this strategy", so the
+   * public count is just that table's row count per strategy. See
+   * handlers.likeCountsByStrategy. */
+  like_count?: number;
 }
 
 export interface UserStrategyFavorite {
@@ -332,7 +338,7 @@ export interface Automation {
   user_id: string;
   strategy_id: string;
   broker_connection_id: string | null;
-  mode: "paper" | "live_sim" | "live";
+  mode: "paper" | "live";
   capital: number;
   status: "running" | "paused" | "stopped" | "suspended";
   risk_config: Record<string, unknown>;

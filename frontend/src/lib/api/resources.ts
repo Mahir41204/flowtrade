@@ -298,14 +298,14 @@ export const portfoliosApi = {
     apiRequest<PortfolioHistoryPoint[]>("/api/portfolios/history", {
       query: { mode: opts.mode, limit: opts.limit },
     }),
-  /** Adds virtual cash to the caller's own paper or live-sim book. "live" isn't
+  /** Adds virtual cash to the caller's own paper book. "live" isn't
    * accepted here -- a live portfolio's cash comes from the connected broker. */
-  deposit: (mode: "paper" | "live_sim", amount: number) =>
+  deposit: (mode: "paper", amount: number) =>
     apiRequest<Portfolio>(`/api/portfolios/${mode}/deposit`, { method: "POST", body: { amount } }),
 };
 
 export const positionsApi = {
-  /** Filter by `mode` to keep a paper book and a live-sim book apart -- without it the response mixes every mode into one list. */
+  /** Filter by `mode` to keep a paper book and a live book apart -- without it the response mixes every mode into one list. */
   list: (opts: { portfolioId?: string; mode?: string } = {}) =>
     apiRequest<Position[]>("/api/positions", {
       query: { portfolio_id: opts.portfolioId, mode: opts.mode },
@@ -439,7 +439,7 @@ export const automationsApi = {
   create: (input: {
     strategy_id: string;
     broker_connection_id?: string | null;
-    mode: "paper" | "live_sim" | "live";
+    mode: "paper" | "live";
     capital: number;
     risk_config?: Record<string, unknown>;
     /** Which candidate-pool rule this automation uses -- "all" (every

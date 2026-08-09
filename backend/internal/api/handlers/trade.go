@@ -73,7 +73,7 @@ func (h *TradeHandler) GetStats(c *gin.Context) {
 
 	mode := c.Query("mode")
 	if !validAutomationModes[mode] {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "mode must be \"paper\", \"live_sim\", or \"live\""})
+		c.JSON(http.StatusBadRequest, gin.H{"error": "mode must be \"paper\" or \"live\""})
 		return
 	}
 

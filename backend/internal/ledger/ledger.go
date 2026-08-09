@@ -51,9 +51,9 @@ var (
 	ErrLiveDepositNotAllowed = errors.New("ledger: cannot deposit into a live portfolio -- live cash is the broker's own balance, never simulated locally")
 )
 
-// Deposit adds virtual cash to a user's paper or live_sim portfolio.
+// Deposit adds virtual cash to a user's paper portfolio.
 //
-// Registration seeds both portfolios at Cash: 0 -- deliberately, not a
+// Registration seeds the portfolio at Cash: 0 -- deliberately, not a
 // pre-loaded demo balance -- but until this existed there was no way for
 // that balance to ever become anything else: no deposit endpoint existed
 // anywhere in the API. A brand-new account's funding gate therefore halted

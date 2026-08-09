@@ -94,7 +94,7 @@ func SetupRoutes(r *gin.Engine) {
 			protected.GET("/portfolios/paper", portfolioHandler.GetPaper)
 			protected.GET("/portfolios/live", portfolioHandler.GetLive)
 			protected.GET("/portfolios/history", portfolioHandler.GetHistory)
-			// Add virtual cash to the caller's own paper/live_sim book -- see
+			// Add virtual cash to the caller's own paper book -- see
 			// ledger.Deposit's doc comment for why this exists at all (a
 			// brand-new account previously had no way to fund itself) and
 			// why "live" isn't accepted here.

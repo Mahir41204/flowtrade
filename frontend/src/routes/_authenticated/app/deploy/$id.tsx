@@ -53,7 +53,7 @@ function Deploy() {
   const qc = useQueryClient();
   const navigate = useNavigate();
   const [capital, setCapital] = useState(200000);
-  const [mode, setMode] = useState<"paper" | "live_sim" | "live">("paper");
+  const [mode, setMode] = useState<"paper" | "live">("paper");
   const [brokerId, setBrokerId] = useState<string>("");
   const [dailyLoss, setDailyLoss] = useState(3);
   const [posSize, setPosSize] = useState(15);
@@ -86,10 +86,9 @@ function Deploy() {
     queryFn: () => strategiesApi.shadowStatus(id),
     enabled: !!user,
   });
-  // The backend applies the identical paper-track-record gate to both
-  // live_sim and live (see automation.go's Create) -- one status endpoint
-  // covers both.
-  const trackRecordBlocked = shadowStatus ? !shadowStatus.eligible_for_live_sim : false;
+  // The backend applies a paper-track-record gate before "live" is reachable
+  // (see automation.go's Create) -- this mirrors that status.
+  const trackRecordBlocked = shadowStatus ? !shadowStatus.eligible_for_live : false;
   const sebiBlocked = strategy ? strategy.sebi_registration_status !== "registered" : true;
   const kycBlocked = user ? user.kyc_status !== "verified" : true;
   // Backend enforces this independently (automation.go's Create) -- this is
@@ -155,7 +154,7 @@ function Deploy() {
     try {
       await automationsApi.create({
         strategy_id: strategy.id,
-        broker_connection_id: mode === "live_sim" || mode === "live" ? brokerId || null : null,
+        broker_connection_id: mode === "live" ? brokerId || null : null,
         mode,
         capital,
         risk_config: { max_daily_loss_pct: dailyLoss, max_position_pct: posSize },
@@ -211,26 +210,12 @@ function Deploy() {
                 </div>
                 <div>
                   <Label>Execution mode</Label>
-                  <div className="mt-1.5 grid grid-cols-3 gap-2">
+                  <div className="mt-1.5 grid grid-cols-2 gap-2">
                     <button
                       onClick={() => setMode("paper")}
                       className={`rounded-md border px-3 py-2 text-sm ${mode === "paper" ? "border-primary bg-primary/10 text-primary" : "border-border bg-surface"}`}
                     >
                       Paper
-                    </button>
-                    <button
-                      onClick={() => setMode("live_sim")}
-                      disabled={trackRecordBlocked}
-                      title={
-                        trackRecordBlocked
-                          ? shadowStatus!.ever_paper
-                            ? `Needs ${shadowStatus!.days_required - shadowStatus!.days_in_paper} more day(s) in paper mode first`
-                            : "Deploy this strategy in paper mode at least once first"
-                          : undefined
-                      }
-                      className={`rounded-md border px-3 py-2 text-sm disabled:cursor-not-allowed disabled:opacity-50 ${mode === "live_sim" ? "border-primary bg-primary/10 text-primary" : "border-border bg-surface"}`}
-                    >
-                      Live-sim
                     </button>
                     <button
                       onClick={() => setMode("live")}
@@ -247,17 +232,10 @@ function Deploy() {
                       Live
                     </button>
                   </div>
-                  {shadowStatus && mode === "live_sim" && trackRecordBlocked && (
-                    <p className="mt-1.5 text-xs text-warning">
-                      {shadowStatus.ever_paper
-                        ? `Shadow-mode probation: ${shadowStatus.days_in_paper}/${shadowStatus.days_required} days in paper mode -- ${shadowStatus.days_required - shadowStatus.days_in_paper} to go before live-sim unlocks.`
-                        : "Deploy this strategy in paper mode first -- live-sim needs at least one paper deployment on record."}
-                    </p>
-                  )}
                   {mode === "live" && adminOnlyBlocked && (
                     <p className="mt-1.5 text-xs text-warning">
                       Live trading is limited to platform administrators while it's being verified
-                      end-to-end. Paper and live-sim are fully available in the meantime.
+                      end-to-end. Paper remains fully available in the meantime.
                     </p>
                   )}
                   {mode === "live" && !adminOnlyBlocked && liveBlocked && (
@@ -283,7 +261,7 @@ function Deploy() {
               </div>
             </Section>
 
-            {(mode === "live_sim" || mode === "live") && (
+            {mode === "live" && (
               <Section title="Broker">
                 <div className="p-5">
                   {(() => {
@@ -292,13 +270,10 @@ function Deploy() {
                     // REAL_BROKER_CODES). Offering a stub broker here would
                     // just mean every order fails at PlaceOrder with
                     // ErrNotImplemented.
-                    const eligible =
-                      mode === "live"
-                        ? (brokers ?? []).filter((b) => REAL_BROKER_CODES.has(b.broker))
-                        : (brokers ?? []);
+                    const eligible = (brokers ?? []).filter((b) => REAL_BROKER_CODES.has(b.broker));
                     return eligible.length === 0 ? (
                       <p className="text-sm text-muted-foreground">
-                        No connected {mode === "live" ? "real (Motilal Oswal/Upstox) " : ""}brokers.{" "}
+                        No connected real (Motilal Oswal/Upstox) brokers.{" "}
                         <a href="/app/brokers" className="text-primary hover:underline">
                           Connect one →
                         </a>
@@ -619,7 +594,7 @@ function Deploy() {
                 </div>
                 <div className="flex justify-between">
                   <span className="text-muted-foreground">Mode</span>
-                  <span className="capitalize">{mode.replace("_", "-")}</span>
+                  <span className="capitalize">{mode}</span>
                 </div>
                 <div className="flex justify-between">
                   <span className="text-muted-foreground">Timeframe</span>
@@ -665,7 +640,6 @@ function Deploy() {
                   submitting ||
                   belowMin ||
                   customPoolEmpty ||
-                  (mode === "live_sim" && (!brokerId || trackRecordBlocked)) ||
                   (mode === "live" && (!brokerId || liveBlocked || !liveConfirmed))
                 }
                 className={`mt-6 w-full text-primary-foreground ${mode === "live" ? "bg-destructive hover:bg-destructive/90" : "gradient-primary"}`}

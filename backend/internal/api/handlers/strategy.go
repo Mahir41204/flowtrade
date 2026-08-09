@@ -16,13 +16,60 @@ import (
 
 type StrategyHandler struct{}
 
+// publicStrategy adds LikeCount to models.Strategy for marketplace listing
+// responses -- see likeCountsByStrategy for where that count comes from.
+type publicStrategy struct {
+	models.Strategy
+	LikeCount int64 `json:"like_count"`
+}
+
+// likeCountsByStrategy counts, per strategy, how many users currently have
+// it favorited. UserStrategy already IS a (user_id, strategy_id) unique
+// table of "this user likes this strategy" -- a dedicated like/rating table
+// would just duplicate it, so the marketplace's public like count is simply
+// this table's row count grouped by strategy, the same way a Reels/Shorts
+// like count is the count of everyone who tapped the heart.
+func likeCountsByStrategy(strategyIDs []uuid.UUID) (map[uuid.UUID]int64, error) {
+	var rows []struct {
+		StrategyID uuid.UUID
+		Count      int64
+	}
+	if err := database.DB.Model(&models.UserStrategy{}).
+		Select("strategy_id, count(*) as count").
+		Where("strategy_id IN ? AND is_favorite = ?", strategyIDs, true).
+		Group("strategy_id").
+		Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	counts := make(map[uuid.UUID]int64, len(rows))
+	for _, r := range rows {
+		counts[r.StrategyID] = r.Count
+	}
+	return counts, nil
+}
+
 func (h *StrategyHandler) GetPublic(c *gin.Context) {
 	var strategies []models.Strategy
 	if err := database.DB.Where("is_public = ?", true).Find(&strategies).Error; err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to fetch strategies"})
 		return
 	}
-	c.JSON(http.StatusOK, strategies)
+
+	ids := make([]uuid.UUID, len(strategies))
+	for i, s := range strategies {
+		ids[i] = s.ID
+	}
+	counts, err := likeCountsByStrategy(ids)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to fetch like counts"})
+		return
+	}
+
+	out := make([]publicStrategy, len(strategies))
+	for i, s := range strategies {
+		out[i] = publicStrategy{Strategy: s, LikeCount: counts[s.ID]}
+	}
+	c.JSON(http.StatusOK, out)
 }
 
 // strategyVisibleTo reports whether userID may see this strategy: public,
@@ -58,10 +105,10 @@ func (h *StrategyHandler) GetById(c *gin.Context) {
 	}{strategy, engine.SymbolScoped(strategy.EngineKey)})
 }
 
-// GetShadowStatus reports this user's live_sim eligibility for a strategy
-// -- see automation.go's shadowModeMinDays gate, which this mirrors so the
-// deploy screen can show a countdown before the user even attempts to
-// submit, instead of only finding out on a rejected request.
+// GetShadowStatus reports this user's live-trading eligibility for a
+// strategy -- see automation.go's shadowModeMinDays gate, which this
+// mirrors so the deploy screen can show a countdown before the user even
+// attempts to submit, instead of only finding out on a rejected request.
 func (h *StrategyHandler) GetShadowStatus(c *gin.Context) {
 	userID, _ := c.Get("user_id")
 	id := c.Param("id")
@@ -79,10 +126,10 @@ func (h *StrategyHandler) GetShadowStatus(c *gin.Context) {
 	}
 
 	c.JSON(http.StatusOK, gin.H{
-		"ever_paper":            everPaper,
-		"days_in_paper":         daysDone,
-		"days_required":         shadowModeMinDays,
-		"eligible_for_live_sim": everPaper && age >= shadowModeMinDays*24*time.Hour,
+		"ever_paper":        everPaper,
+		"days_in_paper":     daysDone,
+		"days_required":     shadowModeMinDays,
+		"eligible_for_live": everPaper && age >= shadowModeMinDays*24*time.Hour,
 	})
 }
 

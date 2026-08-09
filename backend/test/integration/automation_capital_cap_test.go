@@ -60,10 +60,10 @@ func TestCreateAutomationAllowsCapitalWithinPortfolioValue(t *testing.T) {
 
 // TestCreateAutomationBlocksDeployingWithNoDeposit covers the edge case at
 // the other end of committedCapitalExceedsPortfolio: registration seeds
-// every new account with an empty (Cash: 0) paper/live_sim portfolio (see
+// every new account with an empty (Cash: 0) paper portfolio (see
 // handlers.AuthHandler.Register), so a portfolio row always exists by the
 // time Create runs -- there's no "brand new mode, skip the check" case for
-// these two modes in practice. A fresh account with no deposit at all has a
+// paper in practice. A fresh account with no deposit at all has a
 // portfolio worth Rs.0, so any positive capital correctly exceeds it.
 func TestCreateAutomationBlocksDeployingWithNoDeposit(t *testing.T) {
 	db := testutil.RequireDB(t)

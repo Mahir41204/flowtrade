@@ -111,9 +111,9 @@ function ManualTrade() {
   }, [connections]);
 
   // Real (mode "live") resting orders for the selected symbol -- stop
-  // orders placed earlier that haven't filled/been cancelled yet. Paper/
-  // live-sim orders never appear here: they fill instantly, so there's
-  // nothing left resting to modify.
+  // orders placed earlier that haven't filled/been cancelled yet. Paper
+  // orders never appear here: they fill instantly, so there's nothing left
+  // resting to modify.
   const { data: openOrders } = useQuery({
     queryKey: ["open-orders", symbol],
     queryFn: () => ordersApi.list({ symbol, open: true }),

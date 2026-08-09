@@ -99,8 +99,8 @@ func (s *Scheduler) Stop() {
 // order, so it isn't always the same users at the back of the list losing
 // the email specifically.
 func (s *Scheduler) sweep() {
-	// GROUP BY, not DISTINCT: portfolios.user_id isn't unique (a user has
-	// both a paper and a live_sim row, see models.Portfolio's
+	// GROUP BY, not DISTINCT: portfolios.user_id isn't unique (a user can
+	// have both a paper and a live row, see models.Portfolio's
 	// idx_user_mode), so DISTINCT is what's needed semantically -- but
 	// Postgres rejects a DISTINCT query's ORDER BY referencing a column
 	// outside the DISTINCT list, which the joined report_preferences

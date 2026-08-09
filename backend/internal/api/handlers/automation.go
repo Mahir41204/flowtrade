@@ -64,25 +64,29 @@ type CreateAutomationRequest struct {
 	CustomTimeframeDays int `json:"custom_timeframe_days"`
 }
 
-// validAutomationModes mirrors the three modes engine.go's tick()/live.go's
+// validAutomationModes mirrors the two modes engine.go's tick()/live.go's
 // LiveRuntime actually understand -- anything else would still get stored
 // and ticked, just against state under whatever arbitrary mode string was
-// submitted (see models.Portfolio's (user_id, mode) unique index for
-// paper/live_sim), silently fragmenting a user's real state rather than
-// failing loudly. "live" is real money via a connected broker -- see the
-// dedicated gate below, well beyond just being an allowed string here.
-var validAutomationModes = map[string]bool{"paper": true, "live_sim": true, "live": true}
+// submitted (see models.Portfolio's (user_id, mode) unique index), silently
+// fragmenting a user's real state rather than failing loudly. "live" is
+// real money via a connected broker -- see the dedicated gate below, well
+// beyond just being an allowed string here.
+//
+// A third mode, "live_sim", existed here until it was removed: it ran
+// through the exact same simulated-fill code path as paper (see engine.go's
+// runTick, which never branched between the two), required a broker
+// connection it then never actually read during execution, and existed
+// purely as an extra probationary rung between paper and live -- gating
+// nothing paper itself couldn't gate.
+var validAutomationModes = map[string]bool{"paper": true, "live": true}
 
 // shadowModeMinDays is the probation period a (user, strategy) pair must
-// spend in paper mode before that user can deploy the same strategy in
-// live_sim OR live. The probation belongs to the user+strategy combination,
-// not to a single automation's lifetime: once ANY paper automation for that
-// pair has existed this long (running, paused, or stopped -- calendar time,
-// not "time spent running"), every subsequent live_sim/live deploy of that
-// strategy for that user is allowed, including a brand new automation
-// instance. live and live_sim share this same bar rather than live requiring
-// its own separate live_sim track record first -- both are "has this been
-// proven in paper," not a three-stage ladder.
+// spend in paper mode before that user can deploy the same strategy live.
+// The probation belongs to the user+strategy combination, not to a single
+// automation's lifetime: once ANY paper automation for that pair has
+// existed this long (running, paused, or stopped -- calendar time, not
+// "time spent running"), every subsequent live deploy of that strategy for
+// that user is allowed, including a brand new automation instance.
 //
 // Set to 0 -- a deliberate product decision, not an unset default -- so
 // paperTrackRecordAge's elapsed-time check below never blocks anyone: the
@@ -93,10 +97,10 @@ var validAutomationModes = map[string]bool{"paper": true, "live_sim": true, "liv
 // checks further down) shouldn't ALSO be forced to wait a fixed number of
 // days once those are satisfied. What this does NOT remove: !everPaper below
 // still requires that the (user, strategy) pair has been deployed in paper
-// mode at least once, ever, before either live_sim or live is reachable --
-// so the path to live still runs through paper first, it just isn't timed.
-// Raise this back above 0 if a real minimum holding period is wanted later;
-// every check below still uses this constant, not a hardcoded number.
+// mode at least once, ever, before live is reachable -- so the path to live
+// still runs through paper first, it just isn't timed. Raise this back
+// above 0 if a real minimum holding period is wanted later; every check
+// below still uses this constant, not a hardcoded number.
 const shadowModeMinDays = 0
 
 // paperTrackRecordAge reports how long ago (userID, strategyID) was first
@@ -127,8 +131,8 @@ func (h *AutomationHandler) Create(c *gin.Context) {
 		return
 	}
 
-	// Applies to every mode -- paper, live_sim, and live -- not just real
-	// money. See phoneNotVerified's own doc comment.
+	// Applies to every mode -- paper and live -- not just real money. See
+	// phoneNotVerified's own doc comment.
 	if blocked, reason := phoneNotVerified(userID.(uuid.UUID)); blocked {
 		c.JSON(http.StatusForbidden, gin.H{"error": reason})
 		return
@@ -147,7 +151,7 @@ func (h *AutomationHandler) Create(c *gin.Context) {
 	}
 
 	if !validAutomationModes[req.Mode] {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "mode must be \"paper\", \"live_sim\", or \"live\""})
+		c.JSON(http.StatusBadRequest, gin.H{"error": "mode must be \"paper\" or \"live\""})
 		return
 	}
 
@@ -240,7 +244,7 @@ func (h *AutomationHandler) Create(c *gin.Context) {
 		return
 	}
 
-	if req.Mode == "live_sim" || req.Mode == "live" {
+	if req.Mode == "live" {
 		age, everPaper := paperTrackRecordAge(userID.(uuid.UUID), strategyUUID)
 		daysDone := int(age.Hours() / 24)
 		switch {
@@ -263,8 +267,8 @@ func (h *AutomationHandler) Create(c *gin.Context) {
 		}
 	}
 
-	// Real money, real broker -- gated well beyond the live_sim bar above.
-	// Three independent checks, each catching a different failure mode:
+	// Real money, real broker -- gated well beyond the paper track-record bar
+	// above. Three independent checks, each catching a different failure mode:
 	// KYC (this is who's actually trading -- same bar as manual_trade.go's
 	// real-order path), SEBI registration (this codebase's own explicit
 	// choice, confirmed in chat: block real order flow through a strategy
@@ -282,7 +286,7 @@ func (h *AutomationHandler) Create(c *gin.Context) {
 		role, _ := c.Get("role")
 		if role != "admin" {
 			c.JSON(http.StatusForbidden, gin.H{
-				"error": "live trading is temporarily restricted to platform administrators while it's being verified end-to-end -- paper and live_sim remain fully available",
+				"error": "live trading is temporarily restricted to platform administrators while it's being verified end-to-end -- paper remains fully available",
 			})
 			return
 		}
@@ -363,11 +367,11 @@ func (h *AutomationHandler) Create(c *gin.Context) {
 		// "live" mode specifically needs a broker that can place a REAL
 		// order -- the frontend's disclosed "simulated" broker connections
 		// (Zerodha, Groww, etc., see routes/_authenticated/app/brokers.tsx)
-		// are fine to attach to paper/live_sim automations (which never
-		// read real broker state anyway, see CLAUDE.md's ledger ownership
-		// rule), but letting one through here would clear the entire live-
-		// deploy gate above and then silently ErrNotImplemented on every
-		// order the engine ever tried to place through it.
+		// are fine to attach to paper automations (which never read real
+		// broker state anyway, see CLAUDE.md's ledger ownership rule), but
+		// letting one through here would clear the entire live-deploy gate
+		// above and then silently ErrNotImplemented on every order the
+		// engine ever tried to place through it.
 		if req.Mode == "live" {
 			b, ok := broker.Get(conn.Broker)
 			if !ok || broker.IsStub(b) {
@@ -411,12 +415,10 @@ func (h *AutomationHandler) Create(c *gin.Context) {
 }
 
 // automationModeLabel is the display name for an Automation.Mode value --
-// shared by every place that needs to say "Paper"/"Live-sim"/"Live" in a
-// user-facing string.
+// shared by every place that needs to say "Paper"/"Live" in a user-facing
+// string.
 func automationModeLabel(mode string) string {
 	switch mode {
-	case "live_sim":
-		return "Live-sim"
 	case "live":
 		return "Live"
 	default:
@@ -794,7 +796,7 @@ type AutomationPnL struct {
 }
 
 // GetPnL returns realized + unrealized P&L for every one of the caller's own
-// automations (optionally scoped to one ?mode=paper|live_sim|live), broken
+// automations (optionally scoped to one ?mode=paper|live), broken
 // down to the individual positions behind the unrealized figure. Without
 // this, a user could only ever see capital ALLOCATED to a strategy -- not
 // whether it's actually making or losing money -- short of manually

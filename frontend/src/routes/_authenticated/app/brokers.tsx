@@ -374,7 +374,7 @@ function Brokers() {
           <Section title="Your connections">
             <Empty
               title="No connections yet"
-              body="Connect a broker above to enable live-sim automations."
+              body="Connect a broker above to enable live automations."
             />
           </Section>
         )}

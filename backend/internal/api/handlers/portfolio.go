@@ -22,7 +22,7 @@ type PortfolioHandler struct{}
 // depositableModes are the only modes a user may add virtual cash to
 // themselves -- see ledger.Deposit's own doc comment for why "live" is
 // refused outright rather than merely discouraged.
-var depositableModes = map[string]bool{"paper": true, "live_sim": true}
+var depositableModes = map[string]bool{"paper": true}
 
 func (h *PortfolioHandler) GetAll(c *gin.Context) {
 	userID, _ := c.Get("user_id")
@@ -139,7 +139,7 @@ type LivePortfolio struct {
 // e.g. the disclosed Zerodha/Groww placeholders, contribute nothing since
 // there's no real account behind them to read).
 //
-// Previously the dashboard's mode toggle offered only paper/live_sim --
+// Previously the dashboard's mode toggle offered only paper --
 // nothing anywhere showed a user their actual real-money positions, even
 // though engine.LiveRuntime has been placing real orders through Motilal
 // Oswal since the live runtime shipped. This is the read path that was
@@ -232,9 +232,9 @@ type DepositRequest struct {
 	Amount float64 `json:"amount" binding:"required,gt=0"`
 }
 
-// Deposit adds virtual cash to the caller's own paper or live_sim portfolio.
-// See ledger.Deposit's doc comment for why this is the missing other half of
-// registration seeding both portfolios at Cash: 0, and why "live" is refused.
+// Deposit adds virtual cash to the caller's own paper portfolio. See
+// ledger.Deposit's doc comment for why this is the missing other half of
+// registration seeding the portfolio at Cash: 0, and why "live" is refused.
 func (h *PortfolioHandler) Deposit(c *gin.Context) {
 	userIDVal, _ := c.Get("user_id")
 	userID := userIDVal.(uuid.UUID)
@@ -242,7 +242,7 @@ func (h *PortfolioHandler) Deposit(c *gin.Context) {
 
 	if !depositableModes[mode] {
 		c.JSON(http.StatusBadRequest, gin.H{
-			"error": "mode must be \"paper\" or \"live_sim\" -- a live portfolio's cash comes from your broker, not a deposit here",
+			"error": "mode must be \"paper\" -- a live portfolio's cash comes from your broker, not a deposit here",
 		})
 		return
 	}
@@ -270,15 +270,8 @@ func (h *PortfolioHandler) Deposit(c *gin.Context) {
 	})
 
 	notify.Create(userID, "funds_added",
-		fmt.Sprintf("Rs.%.2f added to your %s account", req.Amount, modeLabel(mode)),
-		fmt.Sprintf("Your %s balance is now Rs.%.2f.", modeLabel(mode), portfolio.Cash), "")
+		fmt.Sprintf("Rs.%.2f added to your %s account", req.Amount, mode),
+		fmt.Sprintf("Your %s balance is now Rs.%.2f.", mode, portfolio.Cash), "")
 
 	c.JSON(http.StatusOK, portfolio)
-}
-
-func modeLabel(mode string) string {
-	if mode == "live_sim" {
-		return "live-sim"
-	}
-	return mode
 }

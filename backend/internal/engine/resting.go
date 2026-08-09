@@ -54,8 +54,8 @@ const restingOrderFetchLimit = 500
 func (s *SimulationRuntime) workRestingOrders(priceOf func(string) float64, now time.Time) {
 	var resting []models.Order
 	if err := database.DB.
-		Where("status = ? AND mode IN ? AND broker_order_id = ''",
-			"pending", []string{"paper", "live_sim"}).
+		Where("status = ? AND mode = ? AND broker_order_id = ''",
+			"pending", "paper").
 		Order("created_at asc").Limit(restingOrderFetchLimit).Find(&resting).Error; err != nil {
 		s.logger.Error("failed to load resting orders", zap.Error(err))
 		return

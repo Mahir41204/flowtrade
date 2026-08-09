@@ -361,9 +361,14 @@ func (h *AuthHandler) Register(c *gin.Context) {
 	// new account cannot deploy any automation or place a manual trade
 	// (both require available cash) without capital being added directly
 	// against the database.
+	// Only "paper" -- live_sim was removed (redundant with paper: it ran
+	// through the exact same simulated-fill code path in engine.go, never
+	// touched the real broker connection it required, and existed only as
+	// an extra probationary rung between paper and live). See automation.go's
+	// validAutomationModes and portfolio.go's depositableModes, the other
+	// two places that used to also accept it.
 	starterPortfolios := []models.Portfolio{
 		{ID: uuid.New(), UserID: user.ID, Mode: "paper", Cash: 0, EquityValue: 0},
-		{ID: uuid.New(), UserID: user.ID, Mode: "live_sim", Cash: 0, EquityValue: 0},
 	}
 	if err := tx.Create(&starterPortfolios).Error; err != nil {
 		tx.Rollback()

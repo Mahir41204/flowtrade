@@ -73,7 +73,7 @@ type Profile struct {
 	// read it directly. Empty for any account created before this field
 	// existed; no backfill possible (nothing to derive it from).
 	Phone string `gorm:"type:text" json:"phone"`
-	// PhoneVerified gates paper/live_sim/live trading (see handlers.
+	// PhoneVerified gates paper/live trading (see handlers.
 	// ManualTradeHandler.Place and handlers.AutomationHandler.Create) --
 	// there's no free SMS/OTP gateway wired in (every real provider --
 	// MSG91, Twilio, Vonage -- charges per message, none has a viable
@@ -448,11 +448,11 @@ type Position struct {
 	PortfolioID uuid.UUID `gorm:"type:uuid;not null;uniqueIndex:idx_portfolio_symbol" json:"portfolio_id"`
 	UserID      uuid.UUID `gorm:"type:uuid;not null" json:"user_id"`
 	// Mode is denormalized from the owning Portfolio so a position can be
-	// attributed to paper vs live_sim without a join. The API returns
+	// attributed to paper vs live without a join. The API returns
 	// positions across every portfolio a user has; without this the frontend
-	// could not tell two modes apart at all, so the dashboard was summing a
-	// paper book and a live-sim book into one "portfolio value" and the
-	// equity curve labelled "Paper portfolio" interleaved both.
+	// could not tell modes apart at all, so the dashboard was summing every
+	// book into one "portfolio value" and the equity curve labelled "Paper
+	// portfolio" interleaved all of them.
 	Mode      string    `gorm:"type:text;not null;default:'paper'" json:"mode"`
 	Symbol    string    `gorm:"type:text;not null;uniqueIndex:idx_portfolio_symbol" json:"symbol"`
 	Qty       float64   `gorm:"type:numeric;default:0;not null" json:"qty"`

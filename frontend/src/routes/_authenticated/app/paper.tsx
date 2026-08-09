@@ -67,7 +67,7 @@ function PaperTrading() {
     <>
       <PageHeader
         title="Paper trading"
-        subtitle="Practice at scale — with the same engine as live-sim."
+        subtitle="Practice at scale — with the same engine as live."
       />
       <PageBody>
         <div className="grid gap-4 md:grid-cols-4">

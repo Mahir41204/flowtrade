@@ -1,5 +1,4 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { positionsApi, marketApi, portfoliosApi, tradesApi } from "@/lib/api/resources";
 import { useAuthUser } from "@/lib/use-auth";
@@ -24,11 +23,11 @@ export const Route = createFileRoute("/_authenticated/app/analytics")({
   component: Analytics,
 });
 
-// Live trading never writes a local Trade/Position row (broker-derived
-// only, see CLAUDE.md) -- there's nothing for this page's queries to read
-// for that mode, so unlike the dashboard's three-way book selector this one
-// only offers the two books this page can actually analyze.
-type AnalyticsMode = "paper" | "live_sim";
+// Live positions are never stored locally (broker-derived only, see
+// CLAUDE.md) -- there's nothing for this page's position/sector-allocation
+// queries to read for that mode, so unlike the dashboard's book selector
+// this page only analyzes paper.
+type AnalyticsMode = "paper";
 
 // Drawdown reads the same equity-snapshot table the dashboard does, capped
 // at the server's own maximum (roughly 3 months at the engine's 5-minute
@@ -49,7 +48,7 @@ function monthLabel(key: string): string {
 function Analytics() {
   const { user } = useAuthUser();
   const { isOpen: marketOpen } = useMarketOpen();
-  const [mode, setMode] = useState<AnalyticsMode>("paper");
+  const mode: AnalyticsMode = "paper";
 
   // Server-computed over the mode's FULL trade history -- never capped like
   // a raw trade list would be, so win rate/profit factor/monthly P&L cover
@@ -144,23 +143,6 @@ function Analytics() {
           stats?.since
             ? `Full history since ${dateTime(stats.since)} -- ${stats.total_trades} trade(s).`
             : "Performance, risk exposure, and behavioral stats."
-        }
-        actions={
-          <div className="flex items-center rounded-md border border-border bg-surface p-0.5 text-xs">
-            {(["paper", "live_sim"] as const).map((m) => (
-              <button
-                key={m}
-                onClick={() => setMode(m)}
-                className={`rounded px-3 py-1.5 font-medium transition-colors ${
-                  mode === m
-                    ? "bg-primary/10 text-primary"
-                    : "text-muted-foreground hover:text-foreground"
-                }`}
-              >
-                {m === "paper" ? "Paper" : "Live-sim"}
-              </button>
-            ))}
-          </div>
         }
       />
       <PageBody>

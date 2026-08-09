@@ -153,26 +153,3 @@ func TestCreateLiveAutomationRequiresBrokerConnection(t *testing.T) {
 		t.Fatalf("live deploy with no broker connection: status = %d, want 400, body: %s", w.Code, w.Body.String())
 	}
 }
-
-// TestCreateLiveSimAutomationSharesTheSameTrackRecordGate confirms
-// live_sim isn't a lighter-weight bypass of the paper probation -- the doc
-// comment on shadowModeMinDays says live and live_sim share the same bar
-// rather than live_sim requiring less.
-func TestCreateLiveSimAutomationSharesTheSameTrackRecordGate(t *testing.T) {
-	db := testutil.RequireDB(t)
-	r := testutil.NewRouter()
-	token, _ := testutil.RegisterAndLogin(t, r, "livegate-sim-"+uuid.NewString()[:8]+"@example.com", "correct-horse-battery-staple")
-	strategyID := seedRegisteredStrategy(t, db, "registered")
-	// No paper track record.
-
-	var resp struct {
-		Error string `json:"error"`
-	}
-	w := testutil.DoJSON(t, r, http.MethodPost, "/api/automations", map[string]any{
-		"strategy_id": strategyID.String(), "mode": "live_sim", "capital": 5000,
-	}, token, &resp)
-
-	if w.Code != http.StatusUnprocessableEntity {
-		t.Fatalf("live_sim deploy with zero paper track record: status = %d, want 422, body: %s", w.Code, w.Body.String())
-	}
-}

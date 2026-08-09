@@ -209,11 +209,11 @@ func TestResumeAutomationsOnlyTouchesWhatItHalted(t *testing.T) {
 		t.Fatalf("expected at least two seeded strategies, status=%d body=%s", wStrat.Code, wStrat.Body.String())
 	}
 	// Sort cheapest-first and take the two lowest-min-capital strategies --
-	// both automations deploy in "paper" mode (live_sim/live have their own
-	// gates, e.g. the 14-day paper track record, not what this test is
-	// about), and paper automations for the same user share one portfolio
-	// regardless of strategy, so two different strategies avoid needing to
-	// juggle modes at all.
+	// both automations deploy in "paper" mode (live has its own gates, e.g.
+	// the paper track record, not what this test is about), and paper
+	// automations for the same user share one portfolio regardless of
+	// strategy, so two different strategies avoid needing to juggle modes
+	// at all.
 	sort.Slice(strategies, func(i, j int) bool { return strategies[i].MinCapital < strategies[j].MinCapital })
 	testutil.DepositPaper(t, r, tokenUser, strategies[0].MinCapital+strategies[1].MinCapital)
 
