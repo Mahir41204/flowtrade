@@ -11,60 +11,22 @@ import { useEffect, type ReactNode } from "react";
 import appCss from "../styles.css?url";
 import { reportError } from "../lib/error-reporting";
 import { THEME_INIT_SCRIPT } from "../lib/theme";
+import { BOOT_RECOVERY_SCRIPT } from "../lib/boot-recovery";
+import { getApiBaseUrl } from "../lib/api/http";
 import { Toaster } from "@/components/ui/sonner";
 
-// Guards against a rare crash where the app never gets past boot -- seen
-// only against the real deployed edge (not local dev, not a local prod-mode
-// build), landing on a permanently blank page that reads to a user like "I
-// got logged out" once they give up and navigate away. Confirmed in
-// production that the console shows an error ("Uncaught undefined") but
-// neither `window`'s "error" nor "unhandledrejection" event ever fires --
-// so whatever's throwing is being caught and logged somewhere inside the
-// framework/router's own async machinery, not genuinely reaching the
-// window. That rules out catching this by event; the only signal that's
-// actually reliable is the symptom itself: a watchdog timer checks whether
-// *anything* has painted, and if not, treats it as a failed boot. Since a
-// React error boundary (see `errorComponent` below) only ever sees in-tree
-// route errors, this has to be plain script, run before any app code.
-// First failure: reload once (sessionStorage guards against looping if the
-// failure is deterministic). Second failure in the same session: fall back
-// to a manual reload prompt instead of leaving the tab blank forever.
-const BOOT_RECOVERY_SCRIPT = `(function(){
-  var KEY = "rf-boot-recovery";
-  function hasVisibleContent(){
-    // innerText, NOT textContent: textContent concatenates every descendant
-    // text node including <script> bodies, so on the real deployed edge --
-    // which injects its own bot-detection <script> into every response --
-    // this was true even on a totally blank page, and the watchdog below
-    // never fired at all. innerText is layout-aware and reflects only what
-    // a person actually sees, the same way a screen reader or Ctrl+A would.
-    if (!document.body) return false;
-    var text = "innerText" in document.body ? document.body.innerText : document.body.textContent;
-    return !!(text && text.trim().length > 0);
+// Only worth a preconnect hint when it's a real cross-origin host --
+// against localhost (local dev) the handshake it would save doesn't exist.
+function apiPreconnectOrigin(): string | undefined {
+  try {
+    const url = new URL(getApiBaseUrl());
+    return url.hostname === "localhost" || url.hostname === "127.0.0.1"
+      ? undefined
+      : url.origin;
+  } catch {
+    return undefined;
   }
-  function recover(){
-    if (hasVisibleContent()) return;
-    try {
-      if (!sessionStorage.getItem(KEY)) {
-        sessionStorage.setItem(KEY, "1");
-        location.reload();
-        return;
-      }
-    } catch (e) {}
-    if (document.body) {
-      document.body.innerHTML = '<div style="display:flex;min-height:100vh;align-items:center;justify-content:center;font-family:system-ui,sans-serif;padding:24px;text-align:center;">' +
-        '<div><p style="font-size:15px;color:#888;margin:0 0 16px;">The page didn\\'t finish loading.</p>' +
-        '<button id="rf-boot-recover-btn" style="padding:8px 20px;border-radius:6px;border:1px solid #ccc;background:transparent;color:inherit;font-size:14px;cursor:pointer;">Reload</button></div></div>';
-      var btn = document.getElementById("rf-boot-recover-btn");
-      if (btn) btn.onclick = function(){ try { sessionStorage.removeItem(KEY); } catch (e) {} location.reload(); };
-    }
-  }
-  window.addEventListener("error", recover);
-  window.addEventListener("unhandledrejection", recover);
-  // Primary safety net -- covers failures that never surface as a
-  // catchable window-level event at all (see comment above).
-  setTimeout(recover, 6000);
-})();`;
+}
 
 function NotFoundComponent() {
   return (
@@ -133,12 +95,15 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
     links: [
       { rel: "stylesheet", href: appCss },
       { rel: "icon", href: "/favicon.ico", type: "image/x-icon" },
-      { rel: "preconnect", href: "https://fonts.googleapis.com" },
-      { rel: "preconnect", href: "https://fonts.gstatic.com", crossOrigin: "anonymous" },
-      {
-        rel: "stylesheet",
-        href: "https://fonts.googleapis.com/css2?family=Geist:wght@300;400;500;600;700&family=Geist+Mono:wght@400;500&display=swap",
-      },
+      // Geist/Geist Mono are bundled into appCss above (self-hosted via
+      // @fontsource-variable, see styles.css) rather than fetched from
+      // fonts.googleapis.com -- that external chain was the single biggest
+      // contributor to LCP. What's left worth preconnecting to is the API
+      // origin: every authenticated route fires a request there within
+      // milliseconds of hydration.
+      ...(apiPreconnectOrigin()
+        ? [{ rel: "preconnect", href: apiPreconnectOrigin() as string }]
+        : []),
     ],
   }),
   shellComponent: RootShell,
@@ -148,6 +113,11 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
 });
 
 function RootShell({ children }: { children: ReactNode }) {
+  // Matches HeadContent/ScriptOnce's own pattern for reading the per-request
+  // CSP nonce the router was created with (see router.tsx) -- both of this
+  // file's own inline scripts need to carry it too, or the CSP set in
+  // server.ts blocks them same as any other unrecognized inline script.
+  const nonce = useRouter().options.ssr?.nonce;
   return (
     // suppressHydrationWarning: THEME_INIT_SCRIPT runs client-side, before
     // hydration, to add className="light" ahead of first paint (see its own
@@ -158,8 +128,23 @@ function RootShell({ children }: { children: ReactNode }) {
     // every single page load, for every viewer, forever.
     <html lang="en" suppressHydrationWarning>
       <head>
-        <script dangerouslySetInnerHTML={{ __html: THEME_INIT_SCRIPT }} />
-        <script dangerouslySetInnerHTML={{ __html: BOOT_RECOVERY_SCRIPT }} />
+        {/* suppressHydrationWarning on both: the client-side router stub
+            always returns nonce=undefined by design (see router.tsx's
+            createIsomorphicFn().client() branch) -- a nonce is only ever
+            meaningful for the browser's *first, server-rendered* parse of
+            these tags, and deliberately isn't reachable from client JS
+            afterwards (leaking it there would let an XSS payload read it
+            back and use it to defeat the CSP it exists to enforce). */}
+        <script
+          nonce={nonce}
+          suppressHydrationWarning
+          dangerouslySetInnerHTML={{ __html: THEME_INIT_SCRIPT }}
+        />
+        <script
+          nonce={nonce}
+          suppressHydrationWarning
+          dangerouslySetInnerHTML={{ __html: BOOT_RECOVERY_SCRIPT }}
+        />
         <HeadContent />
       </head>
       <body>

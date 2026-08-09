@@ -339,7 +339,12 @@ function Brokers() {
                         <LineChart className="mr-1.5 h-3.5 w-3.5" />
                         {expanded === c.id ? "Hide account" : "View account"}
                       </Button>
-                      <Button size="sm" variant="ghost" onClick={() => disconnect(c.id)}>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        onClick={() => disconnect(c.id)}
+                        aria-label={`Disconnect ${displayNameFor(c)}`}
+                      >
                         <Trash2 className="h-4 w-4 text-destructive" />
                       </Button>
                     </div>

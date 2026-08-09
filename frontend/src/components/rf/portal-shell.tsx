@@ -268,7 +268,7 @@ export function PortalShell() {
             >
               <div className="flex h-14 items-center justify-between border-b border-sidebar-border px-4">
                 <span className="text-sm font-semibold">FlowTrade</span>
-                <button onClick={() => setMobileOpen(false)}>
+                <button onClick={() => setMobileOpen(false)} aria-label="Close menu">
                   <X className="h-5 w-5" />
                 </button>
               </div>

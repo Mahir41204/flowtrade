@@ -8,7 +8,7 @@ import { Side, PnL } from "@/components/rf/badges";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { inr, pct, dateTime } from "@/lib/format";
-import { LivePriceChart, LivePriceSpark } from "@/components/rf/charts";
+import { LivePriceChart, LivePriceSpark } from "@/components/rf/charts-lazy";
 
 export const Route = createFileRoute("/_authenticated/app/paper")({
   component: PaperTrading,

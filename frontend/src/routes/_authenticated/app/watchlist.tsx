@@ -9,7 +9,7 @@ import { PageBody, PageHeader, Section, Empty } from "@/components/rf/primitives
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
-import { LivePriceSpark, LivePriceChart } from "@/components/rf/charts";
+import { LivePriceSpark, LivePriceChart } from "@/components/rf/charts-lazy";
 import { pct } from "@/lib/format";
 import { Search, Star, Trash2, Radio } from "lucide-react";
 import { toast } from "sonner";

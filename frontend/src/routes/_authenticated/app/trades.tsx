@@ -351,7 +351,7 @@ function Trades() {
                     {inr(Number(selectedTrade.qty) * Number(selectedTrade.price))} total
                   </p>
                 </div>
-                <button onClick={() => setSelected(null)}>
+                <button onClick={() => setSelected(null)} aria-label="Close">
                   <X className="h-5 w-5" />
                 </button>
               </div>

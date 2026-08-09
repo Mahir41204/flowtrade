@@ -29,7 +29,7 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
-import { LivePriceSpark } from "@/components/rf/charts";
+import { LivePriceSpark } from "@/components/rf/charts-lazy";
 import { ArrowRight, Bot, ShieldCheck, TrendingUp, Star, Wallet, Moon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -666,7 +666,11 @@ function Dashboard() {
         <Section
           title="Watchlist"
           actions={
-            <Link to="/app/watchlist" className="text-xs text-primary hover:underline">
+            <Link
+              to="/app/watchlist"
+              className="text-xs text-primary hover:underline"
+              aria-label="View all watchlist symbols"
+            >
               View all →
             </Link>
           }
@@ -800,7 +804,11 @@ function Dashboard() {
         <Section
           title="Recent trades"
           actions={
-            <Link to="/app/trades" className="text-xs text-primary hover:underline">
+            <Link
+              to="/app/trades"
+              className="text-xs text-primary hover:underline"
+              aria-label="View all recent trades"
+            >
               View all →
             </Link>
           }
