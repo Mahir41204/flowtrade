@@ -4,7 +4,7 @@ import { strategiesApi } from "@/lib/api/resources";
 import { ApiError } from "@/lib/api/http";
 import type { BacktestRunWithWindows } from "@/lib/api/types";
 import { Section, Empty } from "@/components/rf/primitives";
-import { inr, pct, relTime } from "@/lib/format";
+import { inr, pct, relTime, IST_TIME_ZONE } from "@/lib/format";
 import { Button } from "@/components/ui/button";
 import { ShieldCheck, Clock, Target, AlertTriangle, PlayCircle } from "lucide-react";
 import { toast } from "sonner";
@@ -229,8 +229,8 @@ function BacktestDetail({
                 {run.windows.map((w) => (
                   <tr key={w.id}>
                     <td className="p-2">
-                      {new Date(w.window_start).toLocaleDateString("en-IN")} –{" "}
-                      {new Date(w.window_end).toLocaleDateString("en-IN")}
+                      {new Date(w.window_start).toLocaleDateString("en-IN", { timeZone: IST_TIME_ZONE })} –{" "}
+                      {new Date(w.window_end).toLocaleDateString("en-IN", { timeZone: IST_TIME_ZONE })}
                     </td>
                     <td
                       className={`num p-2 text-right ${w.cagr_pct >= 0 ? "text-success" : "text-destructive"}`}

@@ -1,7 +1,7 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { brokersApi, motilalApi, type MotilalOswalLogin } from "@/lib/api/resources";
+import { brokersApi, type MotilalOswalLogin } from "@/lib/api/resources";
 import { ApiError } from "@/lib/api/http";
 import type { BrokerConnection, ReconciliationDiscrepancy } from "@/lib/api/types";
 import { useAuthUser } from "@/lib/use-auth";
@@ -11,7 +11,7 @@ import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import { SIMULATED_BROKERS, brokerFor, type BrokerKind } from "@/lib/providers/broker/simulated";
 import { relTime } from "@/lib/format";
-import { CheckCircle2, XCircle, Plug, Trash2, LineChart, Search, RefreshCw } from "lucide-react";
+import { CheckCircle2, XCircle, Plug, Trash2, LineChart, RefreshCw } from "lucide-react";
 import { toast } from "sonner";
 
 export const Route = createFileRoute("/_authenticated/app/brokers")({
@@ -20,6 +20,30 @@ export const Route = createFileRoute("/_authenticated/app/brokers")({
 
 const MOTILAL_OSWAL_NAME = "Motilal Oswal";
 const UPSTOX_NAME = "Upstox";
+
+function displayNameFor(c: BrokerConnection): string {
+  if (c.broker === "motilal_oswal") return c.account_label || MOTILAL_OSWAL_NAME;
+  if (c.broker === "upstox") return c.account_label || UPSTOX_NAME;
+  return c.account_label || SIMULATED_BROKERS[c.broker as BrokerKind] || c.broker;
+}
+
+// What to say about session freshness once connected -- each broker's
+// hosted-login session lapses on its own daily schedule (see
+// brokersession.Resolve), so "connected" alone isn't the whole story.
+function statusSubtitle(c: BrokerConnection): string {
+  if (c.status !== "connected") return c.last_error || "Connection failed";
+  if (c.broker === "motilal_oswal") {
+    return c.auth_mode === "hosted"
+      ? `Connected ${relTime(c.connected_at)} · reconnect each morning after 6 AM`
+      : c.auth_mode === "direct"
+        ? `Connected ${relTime(c.connected_at)} · auto-refreshes daily`
+        : `Connected ${relTime(c.connected_at)}`;
+  }
+  if (c.broker === "upstox") {
+    return `Connected ${relTime(c.connected_at)} · reconnect daily once the session lapses`;
+  }
+  return `Connected ${relTime(c.connected_at)}`;
+}
 
 function Brokers() {
   const { user } = useAuthUser();
@@ -126,21 +150,19 @@ function Brokers() {
     }
   }
 
-  const connectedKinds = new Set<string>((connections ?? []).map((c) => c.broker));
-  const motilalConnections = (connections ?? []).filter((c) => c.broker === "motilal_oswal");
-  const upstoxConnections = (connections ?? []).filter((c) => c.broker === "upstox");
-  const otherConnections = (connections ?? []).filter(
-    (c) => c.broker !== "motilal_oswal" && c.broker !== "upstox",
+  const allConnections = connections ?? [];
+  const connectedKinds = new Set<string>(allConnections.map((c) => c.broker));
+  // Gate the hosted-connect option on a *healthy* connection, not merely on
+  // one existing: a failed attempt is recorded as a status:"error"
+  // connection (see handlers.finalizeBrokerConnect), and keying off length
+  // alone would leave a failed connect with no way to retry short of
+  // deleting the row first.
+  const hasHealthyMotilal = allConnections.some(
+    (c) => c.broker === "motilal_oswal" && c.status === "connected",
   );
-  // Gate the connect option on a *healthy* connection, not merely on a row
-  // existing: a failed attempt is recorded as a status:"error" connection
-  // (see handlers.finalizeBrokerConnect), and keying off length alone would
-  // leave a failed connect with no way to retry short of deleting the row
-  // first. Hosted-login sessions also lapse daily (Upstox: unconfirmed exact
-  // time -- see upstox.next330AMIST's doc comment; Motilal Oswal: 6 AM),
-  // which surfaces here as the same "reconnect" affordance for both.
-  const hasHealthyMotilal = motilalConnections.some((c) => c.status === "connected");
-  const hasHealthyUpstox = upstoxConnections.some((c) => c.status === "connected");
+  const hasHealthyUpstox = allConnections.some(
+    (c) => c.broker === "upstox" && c.status === "connected",
+  );
 
   return (
     <>
@@ -150,226 +172,133 @@ function Brokers() {
       />
       <PageBody>
         <Section
-          title="Motilal Oswal"
-          subtitle="Real market data and trading via MO's OpenAPI -- connect with your own MO login below."
+          title="Connect a broker"
+          subtitle="Every broker this app supports, in one place -- connect one below, or add another of the same kind."
         >
-          <div className="space-y-3 p-5">
-            {!hasHealthyMotilal &&
-              (!showMotilalForm ? (
-                <div className="space-y-2">
-                  <div className="flex items-center justify-between rounded-lg border border-border bg-surface p-4">
-                    <div className="flex items-center gap-3">
-                      <div className="grid h-10 w-10 place-items-center rounded-md bg-primary/10 text-primary">
-                        <Plug className="h-4 w-4" />
-                      </div>
-                      <div>
-                        <p className="text-sm font-medium">{MOTILAL_OSWAL_NAME}</p>
-                        <p className="text-xs text-muted-foreground">
-                          Not connected -- you'll log in on Motilal Oswal's own page
-                        </p>
-                      </div>
-                    </div>
-                    <Button
-                      size="sm"
-                      onClick={connectMotilalHosted}
-                      disabled={connecting === "motilal_oswal"}
-                    >
-                      {connecting === "motilal_oswal"
-                        ? "Redirecting…"
-                        : motilalConnections.length > 0
-                          ? "Try again"
-                          : "Connect"}
-                    </Button>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => setShowMotilalForm(true)}
-                    className="px-1 text-xs text-muted-foreground underline underline-offset-2 hover:text-foreground"
-                  >
-                    Use password login instead (advanced)
-                  </button>
-                </div>
-              ) : (
-                <MotilalConnectForm
-                  connecting={connecting === "motilal_oswal"}
-                  onSubmit={connectMotilalOswal}
-                  onCancel={() => setShowMotilalForm(false)}
-                />
-              ))}
-            {motilalConnections.length > 0 && (
-              <div className="space-y-3">
-                {motilalConnections.map((c) => (
-                  <div key={c.id} className="rounded-lg border border-border bg-surface p-4">
+          <div className="divide-y divide-border">
+            <div className="p-5">
+              {!hasHealthyMotilal &&
+                (!showMotilalForm ? (
+                  <div className="space-y-2">
                     <div className="flex items-center justify-between gap-4">
                       <div className="flex items-center gap-3">
-                        {c.status === "connected" ? (
-                          <CheckCircle2 className="h-5 w-5 text-success" />
-                        ) : (
-                          <XCircle className="h-5 w-5 text-destructive" />
-                        )}
+                        <div className="grid h-10 w-10 shrink-0 place-items-center rounded-md bg-primary/10 text-primary">
+                          <Plug className="h-4 w-4" />
+                        </div>
                         <div>
-                          <p className="text-sm font-medium">
-                            {c.account_label || MOTILAL_OSWAL_NAME}
-                          </p>
+                          <p className="text-sm font-medium">{MOTILAL_OSWAL_NAME}</p>
                           <p className="text-xs text-muted-foreground">
-                            {c.status === "connected"
-                              ? `Connected ${relTime(c.connected_at)}`
-                              : c.last_error || "Connection failed"}
-                            {c.status === "connected" &&
-                              (c.auth_mode === "hosted"
-                                ? " · reconnect each morning after 6 AM"
-                                : c.auth_mode === "direct"
-                                  ? " · auto-refreshes daily"
-                                  : "")}
+                            Real market data and trading -- you'll log in on Motilal Oswal's own
+                            page
                           </p>
                         </div>
                       </div>
-                      <div className="flex items-center gap-2">
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          onClick={() => setExpanded(expanded === c.id ? null : c.id)}
-                        >
-                          <LineChart className="mr-1.5 h-3.5 w-3.5" />
-                          {expanded === c.id ? "Hide account" : "View account"}
-                        </Button>
-                        <Button size="sm" variant="ghost" onClick={() => disconnect(c.id)}>
-                          <Trash2 className="h-4 w-4 text-destructive" />
-                        </Button>
-                      </div>
+                      <Button
+                        size="sm"
+                        onClick={connectMotilalHosted}
+                        disabled={connecting === "motilal_oswal"}
+                      >
+                        {connecting === "motilal_oswal"
+                          ? "Redirecting…"
+                          : allConnections.some((c) => c.broker === "motilal_oswal")
+                            ? "Try again"
+                            : "Connect"}
+                      </Button>
                     </div>
-
-                    <div className="mt-3 flex items-center justify-between border-t border-border pt-3">
-                      <div>
-                        <p className="text-xs font-medium">Automated trading</p>
-                        <p className="text-xs text-muted-foreground">
-                          Off by default. Automations never place real orders through this
-                          connection until you turn this on.
-                        </p>
-                      </div>
-                      <Switch
-                        checked={c.auto_trading_enabled}
-                        onCheckedChange={() => toggleAutoTrading(c)}
-                      />
-                    </div>
-
-                    {c.status === "connected" && <MotilalQuoteLookup connectionId={c.id} />}
-                    {expanded === c.id && <MotilalAccountPanel connectionId={c.id} />}
-                    {expanded === c.id && <ReconciliationPanel connectionId={c.id} />}
+                    <button
+                      type="button"
+                      onClick={() => setShowMotilalForm(true)}
+                      className="pl-13 text-xs text-muted-foreground underline underline-offset-2 hover:text-foreground"
+                    >
+                      Use password login instead (advanced)
+                    </button>
                   </div>
+                ) : (
+                  <MotilalConnectForm
+                    connecting={connecting === "motilal_oswal"}
+                    onSubmit={connectMotilalOswal}
+                    onCancel={() => setShowMotilalForm(false)}
+                  />
                 ))}
-              </div>
-            )}
-          </div>
-        </Section>
-
-        <Section
-          title="Upstox"
-          subtitle="Real market data and trading via Upstox's API -- hosted login only, connect with your own Upstox account below."
-        >
-          <div className="space-y-3 p-5">
-            {!hasHealthyUpstox && (
-              <div className="flex items-center justify-between rounded-lg border border-border bg-surface p-4">
+              {hasHealthyMotilal && (
                 <div className="flex items-center gap-3">
-                  <div className="grid h-10 w-10 place-items-center rounded-md bg-primary/10 text-primary">
-                    <Plug className="h-4 w-4" />
+                  <div className="grid h-10 w-10 shrink-0 place-items-center rounded-md bg-success/10 text-success">
+                    <CheckCircle2 className="h-4 w-4" />
                   </div>
                   <div>
-                    <p className="text-sm font-medium">{UPSTOX_NAME}</p>
+                    <p className="text-sm font-medium">{MOTILAL_OSWAL_NAME}</p>
                     <p className="text-xs text-muted-foreground">
-                      Not connected -- you'll log in on Upstox's own page
+                      Connected -- see your connection below to manage it, or connect a different
+                      MO account
                     </p>
                   </div>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className="ml-auto shrink-0"
+                    onClick={connectMotilalHosted}
+                    disabled={connecting === "motilal_oswal"}
+                  >
+                    {connecting === "motilal_oswal" ? "Redirecting…" : "Add another"}
+                  </Button>
                 </div>
-                <Button size="sm" onClick={connectUpstoxHosted} disabled={connecting === "upstox"}>
-                  {connecting === "upstox"
-                    ? "Redirecting…"
-                    : upstoxConnections.length > 0
+              )}
+            </div>
+
+            <div className="flex items-center justify-between gap-4 p-5">
+              <div className="flex items-center gap-3">
+                <div
+                  className={`grid h-10 w-10 shrink-0 place-items-center rounded-md ${hasHealthyUpstox ? "bg-success/10 text-success" : "bg-primary/10 text-primary"}`}
+                >
+                  {hasHealthyUpstox ? (
+                    <CheckCircle2 className="h-4 w-4" />
+                  ) : (
+                    <Plug className="h-4 w-4" />
+                  )}
+                </div>
+                <div>
+                  <p className="text-sm font-medium">{UPSTOX_NAME}</p>
+                  <p className="text-xs text-muted-foreground">
+                    {hasHealthyUpstox
+                      ? "Connected -- see your connection below to manage it, or connect a different Upstox account"
+                      : "Real market data and trading -- you'll log in on Upstox's own page"}
+                  </p>
+                </div>
+              </div>
+              <Button
+                size="sm"
+                variant={hasHealthyUpstox ? "outline" : "default"}
+                onClick={connectUpstoxHosted}
+                disabled={connecting === "upstox"}
+              >
+                {connecting === "upstox"
+                  ? "Redirecting…"
+                  : hasHealthyUpstox
+                    ? "Add another"
+                    : allConnections.some((c) => c.broker === "upstox")
                       ? "Try again"
                       : "Connect"}
-                </Button>
-              </div>
-            )}
-            {upstoxConnections.length > 0 && (
-              <div className="space-y-3">
-                {upstoxConnections.map((c) => (
-                  <div key={c.id} className="rounded-lg border border-border bg-surface p-4">
-                    <div className="flex items-center justify-between gap-4">
-                      <div className="flex items-center gap-3">
-                        {c.status === "connected" ? (
-                          <CheckCircle2 className="h-5 w-5 text-success" />
-                        ) : (
-                          <XCircle className="h-5 w-5 text-destructive" />
-                        )}
-                        <div>
-                          <p className="text-sm font-medium">{c.account_label || UPSTOX_NAME}</p>
-                          <p className="text-xs text-muted-foreground">
-                            {c.status === "connected"
-                              ? `Connected ${relTime(c.connected_at)}`
-                              : c.last_error || "Connection failed"}
-                            {c.status === "connected" && " · reconnect daily once the session lapses"}
-                          </p>
-                        </div>
-                      </div>
-                      <div className="flex items-center gap-2">
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          onClick={() => setExpanded(expanded === c.id ? null : c.id)}
-                        >
-                          <LineChart className="mr-1.5 h-3.5 w-3.5" />
-                          {expanded === c.id ? "Hide account" : "View account"}
-                        </Button>
-                        <Button size="sm" variant="ghost" onClick={() => disconnect(c.id)}>
-                          <Trash2 className="h-4 w-4 text-destructive" />
-                        </Button>
-                      </div>
-                    </div>
+              </Button>
+            </div>
 
-                    <div className="mt-3 flex items-center justify-between border-t border-border pt-3">
-                      <div>
-                        <p className="text-xs font-medium">Automated trading</p>
-                        <p className="text-xs text-muted-foreground">
-                          Off by default. Automations never place real orders through this
-                          connection until you turn this on.
-                        </p>
-                      </div>
-                      <Switch
-                        checked={c.auto_trading_enabled}
-                        onCheckedChange={() => toggleAutoTrading(c)}
-                      />
-                    </div>
-
-                    {/* Both broker-agnostic despite the "Motilal" name --
-                        see backend/internal/api/handlers/broker.go's
-                        GetAccount and internal/reconcile, both keyed off
-                        this connection's own Broker field. */}
-                    {expanded === c.id && <MotilalAccountPanel connectionId={c.id} />}
-                    {expanded === c.id && <ReconciliationPanel connectionId={c.id} />}
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-        </Section>
-
-        <Section title="Simulated brokers">
-          <div className="grid gap-3 p-5 md:grid-cols-2 lg:grid-cols-3">
             {Object.entries(SIMULATED_BROKERS).map(([kind, name]) => {
               const connected = connectedKinds.has(kind);
               return (
-                <div
-                  key={kind}
-                  className="flex items-center justify-between rounded-lg border border-border bg-surface p-4"
-                >
+                <div key={kind} className="flex items-center justify-between gap-4 p-5">
                   <div className="flex items-center gap-3">
-                    <div className="grid h-10 w-10 place-items-center rounded-md bg-primary/10 text-primary">
-                      <Plug className="h-4 w-4" />
+                    <div
+                      className={`grid h-10 w-10 shrink-0 place-items-center rounded-md ${connected ? "bg-success/10 text-success" : "bg-primary/10 text-primary"}`}
+                    >
+                      {connected ? (
+                        <CheckCircle2 className="h-4 w-4" />
+                      ) : (
+                        <Plug className="h-4 w-4" />
+                      )}
                     </div>
                     <div>
                       <p className="text-sm font-medium">{name}</p>
                       <p className="text-xs text-muted-foreground">
-                        {connected ? "Connected" : "Not connected"}
+                        Simulated connector -- {connected ? "connected" : "not connected"}
                       </p>
                     </div>
                   </div>
@@ -387,36 +316,63 @@ function Brokers() {
           </div>
         </Section>
 
-        <Section title="Your connections">
-          {otherConnections.length > 0 ? (
-            <div className="divide-y divide-border">
-              {otherConnections.map((c) => (
-                <div key={c.id} className="flex items-center justify-between p-5">
-                  <div className="flex items-center gap-3">
-                    <CheckCircle2 className="h-5 w-5 text-success" />
-                    <div>
-                      <p className="text-sm font-medium">
-                        {c.account_label || SIMULATED_BROKERS[c.broker as BrokerKind]}
-                      </p>
-                      <p className="text-xs text-muted-foreground">
-                        {SIMULATED_BROKERS[c.broker as BrokerKind]} · {c.permissions.join(", ")} ·
-                        connected {relTime(c.connected_at)}
-                      </p>
+        {allConnections.length > 0 ? (
+          <div className="grid gap-6 lg:grid-cols-2">
+            {allConnections.map((c) => (
+              <Section key={c.id} title={displayNameFor(c)}>
+                <div className="p-5">
+                  <div className="flex items-center justify-between gap-4">
+                    <div className="flex items-center gap-3">
+                      {c.status === "connected" ? (
+                        <CheckCircle2 className="h-5 w-5 shrink-0 text-success" />
+                      ) : (
+                        <XCircle className="h-5 w-5 shrink-0 text-destructive" />
+                      )}
+                      <p className="text-xs text-muted-foreground">{statusSubtitle(c)}</p>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-2">
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => setExpanded(expanded === c.id ? null : c.id)}
+                      >
+                        <LineChart className="mr-1.5 h-3.5 w-3.5" />
+                        {expanded === c.id ? "Hide account" : "View account"}
+                      </Button>
+                      <Button size="sm" variant="ghost" onClick={() => disconnect(c.id)}>
+                        <Trash2 className="h-4 w-4 text-destructive" />
+                      </Button>
                     </div>
                   </div>
-                  <Button size="sm" variant="ghost" onClick={() => disconnect(c.id)}>
-                    <Trash2 className="h-4 w-4 text-destructive" />
-                  </Button>
+
+                  <div className="mt-3 flex items-center justify-between border-t border-border pt-3">
+                    <div>
+                      <p className="text-xs font-medium">Automated trading</p>
+                      <p className="text-xs text-muted-foreground">
+                        Off by default. Automations never place real orders through this
+                        connection until you turn this on.
+                      </p>
+                    </div>
+                    <Switch
+                      checked={c.auto_trading_enabled}
+                      onCheckedChange={() => toggleAutoTrading(c)}
+                    />
+                  </div>
+
+                  {expanded === c.id && <MotilalAccountPanel connectionId={c.id} />}
+                  {expanded === c.id && <ReconciliationPanel connectionId={c.id} />}
                 </div>
-              ))}
-            </div>
-          ) : (
+              </Section>
+            ))}
+          </div>
+        ) : (
+          <Section title="Your connections">
             <Empty
-              title="No simulated connections yet"
+              title="No connections yet"
               body="Connect a broker above to enable live-sim automations."
             />
-          )}
-        </Section>
+          </Section>
+        )}
       </PageBody>
     </>
   );
@@ -508,77 +464,6 @@ function MotilalConnectForm({
         </Button>
       </div>
     </form>
-  );
-}
-
-// MotilalQuoteLookup surfaces MO's own market data (independent of trading
-// credentials -- see MOTILAL_APP_KEY/SECRET vs. the Interactive keys) so a
-// connected user can pull a real quote for a symbol and analyse it, per the
-// "let the user analyse the stocks" ask -- this is the one place in the app
-// that reads MO's feed directly rather than the TwelveData/synthetic one
-// (see /api/market/* for that).
-function MotilalQuoteLookup({ connectionId }: { connectionId: string }) {
-  const [symbol, setSymbol] = useState("RELIANCE");
-  const [submitted, setSubmitted] = useState("");
-
-  const { data, isFetching, error } = useQuery({
-    queryKey: ["motilal", "quote", connectionId, submitted],
-    queryFn: () => motilalApi.quotes(connectionId, [submitted]),
-    enabled: submitted.length > 0,
-  });
-  const quote = data?.[submitted.toUpperCase()];
-
-  return (
-    <div className="mt-3 border-t border-border pt-3">
-      <p className="mb-2 text-xs font-medium text-muted-foreground">
-        Look up a live quote (Motilal Oswal market data)
-      </p>
-      <div className="flex gap-2">
-        <div className="relative flex-1">
-          <Search className="absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
-          <Input
-            value={symbol}
-            onChange={(e) => setSymbol(e.target.value.toUpperCase())}
-            placeholder="RELIANCE, TCS…"
-            className="h-8 pl-8 text-xs"
-          />
-        </div>
-        <Button size="sm" variant="outline" onClick={() => setSubmitted(symbol)}>
-          Fetch
-        </Button>
-      </div>
-      {isFetching && <p className="mt-2 text-xs text-muted-foreground">Fetching…</p>}
-      {error && (
-        <p className="mt-2 text-xs text-destructive">
-          {error instanceof ApiError ? error.message : "Failed to fetch quote"}
-        </p>
-      )}
-      {!isFetching && submitted && !error && !quote && (
-        <p className="mt-2 text-xs text-muted-foreground">No quote returned for {submitted}.</p>
-      )}
-      {quote && (
-        <div className="mt-2 grid grid-cols-4 gap-2 text-xs">
-          <div>
-            <p className="text-muted-foreground">LTP</p>
-            <p className="num font-medium">₹{quote.price.toFixed(2)}</p>
-          </div>
-          <div>
-            <p className="text-muted-foreground">Open</p>
-            <p className="num font-medium">₹{quote.open.toFixed(2)}</p>
-          </div>
-          <div>
-            <p className="text-muted-foreground">High / Low</p>
-            <p className="num font-medium">
-              ₹{quote.high.toFixed(2)} / ₹{quote.low.toFixed(2)}
-            </p>
-          </div>
-          <div>
-            <p className="text-muted-foreground">Prev close</p>
-            <p className="num font-medium">₹{quote.previous_close.toFixed(2)}</p>
-          </div>
-        </div>
-      )}
-    </div>
   );
 }
 

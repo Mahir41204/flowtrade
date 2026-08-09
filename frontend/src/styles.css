@@ -56,7 +56,13 @@
   --color-sidebar-ring: var(--sidebar-ring);
 }
 
-/* Dark premium fintech — the only theme */
+/* Dark premium fintech — the default theme, and the fallback when no
+   explicit choice has been made yet (see lib/theme.ts's inline anti-flash
+   script, which runs before first paint and adds .light instead when the
+   viewer picked light mode or their OS prefers it and they never overrode
+   it). :root carries these same values unconditionally so a failure before
+   that script runs (JS disabled, a slow connection) still renders the
+   theme this app has always had, not an unstyled or wrongly-light page. */
 :root,
 .dark {
   --radius: 0.625rem;
@@ -112,6 +118,69 @@
   --sidebar-ring: oklch(0.78 0.13 170 / 40%);
 
   color-scheme: dark;
+}
+
+/* Light theme -- same token names, same primary/success/destructive/warning
+   hues (brand and status colors stay recognizable across both themes), but
+   status colors are darkened relative to their dark-theme values: the
+   bright, light-toned greens/reds/ambers that read clearly as TEXT against
+   a near-black background would wash out against a near-white one, since
+   these are mostly used as text/pill colors (bg-success/10 text-success),
+   not solid fills. */
+.light {
+  --radius: 0.625rem;
+
+  --background: oklch(0.975 0.004 260);
+  --foreground: oklch(0.17 0.014 260);
+
+  --surface: oklch(0.965 0.005 260);
+  --surface-2: oklch(0.935 0.007 260);
+  --surface-3: oklch(0.9 0.009 260);
+
+  --card: oklch(0.995 0.002 260);
+  --card-foreground: oklch(0.17 0.014 260);
+  --popover: oklch(0.995 0.002 260);
+  --popover-foreground: oklch(0.17 0.014 260);
+
+  --primary: oklch(0.6 0.13 170);
+  --primary-foreground: oklch(0.99 0.01 170);
+
+  --secondary: oklch(0.94 0.008 260);
+  --secondary-foreground: oklch(0.2 0.014 260);
+
+  --muted: oklch(0.95 0.006 260);
+  --muted-foreground: oklch(0.48 0.02 260);
+
+  --accent: oklch(0.92 0.03 170);
+  --accent-foreground: oklch(0.17 0.014 260);
+
+  --success: oklch(0.5 0.15 155);
+  --success-foreground: oklch(0.98 0.02 155);
+  --destructive: oklch(0.55 0.22 25);
+  --destructive-foreground: oklch(0.98 0.01 25);
+  --warning: oklch(0.52 0.15 80);
+
+  --border: oklch(0 0 0 / 9%);
+  --border-strong: oklch(0 0 0 / 16%);
+  --input: oklch(0 0 0 / 8%);
+  --ring: oklch(0.6 0.13 170 / 45%);
+
+  --chart-1: oklch(0.58 0.13 170);
+  --chart-2: oklch(0.52 0.15 220);
+  --chart-3: oklch(0.58 0.14 90);
+  --chart-4: oklch(0.5 0.19 300);
+  --chart-5: oklch(0.53 0.18 30);
+
+  --sidebar: oklch(0.955 0.006 260);
+  --sidebar-foreground: oklch(0.25 0.014 260);
+  --sidebar-primary: oklch(0.6 0.13 170);
+  --sidebar-primary-foreground: oklch(0.99 0.01 170);
+  --sidebar-accent: oklch(0.91 0.03 170);
+  --sidebar-accent-foreground: oklch(0.17 0.014 260);
+  --sidebar-border: oklch(0 0 0 / 7%);
+  --sidebar-ring: oklch(0.6 0.13 170 / 35%);
+
+  color-scheme: light;
 }
 
 @utility glass-card {

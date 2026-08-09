@@ -10,6 +10,7 @@ import (
 	"flowtrade/internal/kyc/cashfree"
 	"flowtrade/internal/models"
 	"flowtrade/internal/notify"
+	"fmt"
 	"net/http"
 	"regexp"
 	"time"
@@ -27,9 +28,42 @@ type KYCHandler struct{}
 // SubmitKYC.
 var panPattern = regexp.MustCompile(`^[A-Z]{5}[0-9]{4}[A-Z]$`)
 
-// dobPattern matches dd/mm/yyyy, the same convention broker.Credentials.DOB
-// already uses elsewhere in this codebase (Motilal Oswal's own 2FA field).
-var dobPattern = regexp.MustCompile(`^\d{2}/\d{2}/\d{4}$`)
+// minKYCAgeYears is SEBI/PMLA's baseline: trading accounts require the
+// holder to be a legal adult. Nothing upstream of this enforced it -- a
+// well-formed but impossible DOB like 00/00/0000 (day and month both zero)
+// used to pass a format-only regex check and get stored as-is.
+const minKYCAgeYears = 18
+
+// parseAndValidateDOB turns a dd/mm/yyyy string into a real calendar date,
+// rejecting both nonsense (00/00/0000, 31/02/2020 -- Go's time.Parse would
+// otherwise silently roll a day-of-month overflow into the next month
+// rather than error) and anyone under minKYCAgeYears. Age is computed
+// calendar-correctly (birthday not yet reached this year still counts as
+// one year younger), not just "current year minus birth year".
+func parseAndValidateDOB(s string) (time.Time, error) {
+	dob, err := time.Parse("02/01/2006", s)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("date of birth must be a real date in dd/mm/yyyy format")
+	}
+	// time.Parse normalizes an out-of-range day/month (e.g. 31/02/2020)
+	// into the next valid date instead of erroring -- reformatting the
+	// parsed result and comparing catches that silent rollover.
+	if dob.Format("02/01/2006") != s {
+		return time.Time{}, fmt.Errorf("date of birth must be a real date in dd/mm/yyyy format")
+	}
+	now := time.Now()
+	if dob.After(now) {
+		return time.Time{}, fmt.Errorf("date of birth can't be in the future")
+	}
+	age := now.Year() - dob.Year()
+	if now.Month() < dob.Month() || (now.Month() == dob.Month() && now.Day() < dob.Day()) {
+		age-- // this year's birthday hasn't happened yet
+	}
+	if age < minKYCAgeYears {
+		return time.Time{}, fmt.Errorf("you must be at least %d years old to complete KYC", minKYCAgeYears)
+	}
+	return dob, nil
+}
 
 type SubmitKYCRequest struct {
 	FullName string `json:"full_name" binding:"required"`
@@ -67,8 +101,8 @@ func (h *KYCHandler) SubmitKYC(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "PAN must look like ABCDE1234F (5 letters, 4 digits, 1 letter)"})
 		return
 	}
-	if !dobPattern.MatchString(req.DOB) {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "date of birth must be in dd/mm/yyyy format"})
+	if _, err := parseAndValidateDOB(req.DOB); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
 

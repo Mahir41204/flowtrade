@@ -48,8 +48,17 @@ export function num(n: number, digits = 2): string {
   return n.toLocaleString("en-IN", { maximumFractionDigits: digits });
 }
 
+// IST is fixed regardless of the viewer's own device/browser timezone --
+// this is an India-only product (NSE hours, "today", every report and
+// notification are all IST-relative facts, not viewer-relative ones), so
+// every absolute-time display below pins timeZone explicitly rather than
+// relying on the "en-IN" locale, which controls formatting conventions
+// (date order, script) but NOT the timezone -- passing a locale alone still
+// renders in whatever zone the viewer's own device is set to.
+export const IST_TIME_ZONE = "Asia/Kolkata";
+
 /**
- * Absolute date and time, to the second, in the viewer's local zone.
+ * Absolute date and time, to the second, always in IST.
  *
  * Timestamps are stored UTC (see CLAUDE.md) and converted here, at the
  * presentation layer. Seconds are included on purpose: several fills can
@@ -60,6 +69,7 @@ export function dateTime(ts: string | Date): string {
   const d = typeof ts === "string" ? new Date(ts) : ts;
   if (isNaN(d.getTime())) return "—";
   return d.toLocaleString("en-IN", {
+    timeZone: IST_TIME_ZONE,
     day: "2-digit",
     month: "short",
     year: "numeric",
@@ -70,11 +80,12 @@ export function dateTime(ts: string | Date): string {
   });
 }
 
-/** Clock time only, to the second -- for rows already grouped under a date. */
+/** Clock time only, to the second, in IST -- for rows already grouped under a date. */
 export function timeOnly(ts: string | Date): string {
   const d = typeof ts === "string" ? new Date(ts) : ts;
   if (isNaN(d.getTime())) return "—";
   return d.toLocaleTimeString("en-IN", {
+    timeZone: IST_TIME_ZONE,
     hour: "2-digit",
     minute: "2-digit",
     second: "2-digit",
@@ -82,11 +93,16 @@ export function timeOnly(ts: string | Date): string {
   });
 }
 
-/** Date only -- for grouping headers and axis labels. */
+/** Date only, in IST -- for grouping headers and axis labels. */
 export function dateOnly(ts: string | Date): string {
   const d = typeof ts === "string" ? new Date(ts) : ts;
   if (isNaN(d.getTime())) return "—";
-  return d.toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" });
+  return d.toLocaleDateString("en-IN", {
+    timeZone: IST_TIME_ZONE,
+    day: "2-digit",
+    month: "short",
+    year: "numeric",
+  });
 }
 
 export function relTime(ts: string | Date): string {

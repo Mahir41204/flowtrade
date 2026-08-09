@@ -10,6 +10,7 @@ import { useEffect, type ReactNode } from "react";
 
 import appCss from "../styles.css?url";
 import { reportError } from "../lib/error-reporting";
+import { THEME_INIT_SCRIPT } from "../lib/theme";
 import { Toaster } from "@/components/ui/sonner";
 
 // Guards against a rare crash where the app never gets past boot -- seen
@@ -148,8 +149,16 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
 
 function RootShell({ children }: { children: ReactNode }) {
   return (
-    <html lang="en">
+    // suppressHydrationWarning: THEME_INIT_SCRIPT runs client-side, before
+    // hydration, to add className="light" ahead of first paint (see its own
+    // doc comment for why -- avoiding a flash of the wrong theme). The
+    // server has no access to localStorage/matchMedia and always renders
+    // without that class, so this specific mismatch is expected and
+    // harmless; without this, React logs a hydration-mismatch error on
+    // every single page load, for every viewer, forever.
+    <html lang="en" suppressHydrationWarning>
       <head>
+        <script dangerouslySetInnerHTML={{ __html: THEME_INIT_SCRIPT }} />
         <script dangerouslySetInnerHTML={{ __html: BOOT_RECOVERY_SCRIPT }} />
         <HeadContent />
       </head>

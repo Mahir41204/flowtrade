@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { AreaChart, Area, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { marketApi, motilalApi } from "@/lib/api/resources";
 import { useMarketOpen } from "@/lib/use-market-status";
+import { IST_TIME_ZONE } from "@/lib/format";
 
 /**
  * Real-data variants of the charts above. Backed by GET /api/market/candles
@@ -81,7 +82,11 @@ export function LivePriceChart({
     <ResponsiveContainer width="100%" height={height}>
       <AreaChart
         data={candles.map((c) => ({
-          ts: new Date(c.time).toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" }),
+          ts: new Date(c.time).toLocaleTimeString("en-IN", {
+            timeZone: IST_TIME_ZONE,
+            hour: "2-digit",
+            minute: "2-digit",
+          }),
           v: c.close,
         }))}
         margin={{ left: 8, right: 8, top: 8, bottom: 0 }}
@@ -179,7 +184,7 @@ export function MotilalPriceChart({
     <ResponsiveContainer width="100%" height={height}>
       <AreaChart
         data={candles.map((c) => ({
-          ts: new Date(c.time).toLocaleDateString("en-IN"),
+          ts: new Date(c.time).toLocaleDateString("en-IN", { timeZone: IST_TIME_ZONE }),
           v: c.close,
         }))}
         margin={{ left: 8, right: 8, top: 8, bottom: 0 }}

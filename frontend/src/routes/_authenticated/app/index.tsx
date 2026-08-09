@@ -17,7 +17,7 @@ import { useMarketOpen } from "@/lib/use-market-status";
 import { PageHeader, PageBody, StatCard, Section, Empty } from "@/components/rf/primitives";
 import { Side, PnL } from "@/components/rf/badges";
 import { Skeleton } from "@/components/ui/skeleton";
-import { inr, pct, relTime, dateTime } from "@/lib/format";
+import { inr, pct, relTime, dateTime, IST_TIME_ZONE } from "@/lib/format";
 import {
   AreaChart,
   Area,
@@ -339,6 +339,7 @@ function Dashboard() {
   // time-only labels repeat.
   const equityCurve = modeHistory.map((h) => ({
     ts: new Date(h.ts).toLocaleString("en-IN", {
+      timeZone: IST_TIME_ZONE,
       day: "2-digit",
       month: "short",
       hour: "2-digit",

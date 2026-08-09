@@ -5,7 +5,7 @@ import { positionsApi, marketApi, portfoliosApi, tradesApi } from "@/lib/api/res
 import { useAuthUser } from "@/lib/use-auth";
 import { useMarketOpen } from "@/lib/use-market-status";
 import { PageBody, PageHeader, Section, Empty } from "@/components/rf/primitives";
-import { inr, pct, dateTime } from "@/lib/format";
+import { inr, pct, dateTime, IST_TIME_ZONE } from "@/lib/format";
 import {
   AreaChart,
   Area,
@@ -39,7 +39,11 @@ const DRAWDOWN_HISTORY_LIMIT = 5000;
 
 function monthLabel(key: string): string {
   const [year, month] = key.split("-").map(Number);
-  return new Date(year, month - 1, 1).toLocaleDateString("en-IN", { month: "short", year: "2-digit" });
+  return new Date(year, month - 1, 1).toLocaleDateString("en-IN", {
+    timeZone: IST_TIME_ZONE,
+    month: "short",
+    year: "2-digit",
+  });
 }
 
 function Analytics() {
@@ -106,6 +110,7 @@ function Analytics() {
     peak = Math.max(peak, equity);
     return {
       x: new Date(h.ts).toLocaleString("en-IN", {
+        timeZone: IST_TIME_ZONE,
         day: "2-digit",
         month: "short",
         hour: "2-digit",

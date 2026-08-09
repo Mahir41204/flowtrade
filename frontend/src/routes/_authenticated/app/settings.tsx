@@ -11,6 +11,9 @@ import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { toast } from "sonner";
 import { Textarea } from "@/components/ui/textarea";
+import { dateTime } from "@/lib/format";
+import { useTheme } from "@/lib/theme";
+import { Moon, Sun } from "lucide-react";
 
 export const Route = createFileRoute("/_authenticated/app/settings")({
   component: Settings,
@@ -192,6 +195,7 @@ function Settings() {
   const { user } = useAuthUser();
   const isAdmin = useIsAdmin();
   const qc = useQueryClient();
+  const [theme, setTheme] = useTheme();
   const [fullName, setFullName] = useState("");
   const [riskProfile, setRiskProfile] = useState("moderate");
   const [supportMsg, setSupportMsg] = useState("");
@@ -387,6 +391,24 @@ function Settings() {
               </Button>
             </div>
           </Section>
+          <Section title="Appearance" subtitle="Applies immediately, remembered on this device.">
+            <div className="p-5">
+              <div className="flex items-center gap-1.5 rounded-md border border-border bg-surface p-0.5 text-sm w-fit">
+                <button
+                  onClick={() => setTheme("dark")}
+                  className={`flex items-center gap-2 rounded px-4 py-2 font-medium transition-colors ${theme === "dark" ? "bg-primary/10 text-primary" : "text-muted-foreground hover:text-foreground"}`}
+                >
+                  <Moon className="h-4 w-4" /> Dark
+                </button>
+                <button
+                  onClick={() => setTheme("light")}
+                  className={`flex items-center gap-2 rounded px-4 py-2 font-medium transition-colors ${theme === "light" ? "bg-primary/10 text-primary" : "text-muted-foreground hover:text-foreground"}`}
+                >
+                  <Sun className="h-4 w-4" /> Light
+                </button>
+              </div>
+            </div>
+          </Section>
           <Section title="KYC">
             <div className="space-y-4 p-5 text-sm">
               <p className="text-muted-foreground">
@@ -554,9 +576,7 @@ function Settings() {
                         key={f.id}
                         className="flex items-center justify-between px-3 py-2 text-sm"
                       >
-                        <span className="text-muted-foreground">
-                          {new Date(f.created_at).toLocaleString("en-IN")}
-                        </span>
+                        <span className="text-muted-foreground">{dateTime(f.created_at)}</span>
                         <Button
                           variant="outline"
                           size="sm"
