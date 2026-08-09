@@ -433,7 +433,10 @@ function Dashboard() {
         <FirstTradeGuide
           phoneVerified={!!user?.phone_verified}
           hasFunds={Number((portfolios.data ?? []).find((p) => p.mode === "paper")?.cash ?? 0) > 0}
-          hasTraded={(paperTrackRecord.data ?? []).length > 0}
+          hasTradedOrDeployed={
+            (paperTrackRecord.data ?? []).length > 0 ||
+            (automations.data ?? []).some((a) => a.mode === "paper")
+          }
           onAddFunds={() => {
             setMode("paper");
             setDepositOpen(true);

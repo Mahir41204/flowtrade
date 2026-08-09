@@ -30,7 +30,12 @@ function setDismissed() {
 interface FirstTradeGuideProps {
   phoneVerified: boolean;
   hasFunds: boolean;
-  hasTraded: boolean;
+  // True once there's EITHER an actual paper trade OR a deployed paper
+  // automation -- deploying a strategy is the completed action this step
+  // asks for; a strategy that hasn't found a signal yet (market closed, no
+  // entry condition met) shouldn't leave this step looking un-started when
+  // the user has already done everything they can do.
+  hasTradedOrDeployed: boolean;
   onAddFunds: () => void;
 }
 
@@ -45,7 +50,7 @@ interface FirstTradeGuideProps {
 export function FirstTradeGuide({
   phoneVerified,
   hasFunds,
-  hasTraded,
+  hasTradedOrDeployed,
   onAddFunds,
 }: FirstTradeGuideProps) {
   // Starts false (matching what SSR always renders -- there's no
@@ -61,7 +66,7 @@ export function FirstTradeGuide({
     if (isDismissed()) setDismissedState(true);
   }, []);
 
-  const allDone = phoneVerified && hasFunds && hasTraded;
+  const allDone = phoneVerified && hasFunds && hasTradedOrDeployed;
   if (dismissed || allDone) return null;
 
   function dismiss() {
@@ -93,7 +98,7 @@ export function FirstTradeGuide({
       ),
     },
     {
-      done: hasTraded,
+      done: hasTradedOrDeployed,
       title: "Make your first trade",
       body: "Deploy a strategy from the Marketplace, or place one yourself from Manual Trade.",
       action: (

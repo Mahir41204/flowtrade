@@ -2,27 +2,7 @@ import { useState } from "react";
 import { Link, Outlet, useNavigate, useRouterState } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import { AnimatePresence, motion } from "framer-motion";
-import {
-  LayoutDashboard,
-  Store,
-  Bot,
-  Beaker,
-  TrendingUp,
-  Plug,
-  Bell,
-  History,
-  LineChart,
-  ShieldAlert,
-  Settings,
-  LogOut,
-  Layers,
-  Menu,
-  X,
-  ShieldCheck,
-  Star,
-  CandlestickChart,
-  Compass,
-} from "lucide-react";
+import { LogOut, Layers, Menu, X, ShieldCheck, Bell } from "lucide-react";
 import { authApi } from "@/lib/api/resources";
 import { notificationsApi } from "@/lib/api/resources";
 import { useAuthUser, useIsAdmin } from "@/lib/use-auth";
@@ -30,6 +10,7 @@ import { Button } from "@/components/ui/button";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
 import { AppTour } from "@/components/rf/app-tour";
+import { NAV_GROUPS } from "@/lib/nav-groups";
 
 // Small, always-visible label -- the whole point is that it's seen without
 // anyone having to go looking for it. See the beta-mode gate in
@@ -42,43 +23,6 @@ function BetaBadge() {
     </span>
   );
 }
-
-// Grouped rather than one flat list -- 12 ungrouped items made it hard to
-// scan for "where's the thing I want" at a glance. Dashboard stays
-// ungrouped since it's the home item, not a category member.
-const NAV_GROUPS = [
-  {
-    label: null,
-    items: [{ to: "/app", label: "Dashboard", icon: LayoutDashboard }],
-  },
-  {
-    label: "Trading",
-    items: [
-      { to: "/app/watchlist", label: "Watchlist", icon: Star },
-      { to: "/app/charts", label: "Charts", icon: CandlestickChart },
-      { to: "/app/trade", label: "Manual trade", icon: TrendingUp },
-      { to: "/app/trades", label: "Trade history", icon: History },
-      { to: "/app/analytics", label: "Analytics", icon: LineChart },
-    ],
-  },
-  {
-    label: "Automation",
-    items: [
-      { to: "/app/marketplace", label: "Marketplace", icon: Store },
-      { to: "/app/automations", label: "Automations", icon: Bot },
-      { to: "/app/paper", label: "Paper trading", icon: Beaker },
-    ],
-  },
-  {
-    label: "Account",
-    items: [
-      { to: "/app/brokers", label: "Brokers", icon: Plug },
-      { to: "/app/risk", label: "Risk controls", icon: ShieldAlert },
-      { to: "/app/notifications", label: "Notifications", icon: Bell },
-      { to: "/app/settings", label: "Settings", icon: Settings },
-    ],
-  },
-] as const;
 
 function NavGroups({
   pathname,
@@ -115,6 +59,7 @@ function NavGroups({
                 key={item.to}
                 to={item.to}
                 onClick={onNavigate}
+                data-tour={layoutScope === "desktop" ? item.to : undefined}
                 className={cn(
                   "group relative flex items-center gap-3 rounded-md px-3 py-2 text-sm",
                   active
@@ -159,7 +104,6 @@ export function PortalShell() {
   const navigate = useNavigate();
   const pathname = useRouterState({ select: (r) => r.location.pathname });
   const [mobileOpen, setMobileOpen] = useState(false);
-  const [tourOpen, setTourOpen] = useState(false);
 
   // The trading engine itself now runs autonomously server-side (Go), on
   // an 8-second tick, independent of whether anyone has this tab open --
@@ -184,8 +128,11 @@ export function PortalShell() {
 
   return (
     <div className="flex min-h-screen w-full bg-background">
-      {/* Sidebar - desktop */}
-      <aside className="hidden w-64 shrink-0 flex-col border-r border-sidebar-border bg-sidebar lg:flex">
+      {/* Sidebar - desktop. relative + z-40: AppTour's dim overlay sits at
+          z-30 during the walkthrough, so this needs to be above it to stay
+          undimmed while a ring highlights whichever item is being
+          explained -- see app-tour.tsx. */}
+      <aside className="relative z-40 hidden w-64 shrink-0 flex-col border-r border-sidebar-border bg-sidebar lg:flex">
         <div className="flex h-16 items-center gap-2 border-b border-sidebar-border px-6">
           <div className="grid h-8 w-8 place-items-center rounded-md gradient-primary text-primary-foreground">
             <Layers className="h-4 w-4" />
@@ -194,16 +141,6 @@ export function PortalShell() {
             FlowTrade
           </span>
           <BetaBadge />
-          <Button
-            variant="ghost"
-            size="icon"
-            className="ml-auto h-7 w-7 shrink-0 text-sidebar-foreground/60"
-            onClick={() => setTourOpen(true)}
-            aria-label="Take a tour"
-            title="Take a tour"
-          >
-            <Compass className="h-4 w-4" />
-          </Button>
         </div>
         <nav className="flex-1 space-y-0.5 overflow-y-auto p-3">
           <NavGroups pathname={pathname} unread={unread} layoutScope="desktop" />
@@ -318,15 +255,6 @@ export function PortalShell() {
                     <ShieldCheck className="h-4 w-4" /> Admin
                   </Link>
                 )}
-                <button
-                  onClick={() => {
-                    setMobileOpen(false);
-                    setTourOpen(true);
-                  }}
-                  className="flex w-full items-center gap-3 rounded-md px-3 py-2 text-sm text-sidebar-foreground/70"
-                >
-                  <Compass className="h-4 w-4" /> Take a tour
-                </button>
               </nav>
               <button
                 onClick={signOut}
@@ -344,7 +272,7 @@ export function PortalShell() {
         <Outlet />
       </main>
 
-      <AppTour open={tourOpen} onOpenChange={setTourOpen} />
+      <AppTour />
     </div>
   );
 }
