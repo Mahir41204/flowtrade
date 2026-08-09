@@ -1,16 +1,35 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Link, Outlet, useNavigate, useRouterState } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import { AnimatePresence, motion } from "framer-motion";
-import { LogOut, Layers, Menu, X, ShieldCheck, Bell } from "lucide-react";
+import {
+  LayoutDashboard,
+  Store,
+  Bot,
+  Beaker,
+  TrendingUp,
+  Plug,
+  Bell,
+  History,
+  LineChart,
+  ShieldAlert,
+  Settings,
+  LogOut,
+  Layers,
+  Menu,
+  X,
+  ShieldCheck,
+  Star,
+  CandlestickChart,
+  PanelLeftClose,
+  PanelLeftOpen,
+} from "lucide-react";
 import { authApi } from "@/lib/api/resources";
 import { notificationsApi } from "@/lib/api/resources";
 import { useAuthUser, useIsAdmin } from "@/lib/use-auth";
 import { Button } from "@/components/ui/button";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
-import { AppTour } from "@/components/rf/app-tour";
-import { NAV_GROUPS } from "@/lib/nav-groups";
 
 // Small, always-visible label -- the whole point is that it's seen without
 // anyone having to go looking for it. See the beta-mode gate in
@@ -23,6 +42,65 @@ function BetaBadge() {
     </span>
   );
 }
+
+// Persisted per-browser, same convention as lib/theme.ts -- a layout
+// preference, not account data. Desktop only: the mobile drawer is already
+// an on-demand overlay (open/closed via mobileOpen below), collapsing has
+// nothing to add there.
+const SIDEBAR_COLLAPSED_KEY = "rf-sidebar-collapsed";
+
+function readSidebarCollapsed(): boolean {
+  try {
+    return localStorage.getItem(SIDEBAR_COLLAPSED_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function writeSidebarCollapsed(collapsed: boolean) {
+  try {
+    localStorage.setItem(SIDEBAR_COLLAPSED_KEY, collapsed ? "1" : "0");
+  } catch {
+    // Storage unavailable -- the choice just doesn't persist, harmless.
+  }
+}
+
+// Grouped rather than one flat list -- 12 ungrouped items made it hard to
+// scan for "where's the thing I want" at a glance. Dashboard stays
+// ungrouped since it's the home item, not a category member.
+const NAV_GROUPS = [
+  {
+    label: null,
+    items: [{ to: "/app", label: "Dashboard", icon: LayoutDashboard }],
+  },
+  {
+    label: "Trading",
+    items: [
+      { to: "/app/watchlist", label: "Watchlist", icon: Star },
+      { to: "/app/charts", label: "Charts", icon: CandlestickChart },
+      { to: "/app/trade", label: "Manual trade", icon: TrendingUp },
+      { to: "/app/trades", label: "Trade history", icon: History },
+      { to: "/app/analytics", label: "Analytics", icon: LineChart },
+    ],
+  },
+  {
+    label: "Automation",
+    items: [
+      { to: "/app/marketplace", label: "Marketplace", icon: Store },
+      { to: "/app/automations", label: "Automations", icon: Bot },
+      { to: "/app/paper", label: "Paper trading", icon: Beaker },
+    ],
+  },
+  {
+    label: "Account",
+    items: [
+      { to: "/app/brokers", label: "Brokers", icon: Plug },
+      { to: "/app/risk", label: "Risk controls", icon: ShieldAlert },
+      { to: "/app/notifications", label: "Notifications", icon: Bell },
+      { to: "/app/settings", label: "Settings", icon: Settings },
+    ],
+  },
+] as const;
 
 function NavGroups({
   pathname,
@@ -59,7 +137,6 @@ function NavGroups({
                 key={item.to}
                 to={item.to}
                 onClick={onNavigate}
-                data-tour={layoutScope === "desktop" ? item.to : undefined}
                 className={cn(
                   "group relative flex items-center gap-3 rounded-md px-3 py-2 text-sm",
                   active
@@ -104,6 +181,22 @@ export function PortalShell() {
   const navigate = useNavigate();
   const pathname = useRouterState({ select: (r) => r.location.pathname });
   const [mobileOpen, setMobileOpen] = useState(false);
+  // Starts false (expanded) to match SSR, then corrects post-mount -- same
+  // hydration-safety reasoning as lib/theme.ts, just without a pre-hydration
+  // script: a collapsed sidebar briefly flashing open on load for a
+  // returning user is a one-time, low-stakes cost.
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  useEffect(() => {
+    setSidebarCollapsed(readSidebarCollapsed());
+  }, []);
+
+  function toggleSidebar() {
+    setSidebarCollapsed((prev) => {
+      const next = !prev;
+      writeSidebarCollapsed(next);
+      return next;
+    });
+  }
 
   // The trading engine itself now runs autonomously server-side (Go), on
   // an 8-second tick, independent of whether anyone has this tab open --
@@ -128,21 +221,37 @@ export function PortalShell() {
 
   return (
     <div className="flex min-h-screen w-full bg-background">
-      {/* Sidebar - desktop. relative + z-40: AppTour's dim overlay sits at
-          z-30 during the walkthrough, so this needs to be above it to stay
-          undimmed while a ring highlights whichever item is being
-          explained -- see app-tour.tsx. */}
-      <aside className="relative z-40 hidden w-64 shrink-0 flex-col border-r border-sidebar-border bg-sidebar lg:flex">
-        <div className="flex h-16 items-center gap-2 border-b border-sidebar-border px-6">
-          <div className="grid h-8 w-8 place-items-center rounded-md gradient-primary text-primary-foreground">
+      {/* Sidebar - desktop. Collapses to 0 width rather than unmounting --
+          overflow-hidden on the motion.aside clips its (still-mounted)
+          content during the transition instead of it reflowing/wrapping.
+          The collapse toggle lives IN the header below (visible while
+          expanded); a separate floating button re-expands it once
+          collapsed, since nothing inside a 0-width aside is clickable. */}
+      <motion.aside
+        animate={{ width: sidebarCollapsed ? 0 : 256 }}
+        transition={{ type: "tween", duration: 0.2 }}
+        className="hidden shrink-0 overflow-hidden border-r border-sidebar-border bg-sidebar lg:flex lg:flex-col"
+      >
+        <div className="flex h-16 w-64 shrink-0 items-center gap-2 border-b border-sidebar-border px-6">
+          <div className="grid h-8 w-8 shrink-0 place-items-center rounded-md gradient-primary text-primary-foreground">
             <Layers className="h-4 w-4" />
           </div>
-          <span className="text-base font-semibold tracking-tight text-sidebar-foreground">
+          <span className="truncate text-base font-semibold tracking-tight text-sidebar-foreground">
             FlowTrade
           </span>
           <BetaBadge />
+          <Button
+            variant="ghost"
+            size="icon"
+            className="ml-auto h-7 w-7 shrink-0 text-sidebar-foreground/60"
+            onClick={toggleSidebar}
+            aria-label="Collapse sidebar"
+            title="Collapse sidebar"
+          >
+            <PanelLeftClose className="h-4 w-4" />
+          </Button>
         </div>
-        <nav className="flex-1 space-y-0.5 overflow-y-auto p-3">
+        <nav className="w-64 flex-1 space-y-0.5 overflow-y-auto p-3">
           <NavGroups pathname={pathname} unread={unread} layoutScope="desktop" />
           {isAdmin && (
             <>
@@ -161,9 +270,9 @@ export function PortalShell() {
             </>
           )}
         </nav>
-        <div className="border-t border-sidebar-border p-3">
+        <div className="w-64 shrink-0 border-t border-sidebar-border p-3">
           <div className="flex items-center gap-3 rounded-md px-2 py-2">
-            <div className="grid h-8 w-8 place-items-center rounded-full bg-surface-3 text-xs uppercase text-sidebar-foreground">
+            <div className="grid h-8 w-8 shrink-0 place-items-center rounded-full bg-surface-3 text-xs uppercase text-sidebar-foreground">
               {user?.email?.[0] ?? "U"}
             </div>
             <div className="min-w-0 flex-1">
@@ -181,7 +290,23 @@ export function PortalShell() {
             </Button>
           </div>
         </div>
-      </aside>
+      </motion.aside>
+
+      {/* Floating re-expand button -- the collapse toggle above lives
+          inside the sidebar's own header, so it disappears along with
+          everything else once width hits 0. This is the only way back. */}
+      {sidebarCollapsed && (
+        <Button
+          variant="outline"
+          size="icon"
+          className="fixed left-3 top-3 z-30 hidden h-8 w-8 lg:flex"
+          onClick={toggleSidebar}
+          aria-label="Expand sidebar"
+          title="Expand sidebar"
+        >
+          <PanelLeftOpen className="h-4 w-4" />
+        </Button>
+      )}
 
       {/* Mobile drawer trigger */}
       <header className="fixed inset-x-0 top-0 z-40 flex h-14 items-center justify-between border-b border-border bg-background/80 px-4 backdrop-blur lg:hidden">
@@ -271,8 +396,6 @@ export function PortalShell() {
       <main className="min-w-0 flex-1 pt-14 lg:pt-0">
         <Outlet />
       </main>
-
-      <AppTour />
     </div>
   );
 }

@@ -23,14 +23,15 @@ import (
 // not up to an hour late the way the old hourly check could run.
 const checkInterval = 15 * time.Minute
 
-// Target send times, IST. Anchored to NSE's 15:30 close: daily gets a
+// Target send times, IST. Anchored to NSE's 15:35 close (moved from 15:30
+// on 2026-08-03, see risk.IsMarketOpen's doc comment): daily gets a
 // 5-minute settling buffer for the day's last fills to land; weekly/monthly
 // get a slightly longer one since they also wait on the daily report's own
 // run finishing first.
 const (
-	dailyReportHour, dailyReportMinute     = 15, 35
-	weeklyReportHour, weeklyReportMinute   = 15, 45
-	monthlyReportHour, monthlyReportMinute = 15, 45
+	dailyReportHour, dailyReportMinute     = 15, 40
+	weeklyReportHour, weeklyReportMinute   = 15, 50
+	monthlyReportHour, monthlyReportMinute = 15, 50
 )
 
 // brevoDailyReportBudget caps how many report emails one sweep day will

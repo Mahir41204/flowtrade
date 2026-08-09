@@ -79,10 +79,13 @@ func TestMarketSessionBoundaries(t *testing.T) {
 		t.Error("09:15 IST is the open")
 	}
 	if open, _ := IsMarketOpen(day(15, 30)); !open {
-		t.Error("15:30 IST is the close and still counts as open")
+		t.Error("15:30 IST is within the session (close moved to 15:35 on 2026-08-03)")
 	}
-	if open, _ := IsMarketOpen(day(15, 31)); open {
-		t.Error("15:31 IST is after the close")
+	if open, _ := IsMarketOpen(day(15, 35)); !open {
+		t.Error("15:35 IST is the close and still counts as open")
+	}
+	if open, _ := IsMarketOpen(day(15, 36)); open {
+		t.Error("15:36 IST is after the close")
 	}
 	// Saturday.
 	if open, _ := IsMarketOpen(time.Date(2026, 1, 31, 11, 0, 0, 0, ist)); open {

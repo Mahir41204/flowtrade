@@ -13,8 +13,27 @@ import (
 var ist = time.FixedZone("IST", 5*3600+30*60)
 
 // IsMarketOpen implements Section 12.2 Step 1 (Market Open / Session State
-// Check): NSE's cash-equity session is 09:15-15:30 IST, Monday-Friday,
+// Check): NSE's cash-equity session is 09:15-15:35 IST, Monday-Friday,
 // excluding the published trading holidays in holidays.go.
+//
+// The close moved from 15:30 to 15:35 on 2026-08-03 under a SEBI circular
+// that introduced a Closing Auction Session (CAS, 15:15-15:35) for
+// F&O-eligible stocks -- for those names, continuous trading now actually
+// stops at 15:15, with the exchange's official close price set by a single-
+// price auction match running until 15:35; non-F&O names still trade
+// continuously straight through to 15:30 exactly as before. This app has no
+// per-symbol F&O-eligibility data and doesn't simulate auction matching, so
+// rather than build that out, the gate uses ONE conservative boundary
+// (15:35) covering the latest point at which ANY tracked symbol's official
+// close price is still being finalized -- the alternative (staying at
+// 15:30) would mean this app calls the market "closed" and shows a stale-
+// price banner while real price discovery is still underway for a large
+// share of the tracked universe (the F&O-eligible names are typically the
+// most liquid, most-tracked ones). Deliberately NOT touched: the
+// session-relative entry/exit timing in engine/session_strategies.go (e.g.
+// Overnight Drift, Global Cue Follow-Through) -- shifting those is a
+// strategy-behavior decision, not a timing-constant update, and needs its
+// own review.
 func IsMarketOpen(t time.Time) (bool, string) {
 	local := t.In(ist)
 	if local.Weekday() == time.Saturday || local.Weekday() == time.Sunday {
@@ -27,7 +46,7 @@ func IsMarketOpen(t time.Time) (bool, string) {
 		return false, "Market is closed (exchange holiday)"
 	}
 	open := time.Date(local.Year(), local.Month(), local.Day(), 9, 15, 0, 0, ist)
-	closeT := time.Date(local.Year(), local.Month(), local.Day(), 15, 30, 0, 0, ist)
+	closeT := time.Date(local.Year(), local.Month(), local.Day(), 15, 35, 0, 0, ist)
 	if local.Before(open) || local.After(closeT) {
 		// Displayed as "9:00 AM" by product decision, not the real 9:15
 		// continuous-trading open the `open` gate above actually enforces
@@ -36,7 +55,7 @@ func IsMarketOpen(t time.Time) (bool, string) {
 		// function's own doc comment). Only the user-facing string is
 		// rounded down; `open` itself must stay 9:15 or the gate becomes
 		// factually wrong about when this engine can actually act.
-		return false, "Market is closed (NSE trading hours are 9:00 AM-3:30 PM IST, Monday-Friday)"
+		return false, "Market is closed (NSE trading hours are 9:00 AM-3:35 PM IST, Monday-Friday)"
 	}
 	return true, ""
 }

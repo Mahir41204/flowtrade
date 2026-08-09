@@ -54,7 +54,7 @@ func (h *PortfolioHandler) GetPaper(c *gin.Context) {
 // trend without shipping a year's worth of rows (this table has no LIMIT,
 // date window, or mode filter at all until now, and grows without bound:
 // two portfolios per user, one snapshot per portfolio per five minutes
-// during each 6h15m session, roughly 150 rows/user/day).
+// during each 6h20m session, roughly 150 rows/user/day).
 const (
 	defaultHistoryLimit = 720
 	maxHistoryLimit     = 5000

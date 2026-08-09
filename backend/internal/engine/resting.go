@@ -31,11 +31,12 @@ import (
 // unfilled at the close expires.
 // ---------------------------------------------------------------------------
 
-// EndOfTradingDay is the expiry stamped on a resting DAY order: 15:30 IST on
-// the order's own trading day.
+// EndOfTradingDay is the expiry stamped on a resting DAY order: 15:35 IST on
+// the order's own trading day -- matching risk.IsMarketOpen's own close
+// boundary (moved from 15:30 on 2026-08-03, see that function's doc comment).
 func EndOfTradingDay(t time.Time) time.Time {
 	local := t.In(marketfeed.IST)
-	return time.Date(local.Year(), local.Month(), local.Day(), 15, 30, 0, 0, marketfeed.IST)
+	return time.Date(local.Year(), local.Month(), local.Day(), 15, 35, 0, 0, marketfeed.IST)
 }
 
 // workRestingOrders fills or expires every pending paper order.

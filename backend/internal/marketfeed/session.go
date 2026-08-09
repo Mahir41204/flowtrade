@@ -24,12 +24,18 @@ var IST = time.FixedZone("IST", 5*3600+30*60)
 // 09:00: 09:00-09:15 is the pre-open call-auction window (order collection
 // and price discovery), during which there is no continuous trading and
 // therefore no meaningful stream of traded prices to sample.
+//
+// Close moved from 15:30 to 15:35 on 2026-08-03 (see risk.IsMarketOpen's
+// doc comment for the full Closing Auction Session explanation) -- the
+// collector needs to keep polling through that window too, or it would
+// stop sampling 5 minutes before a large share of the tracked universe's
+// official close price is actually set.
 const (
 	sessionOpenHour   = 9
 	sessionOpenMin    = 15
 	sessionCloseHour  = 15
-	sessionCloseMin   = 30
-	sessionSeconds    = ((15*60 + 30) - (9*60 + 15)) * 60 // 22,500s = 6h15m
+	sessionCloseMin   = 35
+	sessionSeconds    = ((15*60 + 35) - (9*60 + 15)) * 60 // 22,800s = 6h20m
 	postCloseSnapshot = 10 * time.Minute                  // settle time before the EOD sweep
 )
 

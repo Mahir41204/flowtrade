@@ -1,5 +1,5 @@
-import { createFileRoute, Link } from "@tanstack/react-router";
-import { useState } from "react";
+import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
+import { useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   portfoliosApi,
@@ -10,6 +10,7 @@ import {
   watchlistApi,
   marketApi,
   riskApi,
+  authApi,
 } from "@/lib/api/resources";
 import { ApiError } from "@/lib/api/http";
 import { useAuthUser, useIsAdmin } from "@/lib/use-auth";
@@ -30,9 +31,20 @@ import {
   YAxis,
 } from "recharts";
 import { LivePriceSpark } from "@/components/rf/charts-lazy";
-import { ArrowRight, Bot, ShieldCheck, TrendingUp, Star, Wallet, Moon, Sun } from "lucide-react";
+import {
+  ArrowRight,
+  Bot,
+  ShieldCheck,
+  TrendingUp,
+  Star,
+  Wallet,
+  Moon,
+  Sun,
+  LogOut,
+  HelpCircle,
+} from "lucide-react";
 import { useTheme } from "@/lib/theme";
-import { FirstTradeGuide } from "@/components/rf/first-trade-guide";
+import { WelcomeGuide } from "@/components/rf/welcome-guide";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
@@ -54,6 +66,27 @@ export const Route = createFileRoute("/_authenticated/app/")({
 // 8 seconds regardless of whether this tab is open. Polling at the same
 // cadence is what replaces the old Supabase realtime subscription here.
 const ENGINE_TICK_MS = 8000;
+
+// Persisted per-browser, same convention as lib/theme.ts -- a UI preference,
+// not account data. Gates only the AUTOMATIC first-visit popup; the "?"
+// button below always opens WelcomeGuide regardless of this flag.
+const WELCOME_SEEN_KEY = "rf-welcome-guide-seen";
+
+function hasSeenWelcome(): boolean {
+  try {
+    return localStorage.getItem(WELCOME_SEEN_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function markWelcomeSeen() {
+  try {
+    localStorage.setItem(WELCOME_SEEN_KEY, "1");
+  } catch {
+    // Storage unavailable -- the popup just reappears next visit, harmless.
+  }
+}
 
 // The dashboard shows ONE book at a time.
 //
@@ -81,8 +114,34 @@ function Dashboard() {
   const isAdmin = useIsAdmin();
   const { isOpen: marketOpen, reason: marketClosedReason } = useMarketOpen();
   const qc = useQueryClient();
+  const navigate = useNavigate();
   const [mode, setMode] = useState<BookMode>("paper");
   const [theme, setTheme] = useTheme();
+
+  // Starts closed (matching SSR, which has no localStorage) and opens
+  // itself post-mount on a first-ever visit -- same hydration-safety
+  // pattern as the theme toggle, just without a pre-hydration script since
+  // a popup appearing a beat after paint is a low-stakes, one-time cost.
+  // The "?" button in the header actions below always opens this too,
+  // regardless of whether the auto-popup already fired.
+  const [welcomeOpen, setWelcomeOpen] = useState(false);
+  useEffect(() => {
+    if (!hasSeenWelcome()) {
+      setWelcomeOpen(true);
+      markWelcomeSeen();
+    }
+  }, []);
+
+  // Duplicates portal-shell.tsx's own signOut -- the sidebar's sign-out
+  // stays put (it's still the primary, always-reachable one); this is an
+  // additional top-right shortcut specifically for the dashboard, not a
+  // replacement, so both call the same authApi.logout() independently
+  // rather than threading a callback down from the shell.
+  async function signOut() {
+    authApi.logout();
+    toast.success("Signed out");
+    navigate({ to: "/" });
+  }
 
   // Add-funds dialog. Exists because registration seeds the paper
   // portfolio at zero cash on purpose (no fabricated demo balance) -- so
@@ -126,16 +185,6 @@ function Dashboard() {
   const portfolios = useQuery({
     queryKey: ["portfolios", user?.id],
     queryFn: () => portfoliosApi.list(),
-    enabled: !!user,
-  });
-  // Deliberately mode: "paper", independent of the mode toggle above --
-  // FirstTradeGuide below asks "has this account EVER made a paper trade,"
-  // not "does the currently-selected book have one." An admin viewing
-  // "live" would otherwise see the guide's last step as incomplete despite
-  // having traded in paper long ago.
-  const paperTrackRecord = useQuery({
-    queryKey: ["trades", "paper-track-record", user?.id],
-    queryFn: () => tradesApi.list({ limit: 1, mode: "paper" }),
     enabled: !!user,
   });
   // Structurally empty for mode "live" (no Position row is ever written for
@@ -365,6 +414,16 @@ function Dashboard() {
               variant="outline"
               size="icon"
               className="h-8 w-8 shrink-0"
+              onClick={() => setWelcomeOpen(true)}
+              aria-label="Getting started guide"
+              title="Getting started guide"
+            >
+              <HelpCircle className="h-4 w-4" />
+            </Button>
+            <Button
+              variant="outline"
+              size="icon"
+              className="h-8 w-8 shrink-0"
               onClick={() => setTheme(theme === "dark" ? "light" : "dark")}
               aria-label={theme === "dark" ? "Switch to light mode" : "Switch to dark mode"}
             >
@@ -388,9 +447,21 @@ function Dashboard() {
             >
               Deploy strategy <ArrowRight className="h-4 w-4" />
             </Link>
+            <Button
+              variant="outline"
+              size="icon"
+              className="h-8 w-8 shrink-0"
+              onClick={signOut}
+              aria-label="Sign out"
+              title="Sign out"
+            >
+              <LogOut className="h-4 w-4" />
+            </Button>
           </>
         }
       />
+
+      <WelcomeGuide open={welcomeOpen} onOpenChange={setWelcomeOpen} />
 
       <Dialog open={depositOpen} onOpenChange={setDepositOpen}>
         <DialogContent className="sm:max-w-sm">
@@ -430,18 +501,6 @@ function Dashboard() {
         </DialogContent>
       </Dialog>
       <PageBody>
-        <FirstTradeGuide
-          phoneVerified={!!user?.phone_verified}
-          hasFunds={Number((portfolios.data ?? []).find((p) => p.mode === "paper")?.cash ?? 0) > 0}
-          hasTradedOrDeployed={
-            (paperTrackRecord.data ?? []).length > 0 ||
-            (automations.data ?? []).some((a) => a.mode === "paper")
-          }
-          onAddFunds={() => {
-            setMode("paper");
-            setDepositOpen(true);
-          }}
-        />
         {!marketOpen && marketClosedReason && (
           <div className="mb-6 flex items-center gap-3 rounded-xl border border-warning/30 bg-warning/5 px-4 py-3 text-sm">
             <Moon className="h-4 w-4 shrink-0 text-warning" />

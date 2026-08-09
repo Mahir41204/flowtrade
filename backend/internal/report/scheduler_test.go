@@ -19,12 +19,12 @@ func istTime(y int, m time.Month, d, h, minute int) time.Time {
 func TestDueDaily(t *testing.T) {
 	tradingDayAfterClose := istTime(2026, 7, 27, 16, 0) // a Monday, no 2026 holiday
 	if !dueDaily(nil, tradingDayAfterClose) {
-		t.Error("dueDaily() with no prior report should be due after 15:35 on a trading day")
+		t.Error("dueDaily() with no prior report should be due after 15:40 on a trading day")
 	}
 
 	beforeTarget := istTime(2026, 7, 27, 15, 0)
 	if dueDaily(nil, beforeTarget) {
-		t.Error("dueDaily() must not fire before 15:35 IST")
+		t.Error("dueDaily() must not fire before 15:40 IST")
 	}
 
 	sameDayEarlier := istTime(2026, 7, 27, 15, 40)
@@ -51,12 +51,12 @@ func TestDueWeekly(t *testing.T) {
 
 	fridayBeforeTarget := istTime(2026, 7, 31, 15, 0)
 	if dueWeekly(nil, fridayBeforeTarget) {
-		t.Error("dueWeekly() must not fire before 15:45 IST even on a Friday")
+		t.Error("dueWeekly() must not fire before 15:50 IST even on a Friday")
 	}
 
 	friday := istTime(2026, 7, 31, 16, 0) // confirmed Friday, no late-July holiday
 	if !dueWeekly(nil, friday) {
-		t.Error("dueWeekly() with no prior report should fire on Friday after 15:45")
+		t.Error("dueWeekly() with no prior report should fire on Friday after 15:50")
 	}
 	sameFridayEarlier := istTime(2026, 7, 31, 15, 50)
 	if dueWeekly(&sameFridayEarlier, friday) {
@@ -84,7 +84,7 @@ func TestDueMonthly(t *testing.T) {
 	}
 	beforeTarget := istTime(2026, 10, 30, 15, 0)
 	if dueMonthly(nil, beforeTarget) {
-		t.Error("dueMonthly() must not fire before 15:45 IST")
+		t.Error("dueMonthly() must not fire before 15:50 IST")
 	}
 	calendarLastDate := istTime(2026, 10, 31, 16, 0) // a Saturday -- not a trading day at all
 	if dueMonthly(nil, calendarLastDate) {

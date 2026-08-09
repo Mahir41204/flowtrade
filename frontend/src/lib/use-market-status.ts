@@ -17,8 +17,9 @@ import { useAuthUser } from "@/lib/use-auth";
  *
  * Same 5-minute cadence as the dashboard's original inline version of this
  * check -- the only things that change `open` are the clock crossing
- * 9:00/15:30 IST or the calendar day changing, neither of which needs
- * second-level freshness.
+ * 9:00/15:35 IST (close moved from 15:30 on 2026-08-03, see backend
+ * risk.IsMarketOpen's doc comment) or the calendar day changing, neither of
+ * which needs second-level freshness.
  */
 export function useMarketOpen() {
   const { user } = useAuthUser();

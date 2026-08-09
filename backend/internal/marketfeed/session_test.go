@@ -23,11 +23,15 @@ func TestIsMarketOpen(t *testing.T) {
 		// 2026-07-24 is a Friday, 2026-07-25/26 the weekend.
 		{name: "midway through the session", when: "2026-07-24 12:00", want: true},
 		{name: "exactly at open", when: "2026-07-24 09:15", want: true},
-		{name: "exactly at close", when: "2026-07-24 15:30", want: true},
+		// Close moved from 15:30 to 15:35 on 2026-08-03 -- see
+		// risk.IsMarketOpen's doc comment for the Closing Auction Session
+		// change this collector needs to keep polling through.
+		{name: "old close time is still within the session", when: "2026-07-24 15:30", want: true},
+		{name: "exactly at close", when: "2026-07-24 15:35", want: true},
 		// Pre-open (09:00-09:15) is a call auction, not continuous trading.
 		{name: "pre-open window is closed", when: "2026-07-24 09:00", want: false},
 		{name: "just before open", when: "2026-07-24 09:14", want: false},
-		{name: "just after close", when: "2026-07-24 15:31", want: false},
+		{name: "just after close", when: "2026-07-24 15:36", want: false},
 		{name: "overnight", when: "2026-07-24 22:00", want: false},
 		{name: "saturday midsession-time", when: "2026-07-25 12:00", want: false},
 		{name: "sunday midsession-time", when: "2026-07-26 12:00", want: false},
@@ -80,8 +84,9 @@ func TestPollInterval(t *testing.T) {
 		symbols int
 		want    time.Duration
 	}{
-		// 4000 budget / 30 symbols = 133 cycles; 22500s / 133 = 169s.
-		{name: "default budget and universe", budget: 4000, symbols: 30, want: 169 * time.Second},
+		// 4000 budget / 30 symbols = 133 cycles; 22800s / 133 = 171s (session
+		// extended from 22500s on 2026-08-03, see sessionSeconds' own comment).
+		{name: "default budget and universe", budget: 4000, symbols: 30, want: 171 * time.Second},
 		// A big budget would imply a sub-second cadence -- clamped to floor.
 		{name: "huge budget clamps to floor", budget: 1_000_000, symbols: 30, want: floor},
 		// Too small to complete even one pass -- clamped to ceiling.

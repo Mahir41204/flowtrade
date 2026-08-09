@@ -139,7 +139,7 @@ type Config struct {
 	// one trading session may spend. The poll cadence is DERIVED from this
 	// (see marketfeed.PollInterval), rather than being set directly:
 	//
-	//     interval = 22500s / (budget / symbolCount)
+	//     interval = 22800s / (budget / symbolCount)
 	//
 	// It's configuration and not a constant because Motilal Oswal doesn't
 	// publish its rate limits -- their docs say to ask
@@ -277,7 +277,7 @@ func LoadConfig() {
 	viper.SetDefault("TRUSTED_PROXIES", "")
 
 	viper.SetDefault("MARKET_FEED_ENABLED", true)
-	// 8000 calls across a 6h15m session, ~500 tracked symbols (NIFTY 500 as
+	// 8000 calls across a 6h20m session, ~500 tracked symbols (NIFTY 500 as
 	// of 2026-08-01) -- derives to roughly a 25-minute cadence per symbol.
 	// See MarketFeedDailyCallBudget/MarketFeedMaxIntervalSeconds' own doc
 	// comments in the Config struct above for why both moved together from
