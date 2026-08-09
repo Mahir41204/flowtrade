@@ -148,6 +148,20 @@ func EnableEarlyAccess(t *testing.T, ownerEmail string) {
 	})
 }
 
+// EnableBetaMode turns on config.AppConfig.BetaMode for the duration of one
+// test, restoring it on cleanup. Nothing in the test suite calls
+// config.LoadConfig (RequireDB above sets only the handful of AppConfig
+// fields tests actually need), so AppConfig.BetaMode starts at Go's zero
+// value (false) here regardless of the "on by default" LoadConfig sets in
+// production -- a test exercising handlers.betaModeBlocked needs this to
+// see it actually engage.
+func EnableBetaMode(t *testing.T) {
+	t.Helper()
+	prev := config.AppConfig.BetaMode
+	config.AppConfig.BetaMode = true
+	t.Cleanup(func() { config.AppConfig.BetaMode = prev })
+}
+
 // CurrentTOTPCode computes the current 6-digit TOTP code for a base32
 // secret, for tests that need to complete an MFA challenge without a real
 // authenticator app.

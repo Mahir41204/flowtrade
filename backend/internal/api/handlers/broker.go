@@ -60,12 +60,42 @@ var brokerDisplayNames = map[string]string{
 	"motilal_oswal": "Motilal Oswal",
 }
 
+// realBrokerCodes are the only broker codes betaModeBlocked ever intervenes
+// on -- the simulated ones (zerodha, groww, angelone, dhan) are already a
+// disclosed testing affordance with no real API behind them to protect, and
+// stay reachable during beta so paper-mode users can still exercise the
+// broker-connection UI end to end.
+var realBrokerCodes = map[string]bool{"motilal_oswal": true, "upstox": true}
+
+// betaModeBlocked writes a friendly "beta testing, coming soon" response and
+// reports true if config.AppConfig.BetaMode is on and brokerCode names one
+// of the two real integrations -- checked at the very top of every handler
+// that would otherwise reach Motilal Oswal's or Upstox's actual API, before
+// a single external call happens. The "code" field lets the frontend show
+// this as a dedicated popup instead of a generic error toast (see
+// brokers.tsx).
+func betaModeBlocked(c *gin.Context, brokerCode string) bool {
+	if !config.AppConfig.BetaMode || !realBrokerCodes[brokerCode] {
+		return false
+	}
+	c.JSON(http.StatusServiceUnavailable, gin.H{
+		"code": "beta_mode",
+		"error": "FlowTrade is currently in beta testing. Live trading and real broker " +
+			"connections (Motilal Oswal, Upstox) are coming soon -- paper trading is fully " +
+			"available in the meantime.",
+	})
+	return true
+}
+
 func (h *BrokerHandler) Connect(c *gin.Context) {
 	userID, _ := c.Get("user_id")
 
 	var req ConnectBrokerRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	if betaModeBlocked(c, req.Broker) {
 		return
 	}
 
@@ -176,6 +206,9 @@ func finalizeBrokerConnect(c *gin.Context, conn models.BrokerConnection, cred *m
 // route and posts here, see CompleteHostedLogin.
 func (h *BrokerHandler) HostedLoginURL(c *gin.Context) {
 	brokerCode := c.Param("broker")
+	if betaModeBlocked(c, brokerCode) {
+		return
+	}
 	hl, ok := hostedLoginAdapter(c, brokerCode)
 	if !ok {
 		return
@@ -205,6 +238,14 @@ type HostedLoginCallbackRequest struct {
 func (h *BrokerHandler) CompleteHostedLogin(c *gin.Context) {
 	userID, _ := c.Get("user_id")
 	brokerCode := c.Param("broker")
+	// Defensive, not the primary gate: HostedLoginURL above already refuses
+	// to hand out a login URL during beta, so the browser has nothing to
+	// redirect back with under normal use. This only matters for a stale
+	// bookmarked callback URL from before beta mode was turned on, or a
+	// direct API call.
+	if betaModeBlocked(c, brokerCode) {
+		return
+	}
 
 	var req HostedLoginCallbackRequest
 	if err := c.ShouldBindJSON(&req); err != nil {

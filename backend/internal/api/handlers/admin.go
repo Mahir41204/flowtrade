@@ -48,8 +48,9 @@ func (h *AdminHandler) GetDashboard(c *gin.Context) {
 // feeds.
 func (h *AdminHandler) GetAutomations(c *gin.Context) {
 	query := database.DB.Preload("Strategy").Order("started_at desc")
-	if userID := c.Query("user_id"); userID != "" {
-		query = query.Where("user_id = ?", userID).Limit(200)
+	scopedToOneUser := c.Query("user_id") != ""
+	if scopedToOneUser {
+		query = query.Where("user_id = ?", c.Query("user_id")).Limit(200)
 	} else {
 		query = query.Limit(100)
 	}
@@ -57,6 +58,19 @@ func (h *AdminHandler) GetAutomations(c *gin.Context) {
 	if err := query.Find(&automations).Error; err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to fetch automations"})
 		return
+	}
+	// Unscoped (no ?user_id=) is the platform-wide Automations tab -- a
+	// browse-all-users surface, the same kind GetStrategyPnL's comment
+	// above explains. Scoped TO one user_id is the Customers tab's
+	// drill-down into an already-identified account (e.g. deciding whether
+	// to restrict it) -- a real strategy name is exactly what that review
+	// needs, so it's left alone there.
+	if !scopedToOneUser {
+		for i := range automations {
+			if automations[i].Strategy.ID != uuid.Nil && !automations[i].Strategy.IsPublic {
+				automations[i].Strategy.Name = "Private blend"
+			}
+		}
 	}
 	c.JSON(http.StatusOK, automations)
 }
@@ -179,8 +193,24 @@ func (h *AdminHandler) GetStrategyPnL(c *gin.Context) {
 				deployedCapital += lot.CostBasis()
 			}
 		}
+		// This table is platform-wide by design -- there's no user_id scope
+		// to narrow it the way GetAutomations below has -- so it's a browse/
+		// discovery surface, not a targeted investigation of one already-
+		// identified user. A private blend's owner-chosen name is exactly
+		// the kind of thing strategyVisibleTo already keeps from every other
+		// user on the marketplace; this leaderboard bypassed that (it reads
+		// straight from the strategies table with no is_public filter) and
+		// was how another user's private blend name first surfaced here.
+		// The numbers stay real regardless -- P&L/capital/adoption across
+		// the whole platform is exactly what this table exists to show, and
+		// hiding those wouldn't protect the same thing masking the name
+		// does.
+		name := s.Name
+		if !s.IsPublic {
+			name = "Private blend"
+		}
 		out = append(out, StrategyPnL{
-			StrategyID: s.ID, Name: s.Name,
+			StrategyID: s.ID, Name: name,
 			NumUsers: len(userSet), NumAutomations: len(autos), NumRunning: numRunning,
 			TotalCapital: totalCapital, DeployedCapital: deployedCapital,
 			RealizedPnL: realized, UnrealizedPnL: unrealized, TotalPnL: realized + unrealized,

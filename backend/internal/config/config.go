@@ -243,6 +243,18 @@ type Config struct {
 	// while EarlyAccessMode is on. Compared case-insensitively against the
 	// same normalized form Register/Login already use (auth.NormalizeEmail).
 	EarlyAccessOwnerEmail string `mapstructure:"EARLY_ACCESS_OWNER_EMAIL"`
+
+	// BetaMode blocks the two real (non-stub) broker integrations -- Motilal
+	// Oswal and Upstox -- from ever reaching their actual APIs. See
+	// handlers.betaModeBlocked, checked at the top of Connect/
+	// HostedLoginURL/CompleteHostedLogin before any adapter method runs: the
+	// adapters, encryption, and every other piece of the real-broker
+	// integration stay exactly as built, this only stops those three
+	// handlers from calling out. A friendly "beta testing, coming soon"
+	// response takes the real call's place. Defaults ON -- the safe default
+	// for a not-yet-launched product is closed, not open; flip to false
+	// (an env var, not a code change) once beta testing ends.
+	BetaMode bool `mapstructure:"BETA_MODE"`
 }
 
 var AppConfig Config
@@ -278,6 +290,7 @@ func LoadConfig() {
 	viper.SetDefault("STATIC_IP_CONFIRMED", false)
 	viper.SetDefault("SMTP_PORT", 587)
 	viper.SetDefault("EARLY_ACCESS_MODE", false)
+	viper.SetDefault("BETA_MODE", true)
 
 	// Every key below has no meaningful default, so unlike the SetDefault
 	// keys above, AutomaticEnv alone won't make Unmarshal see them -- viper
@@ -420,6 +433,11 @@ func LoadConfig() {
 		zap.L().Warn("DATABASE_URL is not set -- using the default local docker-compose Postgres. " +
 			"Set DATABASE_URL in .env to point at a different database.")
 		AppConfig.DatabaseURL = "postgres://flowtrade:flowtrade_dev_only@postgres:5432/flowtrade?sslmode=disable"
+	}
+
+	if AppConfig.BetaMode {
+		zap.L().Info("BETA_MODE is on -- Motilal Oswal/Upstox connect and hosted-login calls are " +
+			"blocked before reaching either broker's real API (see handlers.betaModeBlocked)")
 	}
 
 	AppConfig.EarlyAccessOwnerEmail = strings.ToLower(strings.TrimSpace(AppConfig.EarlyAccessOwnerEmail))

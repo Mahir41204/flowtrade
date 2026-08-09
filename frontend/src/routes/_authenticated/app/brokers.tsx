@@ -9,9 +9,17 @@ import { PageBody, PageHeader, Section, Empty } from "@/components/rf/primitives
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
+import {
+  Dialog,
+  DialogContent,
+  DialogHeader,
+  DialogTitle,
+  DialogDescription,
+  DialogFooter,
+} from "@/components/ui/dialog";
 import { SIMULATED_BROKERS, brokerFor, type BrokerKind } from "@/lib/providers/broker/simulated";
 import { relTime } from "@/lib/format";
-import { CheckCircle2, XCircle, Plug, Trash2, LineChart, RefreshCw } from "lucide-react";
+import { CheckCircle2, XCircle, Plug, Trash2, LineChart, RefreshCw, FlaskConical } from "lucide-react";
 import { toast } from "sonner";
 
 export const Route = createFileRoute("/_authenticated/app/brokers")({
@@ -51,6 +59,21 @@ function Brokers() {
   const [connecting, setConnecting] = useState<string | null>(null);
   const [expanded, setExpanded] = useState<string | null>(null);
   const [showMotilalForm, setShowMotilalForm] = useState(false);
+  const [betaDialogOpen, setBetaDialogOpen] = useState(false);
+
+  // Shared by every real-broker connect attempt below: the backend's
+  // betaModeBlocked (see handlers/broker.go) refuses Motilal Oswal/Upstox
+  // before it ever reaches their real API and tags the response
+  // `code: "beta_mode"` specifically so this can be shown as a dedicated
+  // popup card instead of a generic error toast. Any other failure still
+  // falls through to the caller's own toast.
+  function handleConnectError(err: unknown): boolean {
+    if (err instanceof ApiError && err.code === "beta_mode") {
+      setBetaDialogOpen(true);
+      return true;
+    }
+    return false;
+  }
 
   const { data: connections } = useQuery({
     queryKey: ["brokers", user?.id],
@@ -86,7 +109,9 @@ function Brokers() {
       const { login_url } = await brokersApi.hostedLoginUrl("motilal_oswal");
       window.location.href = login_url;
     } catch (err) {
-      toast.error(err instanceof ApiError ? err.message : "Couldn't start Motilal Oswal login");
+      if (!handleConnectError(err)) {
+        toast.error(err instanceof ApiError ? err.message : "Couldn't start Motilal Oswal login");
+      }
       setConnecting(null);
     }
   }
@@ -104,7 +129,9 @@ function Brokers() {
       const { login_url } = await brokersApi.hostedLoginUrl("upstox");
       window.location.href = login_url;
     } catch (err) {
-      toast.error(err instanceof ApiError ? err.message : "Couldn't start Upstox login");
+      if (!handleConnectError(err)) {
+        toast.error(err instanceof ApiError ? err.message : "Couldn't start Upstox login");
+      }
       setConnecting(null);
     }
   }
@@ -124,8 +151,13 @@ function Brokers() {
       toast.success(`${MOTILAL_OSWAL_NAME} connected`);
       setShowMotilalForm(false);
     } catch (err) {
-      qc.invalidateQueries(); // still record the failed attempt's error state
-      toast.error(err instanceof ApiError ? err.message : "Connection failed");
+      // Beta mode is refused before a connection row is ever written, so
+      // there's no failed attempt to reconcile here the way a real login
+      // failure has -- skip the invalidate for that one case.
+      if (!handleConnectError(err)) {
+        qc.invalidateQueries(); // still record the failed attempt's error state
+        toast.error(err instanceof ApiError ? err.message : "Connection failed");
+      }
     } finally {
       setConnecting(null);
     }
@@ -379,6 +411,25 @@ function Brokers() {
           </Section>
         )}
       </PageBody>
+
+      <Dialog open={betaDialogOpen} onOpenChange={setBetaDialogOpen}>
+        <DialogContent className="sm:max-w-sm">
+          <DialogHeader>
+            <div className="mb-1 grid h-10 w-10 place-items-center rounded-md bg-primary/10 text-primary">
+              <FlaskConical className="h-5 w-5" />
+            </div>
+            <DialogTitle>FlowTrade is in beta testing</DialogTitle>
+            <DialogDescription>
+              Real broker connections (Motilal Oswal, Upstox) and live trading aren't open yet
+              while beta testing is underway -- both are coming soon. Paper trading is fully
+              available in the meantime, on the same engine live trading will use.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button onClick={() => setBetaDialogOpen(false)}>Got it</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </>
   );
 }

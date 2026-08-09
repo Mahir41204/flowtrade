@@ -27,10 +27,17 @@ export const tokenStore = {
 
 export class ApiError extends Error {
   status: number;
-  constructor(status: number, message: string) {
+  /** Machine-readable discriminator for error bodies that carry one (e.g.
+   * `{"code":"beta_mode","error":"..."}`) -- lets a caller branch on the
+   * failure REASON instead of string-matching `message`, which is meant for
+   * display, not comparison. Undefined for the common case of a plain
+   * `{"error":"..."}` body. */
+  code?: string;
+  constructor(status: number, message: string, code?: string) {
     super(message);
     this.name = "ApiError";
     this.status = status;
+    this.code = code;
   }
 }
 
@@ -162,13 +169,15 @@ export async function apiRequest<T>(path: string, options: RequestOptions = {}):
 
   if (!res.ok) {
     let message = res.statusText;
+    let code: string | undefined;
     try {
       const data = await res.json();
       if (typeof data?.error === "string") message = data.error;
+      if (typeof data?.code === "string") code = data.code;
     } catch {
       // Response wasn't JSON -- keep statusText.
     }
-    throw new ApiError(res.status, message);
+    throw new ApiError(res.status, message, code);
   }
 
   if (res.status === 204) return undefined as T;
