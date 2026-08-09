@@ -383,7 +383,7 @@ function Dashboard() {
   return (
     <>
       <PageHeader
-        title={`Welcome back${user?.email ? `, ${user.email.split("@")[0]}` : ""}`}
+        title={`Welcome back${user?.full_name ? `, ${user.full_name.split(" ")[0]}` : ""}`}
         subtitle="Here's what your engine did while you were away."
         actions={
           <>
