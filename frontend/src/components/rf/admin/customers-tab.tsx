@@ -6,7 +6,7 @@ import type { AdminUserSummary } from "@/lib/api/types";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Side } from "@/components/rf/badges";
-import { relTime } from "@/lib/format";
+import { relTime, inr } from "@/lib/format";
 import { Flame, Pause, Play, Search } from "lucide-react";
 import { toast } from "sonner";
 
@@ -328,27 +328,96 @@ export function CustomersTab({
             </div>
           )}
 
-          <div className="grid gap-4 lg:grid-cols-2">
-            <div className="rounded-xl border border-border bg-card">
-              <p className="border-b border-border p-4 text-sm font-medium">
-                Automations ({(customerAutomations ?? []).length})
-              </p>
-              {(customerAutomations ?? []).length > 0 ? (
-                <ul className="divide-y divide-border">
-                  {(customerAutomations ?? []).map((a) => (
-                    <li key={a.id} className="flex items-center justify-between gap-3 p-3 text-sm">
-                      <span className="min-w-0 truncate">{a.strategies?.name}</span>
-                      <span className="shrink-0 text-xs uppercase text-muted-foreground">
-                        {a.mode} · {a.status}
-                      </span>
-                    </li>
-                  ))}
-                </ul>
-              ) : (
-                <p className="p-4 text-xs text-muted-foreground">No automations.</p>
-              )}
-            </div>
+          <div className="rounded-xl border border-border bg-card">
+            <p className="border-b border-border p-4 text-sm font-medium">
+              Automations ({(customerAutomations ?? []).length})
+            </p>
+            {(customerAutomations ?? []).length > 0 ? (
+              <ul className="divide-y divide-border">
+                {(customerAutomations ?? []).map((a) => (
+                  <li key={a.id} className="space-y-2 p-4 text-sm">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <p className="truncate font-medium">
+                          {a.strategies?.name}
+                          {a.strategies?.category && (
+                            <span className="ml-1.5 text-xs font-normal text-muted-foreground">
+                              · {a.strategies.category}
+                            </span>
+                          )}
+                        </p>
+                      </div>
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        <span className="rounded-full border border-border bg-surface px-2 py-0.5 text-[10px] uppercase text-muted-foreground">
+                          {a.mode.replace("_", "-")}
+                        </span>
+                        <span
+                          className={`rounded-full px-2 py-0.5 text-[10px] uppercase ${
+                            a.status === "running"
+                              ? "bg-success/10 text-success"
+                              : a.status === "suspended"
+                                ? "bg-warning/15 text-warning"
+                                : "bg-muted text-muted-foreground"
+                          }`}
+                        >
+                          {a.status}
+                        </span>
+                      </div>
+                    </div>
 
+                    <div className="grid grid-cols-2 gap-x-4 gap-y-1 text-xs text-muted-foreground sm:grid-cols-4">
+                      <span>
+                        Capital <span className="num text-foreground">{inr(Number(a.capital))}</span>
+                      </span>
+                      <span>
+                        Timeframe{" "}
+                        <span className="text-foreground">
+                          {!a.timeframe || a.timeframe === "1day"
+                            ? "Daily"
+                            : a.timeframe === "custom"
+                              ? `every ${a.custom_timeframe_days}d`
+                              : a.timeframe}
+                        </span>
+                      </span>
+                      <span>
+                        Pool{" "}
+                        <span className="text-foreground">
+                          {a.universe_mode === "custom"
+                            ? `${a.symbols.length} chosen`
+                            : a.universe_mode === "watchlist"
+                              ? "Watchlist"
+                              : "All tracked"}
+                        </span>
+                      </span>
+                      <span>
+                        Started <span className="text-foreground">{relTime(a.started_at)}</span>
+                      </span>
+                    </div>
+
+                    {a.last_tick_at && (
+                      <p className="text-xs text-muted-foreground">
+                        Last evaluated {relTime(a.last_tick_at)}
+                      </p>
+                    )}
+                    {a.suspended_reason && (
+                      <p className="rounded-md border border-warning/30 bg-warning/5 p-2 text-xs text-warning">
+                        {a.suspended_reason}
+                      </p>
+                    )}
+                    {a.entries_halted_at && (
+                      <p className="rounded-md border border-border bg-surface p-2 text-xs text-muted-foreground">
+                        New entries halted: {a.entries_halted_reason}
+                      </p>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p className="p-4 text-xs text-muted-foreground">No automations.</p>
+            )}
+          </div>
+
+          <div className="grid gap-4 lg:grid-cols-2">
             <div className="rounded-xl border border-border bg-card">
               <p className="border-b border-border p-4 text-sm font-medium">
                 Broker connections ({(customerBrokers ?? []).length})

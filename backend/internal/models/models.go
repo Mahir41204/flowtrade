@@ -956,10 +956,11 @@ const (
 	AlertSeverityWarning  = "warning"
 	AlertSeverityCritical = "critical"
 
-	AlertSourceRiskEngine     = "risk_engine"
-	AlertSourceManualTest     = "manual_test"
-	AlertSourceBacktest       = "backtest"
-	AlertSourceSupportMessage = "support_message"
+	AlertSourceRiskEngine         = "risk_engine"
+	AlertSourceManualTest         = "manual_test"
+	AlertSourceBacktest           = "backtest"
+	AlertSourceSupportMessage     = "support_message"
+	AlertSourceSuspiciousActivity = "suspicious_activity"
 )
 
 // UserRestriction is an admin-imposed limit on one user's account, narrower

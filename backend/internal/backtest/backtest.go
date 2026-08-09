@@ -283,4 +283,3 @@ func tradingDays(universe map[string][]marketdata.Candle) []time.Time {
 	sort.Slice(days, func(i, j int) bool { return days[i].Before(days[j]) })
 	return days
 }
-

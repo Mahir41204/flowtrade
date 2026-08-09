@@ -26,6 +26,7 @@ import (
 	"flowtrade/internal/reconcile"
 	"flowtrade/internal/report"
 	"flowtrade/internal/risk"
+	"flowtrade/internal/surveillance"
 
 	"github.com/gin-contrib/gzip"
 	"github.com/gin-gonic/gin"
@@ -226,6 +227,14 @@ func main() {
 	backtestScheduler := backtest.NewScheduler(logger)
 	backtestScheduler.Start()
 	defer backtestScheduler.Stop()
+
+	// 5f2. Suspicious-activity monitoring: rule-based sweeps over real
+	// recorded activity (risk decisions, fills, broker disconnects), see
+	// internal/surveillance's own doc comment for why this is checked
+	// periodically rather than inline on every request.
+	surveillanceScheduler := surveillance.NewScheduler(logger)
+	surveillanceScheduler.Start()
+	defer surveillanceScheduler.Stop()
 
 	// 5g. Periodic cleanup of expired rate-limit buckets (internal/ratelimit)
 	// -- without this, rate_limit_buckets grows by one row per distinct
