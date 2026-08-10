@@ -120,7 +120,16 @@ function Automations() {
 
   async function saveCapital(a: Automation) {
     const next = capitalEdit[a.id];
-    if (!next || next === a.capital) return;
+    // next === undefined: no edit made yet, nothing to do. But next === 0
+    // (e.g. the user cleared the field before retyping) must NOT take the
+    // same silent early-return -- `!next` used to treat 0 as "nothing
+    // entered" and return with zero feedback, even though the button was
+    // enabled and looked clickable. 0 is a real, invalid value; say so.
+    if (next === undefined || next === a.capital) return;
+    if (next <= 0) {
+      toast.error("Capital must be greater than zero.");
+      return;
+    }
     setBusyId(a.id);
     try {
       await automationsApi.updateCapital(a.id, next);
@@ -403,6 +412,7 @@ function Automations() {
                           <Input
                             type="number"
                             step="1000"
+                            min={0}
                             value={draftCapital}
                             onChange={(e) =>
                               setCapitalEdit((prev) => ({
