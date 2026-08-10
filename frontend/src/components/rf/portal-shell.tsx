@@ -23,6 +23,7 @@ import {
   CandlestickChart,
   PanelLeftClose,
   PanelLeftOpen,
+  Sparkles,
 } from "lucide-react";
 import { authApi } from "@/lib/api/resources";
 import { notificationsApi } from "@/lib/api/resources";
@@ -40,6 +41,26 @@ function BetaBadge() {
     <span className="rounded-full border border-primary/30 bg-primary/10 px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wider text-primary">
       Beta
     </span>
+  );
+}
+
+// Sits above every page's own content, not just next to the wordmark like
+// BetaBadge above -- the badge is easy to miss, and a beta tester landing on
+// e.g. Brokers or Manual trade should not have to go find it to learn why
+// live trading isn't doing anything yet. No dismiss/localStorage state on
+// purpose: this is a temporary, whole-beta-period notice, not a one-time
+// tip -- see WelcomeGuide's rf-welcome-guide-seen for that pattern instead.
+function BetaBanner() {
+  return (
+    <div className="flex items-center gap-2.5 border-b border-primary/20 bg-primary/5 px-4 py-2 text-xs sm:px-6">
+      <Sparkles className="h-3.5 w-3.5 shrink-0 text-primary" />
+      <p>
+        <span className="font-semibold text-primary">FlowTrade Beta.</span>{" "}
+        <span className="text-muted-foreground">
+          Only paper trading is available right now -- live broker trading is coming soon.
+        </span>
+      </p>
+    </div>
   );
 }
 
@@ -394,6 +415,7 @@ export function PortalShell() {
 
       {/* Main */}
       <main className="min-w-0 flex-1 pt-14 lg:pt-0">
+        <BetaBanner />
         <Outlet />
       </main>
     </div>
