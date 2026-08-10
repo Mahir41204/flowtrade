@@ -94,7 +94,14 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
     ],
     links: [
       { rel: "stylesheet", href: appCss },
-      { rel: "icon", href: "/favicon.ico", type: "image/x-icon" },
+      // SVG first (modern browsers use this -- crisp at any size, matches
+      // the in-app sidebar/nav mark exactly); .ico stays as the fallback
+      // for browsers that don't support SVG favicons yet (old Safari).
+      // Both replace the Lovable.dev scaffold default that shipped here
+      // unchanged since before the rename to FlowTrade.
+      { rel: "icon", href: "/favicon.svg", type: "image/svg+xml" },
+      { rel: "alternate icon", href: "/favicon.ico", type: "image/x-icon" },
+      { rel: "apple-touch-icon", href: "/apple-touch-icon.png" },
       // Geist/Geist Mono are bundled into appCss above (self-hosted via
       // @fontsource-variable, see styles.css) rather than fetched from
       // fonts.googleapis.com -- that external chain was the single biggest
