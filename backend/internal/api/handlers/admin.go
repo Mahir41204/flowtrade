@@ -370,11 +370,9 @@ func (h *AdminHandler) GetSystemStats(c *gin.Context) {
 
 	marketOpen, marketReason := risk.IsMarketOpen(time.Now())
 	if marketOpen {
-		// "9:00 AM" by the same display-only rounding as risk.IsMarketOpen's
-		// own closed-market string -- the real gate stays 9:15, see there.
-		// 3:35 PM close matches that function's own doc comment (the
-		// 2026-08-03 Closing Auction Session change).
-		marketReason = "NSE session open (9:00 AM-3:35 PM IST, Mon-Fri)"
+		// Matches risk.IsMarketOpen's own closed-market string: 9:15 AM open,
+		// 3:35 PM close (the 2026-08-03 Closing Auction Session change).
+		marketReason = "NSE session open (9:15 AM-3:35 PM IST, Mon-Fri)"
 	}
 
 	c.JSON(http.StatusOK, gin.H{
