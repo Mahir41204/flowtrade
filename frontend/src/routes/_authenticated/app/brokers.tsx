@@ -61,12 +61,12 @@ function Brokers() {
   const [showMotilalForm, setShowMotilalForm] = useState(false);
   const [betaDialogOpen, setBetaDialogOpen] = useState(false);
 
-  // Shared by every real-broker connect attempt below: the backend's
-  // betaModeBlocked (see handlers/broker.go) refuses Motilal Oswal/Upstox
-  // before it ever reaches their real API and tags the response
-  // `code: "beta_mode"` specifically so this can be shown as a dedicated
-  // popup card instead of a generic error toast. Any other failure still
-  // falls through to the caller's own toast.
+  // Shared by every connect attempt below (real brokers and simulated
+  // alike -- see handlers/broker.go's betaModeBlocked, which now refuses
+  // all six uniformly rather than just Motilal Oswal/Upstox): the backend
+  // tags the response `code: "beta_mode"` specifically so this can be shown
+  // as a dedicated popup card instead of a generic error toast. Any other
+  // failure still falls through to the caller's own toast.
   function handleConnectError(err: unknown): boolean {
     if (err instanceof ApiError && err.code === "beta_mode") {
       setBetaDialogOpen(true);
@@ -91,7 +91,9 @@ function Brokers() {
       qc.invalidateQueries();
       toast.success(`${SIMULATED_BROKERS[kind]} connected`);
     } catch (err) {
-      toast.error(err instanceof ApiError ? err.message : "Connection failed");
+      if (!handleConnectError(err)) {
+        toast.error(err instanceof ApiError ? err.message : "Connection failed");
+      }
     } finally {
       setConnecting(null);
     }
@@ -420,9 +422,9 @@ function Brokers() {
             </div>
             <DialogTitle>FlowTrade is in beta testing</DialogTitle>
             <DialogDescription>
-              Real broker connections (Motilal Oswal, Upstox) and live trading aren't open yet
-              while beta testing is underway -- both are coming soon. Paper trading is fully
-              available in the meantime, on the same engine live trading will use.
+              Broker connections and live trading aren't open yet while beta testing is
+              underway -- both are coming soon. Paper trading is fully available in the
+              meantime, on the same engine live trading will use.
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>

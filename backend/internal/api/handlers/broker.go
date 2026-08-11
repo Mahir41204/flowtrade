@@ -60,29 +60,25 @@ var brokerDisplayNames = map[string]string{
 	"motilal_oswal": "Motilal Oswal",
 }
 
-// realBrokerCodes are the only broker codes betaModeBlocked ever intervenes
-// on -- the simulated ones (zerodha, groww, angelone, dhan) are already a
-// disclosed testing affordance with no real API behind them to protect, and
-// stay reachable during beta so paper-mode users can still exercise the
-// broker-connection UI end to end.
-var realBrokerCodes = map[string]bool{"motilal_oswal": true, "upstox": true}
-
 // betaModeBlocked writes a friendly "beta testing, coming soon" response and
-// reports true if config.AppConfig.BetaMode is on and brokerCode names one
-// of the two real integrations -- checked at the very top of every handler
-// that would otherwise reach Motilal Oswal's or Upstox's actual API, before
-// a single external call happens. The "code" field lets the frontend show
-// this as a dedicated popup instead of a generic error toast (see
-// brokers.tsx).
+// reports true if config.AppConfig.BetaMode is on -- checked at the very top
+// of every handler that would otherwise create or exchange a broker
+// connection, before anything happens. This used to only block Motilal
+// Oswal/Upstox (the two real integrations), on the reasoning that the four
+// simulated ones (zerodha, groww, angelone, dhan) had no real API behind
+// them to protect and could stay open as a testing affordance -- but a beta
+// tester connecting even a simulated broker had no way to tell it wasn't
+// real, and paper trading needs no broker connection at all to work. Now
+// blocks all six uniformly. The "code" field lets the frontend show this as
+// a dedicated popup instead of a generic error toast (see brokers.tsx).
 func betaModeBlocked(c *gin.Context, brokerCode string) bool {
-	if !config.AppConfig.BetaMode || !realBrokerCodes[brokerCode] {
+	if !config.AppConfig.BetaMode {
 		return false
 	}
 	c.JSON(http.StatusServiceUnavailable, gin.H{
 		"code": "beta_mode",
-		"error": "FlowTrade is currently in beta testing. Live trading and real broker " +
-			"connections (Motilal Oswal, Upstox) are coming soon -- paper trading is fully " +
-			"available in the meantime.",
+		"error": "FlowTrade is currently in beta testing. Broker connections and live " +
+			"trading aren't open yet -- paper trading is fully available in the meantime.",
 	})
 	return true
 }

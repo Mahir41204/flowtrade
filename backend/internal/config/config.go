@@ -244,16 +244,17 @@ type Config struct {
 	// same normalized form Register/Login already use (auth.NormalizeEmail).
 	EarlyAccessOwnerEmail string `mapstructure:"EARLY_ACCESS_OWNER_EMAIL"`
 
-	// BetaMode blocks the two real (non-stub) broker integrations -- Motilal
-	// Oswal and Upstox -- from ever reaching their actual APIs. See
-	// handlers.betaModeBlocked, checked at the top of Connect/
-	// HostedLoginURL/CompleteHostedLogin before any adapter method runs: the
-	// adapters, encryption, and every other piece of the real-broker
-	// integration stay exactly as built, this only stops those three
-	// handlers from calling out. A friendly "beta testing, coming soon"
-	// response takes the real call's place. Defaults ON -- the safe default
-	// for a not-yet-launched product is closed, not open; flip to false
-	// (an env var, not a code change) once beta testing ends.
+	// BetaMode blocks every broker connection -- the two real (non-stub)
+	// integrations (Motilal Oswal, Upstox) and the four simulated ones
+	// (zerodha, groww, angelone, dhan) alike. See handlers.betaModeBlocked,
+	// checked at the top of Connect/HostedLoginURL/CompleteHostedLogin
+	// before any adapter method runs: the adapters, encryption, and every
+	// other piece of the real-broker integration stay exactly as built,
+	// this only stops those three handlers from calling out. A friendly
+	// "beta testing, coming soon" response takes the real call's place.
+	// Defaults ON -- the safe default for a not-yet-launched product is
+	// closed, not open; flip to false (an env var, not a code change) once
+	// beta testing ends.
 	BetaMode bool `mapstructure:"BETA_MODE"`
 }
 
@@ -436,8 +437,8 @@ func LoadConfig() {
 	}
 
 	if AppConfig.BetaMode {
-		zap.L().Info("BETA_MODE is on -- Motilal Oswal/Upstox connect and hosted-login calls are " +
-			"blocked before reaching either broker's real API (see handlers.betaModeBlocked)")
+		zap.L().Info("BETA_MODE is on -- every broker connect/hosted-login call is blocked " +
+			"(see handlers.betaModeBlocked)")
 	}
 
 	AppConfig.EarlyAccessOwnerEmail = strings.ToLower(strings.TrimSpace(AppConfig.EarlyAccessOwnerEmail))
