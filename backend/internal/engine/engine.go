@@ -525,6 +525,20 @@ func (s *SimulationRuntime) tick() {
 			portfolio = refreshed
 		}
 
+		// Funding gate, evaluated here -- right after the portfolio is fresh --
+		// rather than after stratFn below, so its RESUME half actually fires.
+		// Both early-returns further down (no rebalance due, no targets this
+		// tick) used to skip straight past the old, later call site, which
+		// left EntriesHaltedReason/-At stuck forever on an automation whose
+		// strategy had nothing new to say: it was fully invested already, so
+		// every evaluation after a deposit kept exiting before ever
+		// re-checking whether funding had recovered. See checkEntryFunding
+		// for the halt reasons and applyEntryHalt for why calling it on every
+		// evaluation (not just a state change) is safe -- it only writes when
+		// the halted/reason actually changes.
+		entriesAllowed, haltReason := checkEntryFunding(auto, portfolio, riskSettings)
+		applyEntryHalt(&auto, !entriesAllowed, haltReason, now)
+
 		var positions []models.Position
 		database.DB.Where("portfolio_id = ?", portfolio.ID).Find(&positions)
 		posMap := make(map[string]models.Position, len(positions))
@@ -560,14 +574,6 @@ func (s *SimulationRuntime) tick() {
 			database.DB.Model(&auto).Update("last_tick_at", now)
 			continue
 		}
-
-		// Funding gate. Evaluated once per automation per evaluation, before
-		// any entry signal is pushed at the Risk Engine, so an account that
-		// has run out of money goes quiet instead of generating a rejection
-		// per symbol per evaluation. Exits are unaffected -- see
-		// checkEntryFunding.
-		entriesAllowed, haltReason := checkEntryFunding(auto, portfolio, riskSettings)
-		applyEntryHalt(&auto, !entriesAllowed, haltReason, now)
 
 		// Exits first: cash they free is available to entries in the same
 		// pass, and an exit must never lose its slot to an entry cap.

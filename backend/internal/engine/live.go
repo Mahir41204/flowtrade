@@ -217,6 +217,18 @@ func (s *LiveRuntime) evaluate(auto models.Automation, universeCandles map[strin
 		return
 	}
 
+	// Funding gate, evaluated here rather than after stratFn below, so its
+	// RESUME half actually fires -- see engine.go's matching call site for
+	// why: both early-returns further down (no rebalance due, no targets
+	// this tick) used to skip straight past the old, later call site,
+	// leaving EntriesHaltedReason/-At stuck even after the broker balance or
+	// this automation's capital recovered. On this path portfolio.Cash is
+	// the smaller of the broker's real available cash and this automation's
+	// undeployed capital slice (see liveState), so "insufficient balance"
+	// here means the same thing a user would see in their broker app.
+	entriesAllowed, haltReason := checkEntryFunding(auto, portfolio, riskSettings)
+	applyEntryHalt(&auto, !entriesAllowed, haltReason, now)
+
 	// Same universe rule the simulated path uses -- a strategy deployed live
 	// trades the stocks the user actually added, not the whole index. See
 	// ResolveUniverse. The Risk Engine still receives the full index below
@@ -246,13 +258,6 @@ func (s *LiveRuntime) evaluate(auto models.Automation, universeCandles map[strin
 		database.DB.Model(&auto).Update("last_tick_at", now)
 		return
 	}
-
-	// Funding gate. On this path portfolio.Cash is the smaller of the
-	// broker's real available cash and this automation's undeployed capital
-	// slice (see liveState), so "insufficient balance" here means the same
-	// thing a user would see in their broker app -- not a simulated figure.
-	entriesAllowed, haltReason := checkEntryFunding(auto, portfolio, riskSettings)
-	applyEntryHalt(&auto, !entriesAllowed, haltReason, now)
 
 	exits, entries := splitTargets(result.Targets, posMap)
 	ordered := exits
