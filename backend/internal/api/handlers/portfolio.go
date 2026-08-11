@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"net/http"
 	"strconv"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
@@ -32,6 +33,9 @@ func (h *PortfolioHandler) GetAll(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to fetch portfolios"})
 		return
 	}
+	for i := range portfolios {
+		portfolios[i].TotalDeposited = ledger.DepositsBetween(portfolios[i].ID, time.Time{}, time.Now())
+	}
 
 	c.JSON(http.StatusOK, portfolios)
 }
@@ -44,6 +48,7 @@ func (h *PortfolioHandler) GetPaper(c *gin.Context) {
 		c.JSON(http.StatusNotFound, gin.H{"error": "paper portfolio not found"})
 		return
 	}
+	portfolio.TotalDeposited = ledger.DepositsBetween(portfolio.ID, time.Time{}, time.Now())
 
 	c.JSON(http.StatusOK, portfolio)
 }

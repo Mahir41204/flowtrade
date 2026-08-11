@@ -434,6 +434,16 @@ type Portfolio struct {
 	// whose base version has moved underneath them.
 	Version   int       `gorm:"not null;default:0" json:"version"`
 	UpdatedAt time.Time `gorm:"default:now();not null" json:"updated_at"`
+	// TotalDeposited is never stored -- gorm:"-" -- it's computed fresh from
+	// audit_logs (see ledger.DepositsBetween) by whichever handler populates
+	// it, all-time (zero-value from, now to). Exists so a client showing a
+	// "since inception" return figure (equity_value+cash vs the account's
+	// first-ever equity snapshot) can subtract deposited cash back out --
+	// otherwise a deposit reads as trading profit, since it raises equity
+	// with no matching entry anywhere else. Not populated by every handler
+	// that returns a Portfolio; check the handler's own code before relying
+	// on it being nonzero.
+	TotalDeposited float64 `gorm:"-" json:"total_deposited"`
 }
 
 // TotalValue is cash plus the marked-to-market book -- the figure every risk

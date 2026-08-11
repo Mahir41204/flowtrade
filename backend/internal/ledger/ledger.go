@@ -25,10 +25,13 @@
 package ledger
 
 import (
+	"encoding/json"
 	"errors"
+	"flowtrade/internal/audit"
 	"flowtrade/internal/database"
 	"flowtrade/internal/models"
 	"fmt"
+	"time"
 
 	"github.com/google/uuid"
 	"gorm.io/gorm"
@@ -97,6 +100,36 @@ func Deposit(userID uuid.UUID, mode string, amount float64) (models.Portfolio, e
 		return nil
 	})
 	return out, err
+}
+
+// DepositsBetween sums how much virtual cash was added to a portfolio via
+// Deposit within [from, to) -- the only external cash injection this app
+// has (there is no withdraw). Callers use this to keep a deposit from being
+// misread as trading profit: a plain equity delta (current minus some
+// earlier snapshot) rises by the deposit amount with nothing to say why, so
+// both report.Generate (deposits within the report's period) and
+// handlers.PortfolioHandler (deposits since account inception, for the
+// dashboard's "return since inception" figure) subtract this back out.
+//
+// Backed by audit_logs rather than a running counter column: deposits are
+// rare enough that this is cheap, and it keeps audit_logs as the one place
+// that knows "when, how much" -- see audit.ActionPortfolioDeposit, written
+// by Deposit's own caller (handlers.PortfolioHandler.Deposit).
+func DepositsBetween(portfolioID uuid.UUID, from, to time.Time) float64 {
+	var rows []models.AuditLog
+	database.DB.Where("action = ? AND target_type = ? AND target_id = ? AND created_at >= ? AND created_at < ?",
+		audit.ActionPortfolioDeposit, "portfolio", portfolioID.String(), from, to).Find(&rows)
+
+	var total float64
+	for _, row := range rows {
+		var payload struct {
+			Amount float64 `json:"amount"`
+		}
+		if err := json.Unmarshal([]byte(row.After), &payload); err == nil {
+			total += payload.Amount
+		}
+	}
+	return total
 }
 
 // Fill is one simulated execution to apply.

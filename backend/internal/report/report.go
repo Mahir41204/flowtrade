@@ -9,6 +9,7 @@ package report
 
 import (
 	"flowtrade/internal/database"
+	"flowtrade/internal/ledger"
 	"flowtrade/internal/models"
 	"time"
 
@@ -187,7 +188,12 @@ func Generate(userID uuid.UUID, cadence string, from, to time.Time) Data {
 		if hist := latestEquityBefore(userID, pf.Mode, to); hist != nil {
 			summary.EndEquity = *hist
 		}
-		summary.NetPnL = summary.EndEquity - summary.StartEquity
+		// A deposit raises EndEquity with nothing else in this period to
+		// explain it, so a plain equity delta reads it as trading profit --
+		// see ledger.DepositsBetween's own doc comment. Subtract deposits
+		// made within [from, to) back out; there's no withdraw in this app,
+		// so deposits are the only external cash flow to account for.
+		summary.NetPnL = summary.EndEquity - summary.StartEquity - ledger.DepositsBetween(pf.ID, from, to)
 		if summary.StartEquity > 0 {
 			summary.NetPnLPct = summary.NetPnL / summary.StartEquity * 100
 		}

@@ -321,9 +321,8 @@ function Dashboard() {
     0,
   );
   // One mode's cash, not every mode's summed together.
-  const totalCash = isLive
-    ? (live.data?.cash ?? 0)
-    : Number((portfolios.data ?? []).find((p) => p.mode === mode)?.cash ?? 0);
+  const currentPortfolio = (portfolios.data ?? []).find((p) => p.mode === mode);
+  const totalCash = isLive ? (live.data?.cash ?? 0) : Number(currentPortfolio?.cash ?? 0);
   const totalValue = totalCash + liveEquity;
   const costBasis = bookPositions.reduce((sum, p) => sum + p.qty * p.avgCost, 0);
   const unrealized = liveEquity - costBasis;
@@ -336,8 +335,17 @@ function Dashboard() {
   // how much history a long-lived account ships on every dashboard load.
   const modeHistory = history.data ?? [];
   const oldestEquity = modeHistory.length > 0 ? Number(modeHistory[0].equity) : null;
+  // Deposited cash (paper only -- "live" can't be deposited into, see
+  // ledger.Deposit) raises totalValue with nothing else to explain it, so a
+  // plain (current - oldest) delta reads a deposit as trading profit.
+  // total_deposited is all-time, which lines up with oldestEquity always
+  // being the account's true first-ever snapshot (see GetHistory's own doc
+  // comment on why a truncated window still prepends it).
+  const totalDeposited = isLive ? 0 : Number(currentPortfolio?.total_deposited ?? 0);
   const totalReturnPct =
-    oldestEquity && oldestEquity > 0 ? ((totalValue - oldestEquity) / oldestEquity) * 100 : null;
+    oldestEquity && oldestEquity > 0
+      ? ((totalValue - oldestEquity - totalDeposited) / oldestEquity) * 100
+      : null;
 
   // Real realized P/L from today's actual fills, not a random number.
   // Unrealized (mark-to-market) swing isn't included -- Trade.pnl is only

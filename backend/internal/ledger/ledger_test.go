@@ -2,8 +2,11 @@ package ledger
 
 import (
 	"errors"
+	"fmt"
 	"testing"
+	"time"
 
+	"flowtrade/internal/audit"
 	"flowtrade/internal/database"
 	"flowtrade/internal/models"
 	"flowtrade/internal/testdb"
@@ -409,5 +412,41 @@ func TestDepositRejectsWhenNoPortfolioExists(t *testing.T) {
 	_, err := Deposit(uuid.New(), "paper", 1000)
 	if !errors.Is(err, ErrPortfolioMissing) {
 		t.Fatalf("err = %v, want ErrPortfolioMissing", err)
+	}
+}
+
+// TestDepositsBetween covers what report.Generate and
+// handlers.PortfolioHandler both lean on to keep a deposit from being
+// misread as trading profit: sums audit_logs entries within [from, to),
+// ignoring ones outside that window and ones for a different portfolio.
+func TestDepositsBetween(t *testing.T) {
+	db := requireTestDB(t)
+	_, portfolioID := seedPortfolio(t, db, "paper", 0)
+	_, otherPortfolioID := seedPortfolio(t, db, "paper", 0)
+
+	base := time.Date(2026, 8, 10, 0, 0, 0, 0, time.UTC)
+	seedDepositLog := func(portfolioID uuid.UUID, amount float64, at time.Time) {
+		t.Helper()
+		entry := models.AuditLog{
+			ID: uuid.New(), Action: audit.ActionPortfolioDeposit,
+			TargetType: "portfolio", TargetID: portfolioID.String(),
+			After:     fmt.Sprintf(`{"amount":%v,"mode":"paper"}`, amount),
+			CreatedAt: at,
+		}
+		if err := db.Create(&entry).Error; err != nil {
+			t.Fatalf("failed to seed audit log: %v", err)
+		}
+		t.Cleanup(func() { db.Unscoped().Delete(&models.AuditLog{}, "id = ?", entry.ID) })
+	}
+
+	seedDepositLog(portfolioID, 10000, base.Add(1*time.Hour))      // in range
+	seedDepositLog(portfolioID, 5000, base.Add(2*time.Hour))       // in range
+	seedDepositLog(portfolioID, 99999, base.Add(-1*time.Hour))     // before the window
+	seedDepositLog(portfolioID, 88888, base.Add(48*time.Hour))     // after the window
+	seedDepositLog(otherPortfolioID, 77777, base.Add(1*time.Hour)) // different portfolio
+
+	got := DepositsBetween(portfolioID, base, base.Add(24*time.Hour))
+	if got != 15000 {
+		t.Errorf("DepositsBetween = %v, want 15000 (only the two in-range, same-portfolio entries)", got)
 	}
 }
