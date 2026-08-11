@@ -302,6 +302,15 @@ export const portfoliosApi = {
    * accepted here -- a live portfolio's cash comes from the connected broker. */
   deposit: (mode: "paper", amount: number) =>
     apiRequest<Portfolio>(`/api/portfolios/${mode}/deposit`, { method: "POST", body: { amount } }),
+  /** How much has been deposited into this portfolio since `since` --
+   * scoped, not all-time, because the account's oldest visible equity
+   * snapshot (history()'s [0]) can itself postdate an earlier deposit (see
+   * GetDepositsSince's own doc comment). Used for the dashboard's "return
+   * since inception" figure so a deposit doesn't read as trading profit. */
+  depositsSince: (mode: string, since: string) =>
+    apiRequest<{ total_deposited: number }>(`/api/portfolios/${mode}/deposits-since`, {
+      query: { since },
+    }),
 };
 
 export const positionsApi = {

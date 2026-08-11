@@ -170,6 +170,11 @@ function Dashboard() {
       await portfoliosApi.deposit(mode, amount);
       qc.invalidateQueries({ queryKey: ["portfolios"] });
       qc.invalidateQueries({ queryKey: ["portfolio-history"] });
+      // Otherwise the "return since inception" delta briefly shows the
+      // deposit itself as profit until the next unrelated refetch or a
+      // reload -- this key's prefix doesn't match either invalidation
+      // above, so it needs its own.
+      qc.invalidateQueries({ queryKey: ["portfolio-deposits-since"] });
       toast.success(`${inr(amount)} added to your ${bookModeLabel(mode).toLowerCase()} account`);
       setDepositOpen(false);
       setDepositAmount("");
@@ -238,6 +243,17 @@ function Dashboard() {
     queryKey: ["portfolio-history", user?.id, mode],
     queryFn: () => portfoliosApi.history({ mode }),
     enabled: !!user && !isLive,
+  });
+  // Scoped to "since the oldest visible equity snapshot," not all-time --
+  // that snapshot can itself postdate an earlier deposit (nothing snapshots
+  // a portfolio at registration, only later activity does), so an all-time
+  // total would double-subtract a deposit already baked into oldestEquity
+  // below. See handlers.PortfolioHandler.GetDepositsSince's own doc comment.
+  const oldestHistoryTs = history.data?.[0]?.ts;
+  const depositsSinceOldest = useQuery({
+    queryKey: ["portfolio-deposits-since", user?.id, mode, oldestHistoryTs],
+    queryFn: () => portfoliosApi.depositsSince(mode, oldestHistoryTs!),
+    enabled: !!user && !isLive && !!oldestHistoryTs,
   });
   const watchlist = useQuery({
     queryKey: ["watchlist", user?.id],
@@ -338,10 +354,7 @@ function Dashboard() {
   // Deposited cash (paper only -- "live" can't be deposited into, see
   // ledger.Deposit) raises totalValue with nothing else to explain it, so a
   // plain (current - oldest) delta reads a deposit as trading profit.
-  // total_deposited is all-time, which lines up with oldestEquity always
-  // being the account's true first-ever snapshot (see GetHistory's own doc
-  // comment on why a truncated window still prepends it).
-  const totalDeposited = isLive ? 0 : Number(currentPortfolio?.total_deposited ?? 0);
+  const totalDeposited = isLive ? 0 : (depositsSinceOldest.data?.total_deposited ?? 0);
   const totalReturnPct =
     oldestEquity && oldestEquity > 0
       ? ((totalValue - oldestEquity - totalDeposited) / oldestEquity) * 100

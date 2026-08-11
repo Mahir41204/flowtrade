@@ -99,6 +99,11 @@ func SetupRoutes(r *gin.Engine) {
 			// brand-new account previously had no way to fund itself) and
 			// why "live" isn't accepted here.
 			protected.POST("/portfolios/:mode/deposit", portfolioHandler.Deposit)
+			// "How much has been deposited since <a given timestamp>" -- the
+			// dashboard's "return since inception" figure needs this, scoped
+			// to the account's oldest visible equity snapshot rather than
+			// all-time. See GetDepositsSince's own doc comment for why.
+			protected.GET("/portfolios/:mode/deposits-since", portfolioHandler.GetDepositsSince)
 
 			// Positions
 			positionHandler := &handlers.PositionHandler{}

@@ -33,9 +33,6 @@ func (h *PortfolioHandler) GetAll(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to fetch portfolios"})
 		return
 	}
-	for i := range portfolios {
-		portfolios[i].TotalDeposited = ledger.DepositsBetween(portfolios[i].ID, time.Time{}, time.Now())
-	}
 
 	c.JSON(http.StatusOK, portfolios)
 }
@@ -48,9 +45,45 @@ func (h *PortfolioHandler) GetPaper(c *gin.Context) {
 		c.JSON(http.StatusNotFound, gin.H{"error": "paper portfolio not found"})
 		return
 	}
-	portfolio.TotalDeposited = ledger.DepositsBetween(portfolio.ID, time.Time{}, time.Now())
 
 	c.JSON(http.StatusOK, portfolio)
+}
+
+// GetDepositsSince answers "how much has been deposited into this
+// portfolio since <a given timestamp>" -- built for the dashboard's
+// "return since inception" figure, which needs to know how much of the
+// growth since its OLDEST VISIBLE equity snapshot (routes/_authenticated/
+// app/index.tsx's oldestEquity, from GET /api/portfolios/history) was a
+// deposit rather than trading profit (see ledger.DepositsBetween's own
+// doc comment).
+//
+// Deliberately NOT all-time: a brand-new account's very first
+// PortfolioHistory row can itself be recorded AFTER its first deposit --
+// nothing snapshots a portfolio at registration, only later activity does
+// -- so oldestEquity already reflects that deposit. Subtracting the
+// all-time deposit total in that case double-subtracts it, producing a
+// wildly wrong (and, empirically, wildly negative) return percentage.
+// Scoping to "since=oldestEquity's own timestamp" is exactly the deposits
+// NOT already baked into that starting number.
+func (h *PortfolioHandler) GetDepositsSince(c *gin.Context) {
+	userID, _ := c.Get("user_id")
+	mode := c.Param("mode")
+
+	sinceRaw := c.Query("since")
+	since, err := time.Parse(time.RFC3339, sinceRaw)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "since must be an RFC3339 timestamp"})
+		return
+	}
+
+	var portfolio models.Portfolio
+	if err := database.DB.Where("user_id = ? AND mode = ?", userID, mode).First(&portfolio).Error; err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": mode + " portfolio not found"})
+		return
+	}
+
+	total := ledger.DepositsBetween(portfolio.ID, since, time.Now())
+	c.JSON(http.StatusOK, gin.H{"total_deposited": total})
 }
 
 // defaultHistoryLimit comfortably covers several trading days at the

@@ -155,10 +155,6 @@ export interface Portfolio {
   cost_basis: number;
   version: number;
   updated_at: string;
-  /** All-time deposits into this portfolio (see ledger.DepositsBetween) --
-   *  only populated by GetAll/GetPaper, so subtract it from a "since
-   *  inception" equity delta, not from any period-scoped one. */
-  total_deposited: number;
 }
 
 export interface PortfolioHistoryPoint {
