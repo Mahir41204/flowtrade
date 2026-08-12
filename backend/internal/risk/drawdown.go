@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"go.uber.org/zap"
 )
 
 // ---------------------------------------------------------------------------
@@ -100,9 +101,23 @@ func pnlSincePct(userID uuid.UUID, mode string, portfolioValue float64, since ti
 	}
 
 	var totalPnl float64
-	database.DB.Model(&models.Trade{}).
+	// Column is "pn_l", not "pnl" -- GORM's naming strategy splits Trade.PnL
+	// on the P/n/L case boundary (confirmed against
+	// handlers.AutomationHandler.GetPnL's own raw SQL, which already gets
+	// this right). Getting it wrong here previously errored on every call
+	// through this path -- silently: nothing checked res.Error, so totalPnl
+	// stayed at its zero value and this returned exactly the 0% the
+	// function's own doc comment says the fallback exists to avoid,
+	// defeating the drawdown circuit breaker for any portfolio with no
+	// prior equity snapshot. Logged now so a future regression here is
+	// loud instead of a silently-disarmed risk control.
+	res := database.DB.Model(&models.Trade{}).
 		Where("user_id = ? AND mode = ? AND executed_at >= ?", userID, mode, since).
-		Select("COALESCE(SUM(pnl), 0)").Scan(&totalPnl)
+		Select("COALESCE(SUM(pn_l), 0)").Scan(&totalPnl)
+	if res.Error != nil {
+		zap.L().Error("risk: pnlSincePct fallback query failed, reporting 0% drawdown for this portfolio",
+			zap.String("user_id", userID.String()), zap.String("mode", mode), zap.Error(res.Error))
+	}
 	return (totalPnl / portfolioValue) * 100
 }
 
