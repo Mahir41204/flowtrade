@@ -52,13 +52,19 @@ const (
 	ActionPortfolioDeposit       = "portfolio.deposit"
 	ActionAutomationDelete       = "automation.delete"
 	ActionAutomationStatus       = "automation.status.update"
-	ActionAutomationRealize      = "automation.realize"
-	ActionBrokerDisconnect       = "broker.disconnect"
-	ActionAuthLogoutAll          = "auth.logout_all_sessions"
-	ActionAuthEmailVerified      = "auth.email.verified"
-	ActionAuthPasswordReset      = "auth.password.reset"
-	ActionAuthMFAEnabled         = "auth.mfa.enabled"
-	ActionAuthMFADisabled        = "auth.mfa.disabled"
+	// ActionAutomationSell renames what used to be recorded as
+	// "automation.realize" -- kept as a new string rather than editing the
+	// old one so historical rows stay an honest record of what was actually
+	// written at the time (CLAUDE.md's append-only rule), not a claim that
+	// this name was always in use.
+	ActionAutomationSell        = "automation.sell"
+	ActionAutomationStopSellAll = "automation.stop_sell_all"
+	ActionBrokerDisconnect      = "broker.disconnect"
+	ActionAuthLogoutAll         = "auth.logout_all_sessions"
+	ActionAuthEmailVerified     = "auth.email.verified"
+	ActionAuthPasswordReset     = "auth.password.reset"
+	ActionAuthMFAEnabled        = "auth.mfa.enabled"
+	ActionAuthMFADisabled       = "auth.mfa.disabled"
 )
 
 // Entry is the caller-facing shape. Before/After take arbitrary values and

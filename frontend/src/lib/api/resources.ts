@@ -137,8 +137,7 @@ export const authApi = {
     email: string,
     password: string,
   ): Promise<
-    | { mfaRequired: false; user: AuthUser }
-    | { mfaRequired: true; mfaPendingToken: string }
+    { mfaRequired: false; user: AuthUser } | { mfaRequired: true; mfaPendingToken: string }
   > {
     const data = await apiRequest<{
       access_token?: string;
@@ -155,11 +154,14 @@ export const authApi = {
   },
 
   async verifyMFA(mfaPendingToken: string, code: string) {
-    const data = await apiRequest<{ access_token: string; user: AuthUser }>("/api/auth/mfa/verify", {
-      method: "POST",
-      body: { mfa_pending_token: mfaPendingToken, code },
-      anonymous: true,
-    });
+    const data = await apiRequest<{ access_token: string; user: AuthUser }>(
+      "/api/auth/mfa/verify",
+      {
+        method: "POST",
+        body: { mfa_pending_token: mfaPendingToken, code },
+        anonymous: true,
+      },
+    );
     tokenStore.setAccess(data.access_token);
     return data.user;
   },
@@ -211,7 +213,10 @@ export const mfaApi = {
       { method: "POST", body: { code } },
     ),
   disable: (password: string) =>
-    apiRequest<{ enabled: boolean }>("/api/user/mfa/disable", { method: "POST", body: { password } }),
+    apiRequest<{ enabled: boolean }>("/api/user/mfa/disable", {
+      method: "POST",
+      body: { password },
+    }),
 };
 
 export const userApi = {
@@ -220,7 +225,12 @@ export const userApi = {
       apiRequest<{ user_id: string; role: string; admin_scopes: string[] | null }>("/api/me"),
       apiRequest<Omit<User, "id" | "role">>("/api/user/profile"),
     ]);
-    const user: User = { ...profile, id: me.user_id, role: me.role, admin_scopes: me.admin_scopes ?? [] };
+    const user: User = {
+      ...profile,
+      id: me.user_id,
+      role: me.role,
+      admin_scopes: me.admin_scopes ?? [],
+    };
     return user;
   },
 
@@ -495,21 +505,47 @@ export const automationsApi = {
    * -- see handlers.AutomationHandler.GetPnL. Optional mode filter. */
   pnl: (mode?: string) => apiRequest<AutomationPnL[]>("/api/automations/pnl", { query: { mode } }),
   /**
-   * Crystallize some or all of an automation's own attributed profit into
-   * wallet cash, on the user's own schedule rather than waiting for the
-   * strategy's next sell signal -- see AutomationHandler.RealizeProfit's doc
-   * comment for why the proceeds count as "no longer this automation's
-   * capital" the instant the fill lands, even though there's only ever one
-   * shared cash pool per (user, mode).
+   * Sell some or all of an automation's own attributed holding at market, on
+   * the user's own schedule rather than waiting for the strategy's next sell
+   * signal -- see AutomationHandler.Sell's doc comment. The proceeds land in
+   * the one shared cash pool per (user, mode) same as any other sell, and
+   * this sell's P&L is credited/debited into the automation's own Capital
+   * (risk.CreditAutomationCapital) -- a profit grows its allocation, a loss
+   * shrinks it.
+   *
+   * URL path stays "/realize" (this method's pre-rename name) rather than
+   * "/sell" -- see routes.go's registration comment for why: renaming the
+   * wire path would need a perfectly synced backend+frontend deploy to avoid
+   * a 404 window, since they deploy independently here.
    */
-  realize: (
-    id: string,
-    input: { symbol: string; qty: number; idempotency_key?: string },
-  ) =>
+  sell: (id: string, input: { symbol: string; qty: number; idempotency_key?: string }) =>
     apiRequest<{ order: Order; trade: Trade; portfolio: Portfolio; realized_pnl: number }>(
       `/api/automations/${id}/realize`,
       { method: "POST", body: input },
     ),
+  /**
+   * Stop every one of the caller's own automations and sell whatever each
+   * one attributably holds, in one action -- see
+   * AutomationHandler.StopSellAll's doc comment. Requires the exact
+   * confirmation phrase, not a boolean -- see that same doc comment for why.
+   */
+  stopSellAll: () =>
+    apiRequest<{
+      stopped: number;
+      positions_closed: number;
+      errors: number;
+      automations: Array<{
+        automation_id: string;
+        strategy_name: string;
+        mode: string;
+        previous_status: string;
+        positions_closed: number;
+        error?: string;
+      }>;
+    }>("/api/automations/stop-sell-all", {
+      method: "POST",
+      body: { confirm: "STOP AND SELL ALL" },
+    }),
 };
 
 export const tradesApi = {
@@ -554,9 +590,9 @@ export const adminApi = {
   /** Omit userId for the recent-across-everyone view; pass it (from
    * searchUsers) to scope to one customer -- see the Customers tab. */
   automations: async (userId?: string) =>
-    (
-      await apiRequest<Automation[]>("/api/admin/automations", { query: { user_id: userId } })
-    ).map(mapAutomation),
+    (await apiRequest<Automation[]>("/api/admin/automations", { query: { user_id: userId } })).map(
+      mapAutomation,
+    ),
   trades: async (userId?: string) =>
     (await apiRequest<Trade[]>("/api/admin/trades", { query: { user_id: userId } })).map(mapTrade),
   /** Realized + unrealized P&L combined across every user who has ever
@@ -569,9 +605,9 @@ export const adminApi = {
       await apiRequest<BrokerConnection[]>("/api/admin/brokers", { query: { user_id: userId } })
     ).map(mapBrokerConnection),
   riskEvents: async (userId?: string) =>
-    (
-      await apiRequest<RiskEvent[]>("/api/admin/risk-events", { query: { user_id: userId } })
-    ).map(mapRiskEvent),
+    (await apiRequest<RiskEvent[]>("/api/admin/risk-events", { query: { user_id: userId } })).map(
+      mapRiskEvent,
+    ),
   /** Customer lookup -- email substring, at least 3 characters (enforced
    * server-side too). See AdminHandler.SearchUsers. */
   searchUsers: (q: string) => apiRequest<AdminUserSummary[]>("/api/admin/users", { query: { q } }),
@@ -597,7 +633,12 @@ export const adminApi = {
     apiRequest<SEBIRegistration[]>(`/api/admin/strategies/${strategyId}/sebi-registrations`),
   fileSebiRegistration: (
     strategyId: string,
-    body: { status: "pending" | "registered"; registration_number?: string; document_reference?: string; notes?: string },
+    body: {
+      status: "pending" | "registered";
+      registration_number?: string;
+      document_reference?: string;
+      notes?: string;
+    },
   ) =>
     apiRequest<SEBIRegistration>(`/api/admin/strategies/${strategyId}/sebi-registration`, {
       method: "POST",
@@ -617,7 +658,9 @@ export const adminApi = {
     apiRequest<{ success: boolean }>("/api/admin/halt-automations", { method: "POST" }),
   /** Pairs with haltAutomations -- resumes only what the platform-wide halt paused, never an automation a user paused themselves. */
   resumeAutomations: () =>
-    apiRequest<{ success: boolean; resumed: number }>("/api/admin/resume-automations", { method: "POST" }),
+    apiRequest<{ success: boolean; resumed: number }>("/api/admin/resume-automations", {
+      method: "POST",
+    }),
   /** HaltAutomations/ResumeAutomations scoped to one user -- see
    * AdminHandler.HaltUserAutomations. */
   haltUser: (userId: string) =>

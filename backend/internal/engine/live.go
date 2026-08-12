@@ -530,6 +530,15 @@ func (s *LiveRuntime) place(ctx context.Context, b broker.Broker, session broker
 		// same reconstruction as engine.go's simulated fill path -- see
 		// attributedRealizedPnL's doc comment.
 		pnl = attributedRealizedPnL(auto.ID, target.Symbol, decision.FinalQty, price, (price-pos.AvgCost)*decision.FinalQty)
+		// Same allocation adjustment engine.go's simulated fill path makes
+		// -- see risk.CreditAutomationCapital's doc comment. Booked against
+		// the same provisional (submission-price) PnL this Trade row already
+		// carries; see the "Known gap" note below on reconciliation not yet
+		// correcting this row if the real fill differs.
+		if err := risk.CreditAutomationCapital(auto.ID, pnl); err != nil {
+			s.logger.Warn("failed to credit automation capital from realized P&L",
+				zap.String("automation_id", auto.ID.String()), zap.Error(err))
+		}
 	}
 
 	// Booked at submission, not confirmed fill: MO's placeorder confirms

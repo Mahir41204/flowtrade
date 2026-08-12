@@ -13,6 +13,7 @@ import {
   AlertTriangle,
   Bot,
   Coins,
+  Octagon,
   Pause,
   Play,
   ShieldAlert,
@@ -41,12 +42,16 @@ function Automations() {
   const [busyId, setBusyId] = useState<string | null>(null);
   const [capitalEdit, setCapitalEdit] = useState<Record<string, number>>({});
   const [confirmStop, setConfirmStop] = useState<Automation | null>(null);
-  const [realizeTarget, setRealizeTarget] = useState<{
+  const [sellTarget, setSellTarget] = useState<{
     automation: Automation;
     position: AutomationHeldPosition;
   } | null>(null);
-  const [realizeQty, setRealizeQty] = useState(0);
-  const [realizing, setRealizing] = useState(false);
+  const [sellQty, setSellQty] = useState(0);
+  const [selling, setSelling] = useState(false);
+  const [stopSellAllOpen, setStopSellAllOpen] = useState(false);
+  const [stopSellAllPhrase, setStopSellAllPhrase] = useState("");
+  const [stopSellAllBusy, setStopSellAllBusy] = useState(false);
+  const STOP_SELL_ALL_PHRASE = "STOP AND SELL ALL";
 
   const { data: automations } = useQuery({
     queryKey: ["all-automations", user?.id],
@@ -66,29 +71,56 @@ function Automations() {
     (pnlList ?? []).map((p) => [p.automation_id, p]),
   );
 
-  function openRealize(a: Automation, position: AutomationHeldPosition) {
-    setRealizeTarget({ automation: a, position });
-    setRealizeQty(position.qty);
+  function openSell(a: Automation, position: AutomationHeldPosition) {
+    setSellTarget({ automation: a, position });
+    setSellQty(position.qty);
   }
 
-  async function confirmRealize() {
-    if (!realizeTarget) return;
-    const { automation, position } = realizeTarget;
-    setRealizing(true);
+  async function confirmSell() {
+    if (!sellTarget) return;
+    const { automation, position } = sellTarget;
+    setSelling(true);
     try {
-      const result = await automationsApi.realize(automation.id, {
+      const result = await automationsApi.sell(automation.id, {
         symbol: position.symbol,
-        qty: realizeQty,
+        qty: sellQty,
       });
       qc.invalidateQueries();
       toast.success(
-        `Realized ${inr(result.realized_pnl, { sign: true })} from ${position.symbol} — moved to wallet cash`,
+        `Sold ${position.symbol} — ${inr(result.realized_pnl, { sign: true })} moved to wallet cash`,
       );
-      setRealizeTarget(null);
+      setSellTarget(null);
     } catch (err) {
-      toast.error(err instanceof ApiError ? err.message : "Failed to realize profit");
+      toast.error(err instanceof ApiError ? err.message : "Failed to sell");
     } finally {
-      setRealizing(false);
+      setSelling(false);
+    }
+  }
+
+  async function confirmStopSellAll() {
+    if (stopSellAllPhrase !== STOP_SELL_ALL_PHRASE) return;
+    setStopSellAllBusy(true);
+    try {
+      const result = await automationsApi.stopSellAll();
+      qc.invalidateQueries();
+      if (result.errors > 0) {
+        toast.warning(
+          `Stopped ${result.stopped} automation(s), sold ${result.positions_closed} position(s) — ${result.errors} need your attention (live positions are never auto-sold)`,
+          { duration: 12_000 },
+        );
+      } else if (result.stopped === 0) {
+        toast.success("Nothing to stop — every automation was already stopped");
+      } else {
+        toast.success(
+          `Stopped ${result.stopped} automation(s) · ${result.positions_closed} position(s) sold`,
+        );
+      }
+      setStopSellAllOpen(false);
+      setStopSellAllPhrase("");
+    } catch (err) {
+      toast.error(err instanceof ApiError ? err.message : "Failed to stop and sell all");
+    } finally {
+      setStopSellAllBusy(false);
     }
   }
 
@@ -166,11 +198,24 @@ function Automations() {
         title="Automations"
         subtitle="Everything the engine is running — or has run — for you."
         actions={
-          <Link to="/app/marketplace">
-            <Button size="sm" className="gradient-primary text-primary-foreground">
-              Deploy new
-            </Button>
-          </Link>
+          <div className="flex items-center gap-2">
+            {automations && automations.some((a) => a.status !== "stopped") && (
+              <Button
+                size="sm"
+                variant="outline"
+                className="text-destructive hover:text-destructive"
+                onClick={() => setStopSellAllOpen(true)}
+              >
+                <Octagon className="mr-1.5 h-3.5 w-3.5" />
+                Stop & sell all
+              </Button>
+            )}
+            <Link to="/app/marketplace">
+              <Button size="sm" className="gradient-primary text-primary-foreground">
+                Deploy new
+              </Button>
+            </Link>
+          </div>
         }
       />
       <PageBody>
@@ -190,9 +235,8 @@ function Automations() {
                         <div>
                           <p className="text-sm font-medium">{a.strategies?.name}</p>
                           <p className="text-xs text-muted-foreground">
-                            {a.strategies?.category} ·{" "}
-                            {a.mode === "paper" ? "Paper" : "Live"}{" "}
-                            · {inr(Number(a.capital))} · started {relTime(a.started_at)}
+                            {a.strategies?.category} · {a.mode === "paper" ? "Paper" : "Live"} ·{" "}
+                            {inr(Number(a.capital))} · started {relTime(a.started_at)}
                             {a.timeframe && a.timeframe !== "1day" && (
                               <>
                                 {" "}
@@ -389,10 +433,10 @@ function Automations() {
                                           size="sm"
                                           variant="outline"
                                           className="h-7 px-2 text-xs"
-                                          onClick={() => openRealize(a, pos)}
+                                          onClick={() => openSell(a, pos)}
                                         >
                                           <Coins className="mr-1 h-3 w-3" />
-                                          Realize
+                                          Sell
                                         </Button>
                                       )}
                                     </div>
@@ -433,8 +477,9 @@ function Automations() {
                           Update capital
                         </Button>
                         <p className="text-xs text-muted-foreground">
-                          Raise this if the automation has deployed its allocation and you want it
-                          to keep building.
+                          Moves on its own with this automation's realized profit and loss — raise
+                          it by hand if it's deployed its allocation and you want it to keep
+                          building anyway.
                         </p>
                       </div>
                     )}
@@ -502,46 +547,48 @@ function Automations() {
         </div>
       )}
 
-      {/* Realizing sells some or all of THIS automation's own attributed
-          holding at market and moves the proceeds to wallet cash -- it does
-          not go back into this strategy's allocation, unlike its own sell
-          signals. See AutomationHandler.RealizeProfit's doc comment. */}
-      {realizeTarget && (
+      {/* Selling here liquidates some or all of THIS automation's own
+          attributed holding at market. The proceeds land in your wallet
+          cash same as any sell, and the resulting profit or loss is also
+          credited/debited into this automation's own allocation -- a
+          profit grows what it has to work with, a loss shrinks it. See
+          AutomationHandler.Sell's doc comment. */}
+      {sellTarget && (
         <div className="fixed inset-0 z-50 grid place-items-center bg-black/60 p-4">
           <div className="w-full max-w-md rounded-xl border border-border bg-card p-6">
-            <h2 className="text-lg font-medium">Realize {realizeTarget.position.symbol} profit</h2>
+            <h2 className="text-lg font-medium">Sell {sellTarget.position.symbol}</h2>
             <p className="mt-2 text-sm text-muted-foreground">
-              Sells at market and moves the proceeds to your wallet cash — not back into{" "}
-              {realizeTarget.automation.strategies?.name}'s allocation. The freed capital stops
-              counting as deployed for this automation.
+              Sells at market. The proceeds move to your wallet cash, and the profit or loss also
+              adjusts {sellTarget.automation.strategies?.name}'s own allocation — a gain grows it, a
+              loss shrinks it.
             </p>
             <div className="mt-4">
               <label className="text-xs text-muted-foreground">
-                Quantity — up to {realizeTarget.position.qty} attributed to this automation
+                Quantity — up to {sellTarget.position.qty} attributed to this automation
               </label>
               <Input
                 type="number"
                 min={1}
-                max={realizeTarget.position.qty}
+                max={sellTarget.position.qty}
                 step={1}
-                value={realizeQty}
-                onChange={(e) => setRealizeQty(Number(e.target.value))}
+                value={sellQty}
+                onChange={(e) => setSellQty(Number(e.target.value))}
                 className="mt-1"
               />
               <p className="num mt-2 text-sm text-muted-foreground">
-                At {inr(realizeTarget.position.current_price)}/share, roughly{" "}
+                At {inr(sellTarget.position.current_price)}/share, roughly{" "}
                 <span
                   className={
-                    (realizeTarget.position.current_price - realizeTarget.position.avg_buy_price) *
-                      realizeQty >=
+                    (sellTarget.position.current_price - sellTarget.position.avg_buy_price) *
+                      sellQty >=
                     0
                       ? "text-success"
                       : "text-destructive"
                   }
                 >
                   {inr(
-                    (realizeTarget.position.current_price - realizeTarget.position.avg_buy_price) *
-                      realizeQty,
+                    (sellTarget.position.current_price - sellTarget.position.avg_buy_price) *
+                      sellQty,
                     { sign: true },
                   )}
                 </span>{" "}
@@ -549,17 +596,78 @@ function Automations() {
               </p>
             </div>
             <div className="mt-5 flex justify-end gap-2">
-              <Button variant="ghost" size="sm" onClick={() => setRealizeTarget(null)}>
+              <Button variant="ghost" size="sm" onClick={() => setSellTarget(null)}>
                 Cancel
               </Button>
               <Button
                 size="sm"
                 className="gradient-primary text-primary-foreground"
-                disabled={realizing || realizeQty <= 0 || realizeQty > realizeTarget.position.qty}
-                onClick={confirmRealize}
+                disabled={selling || sellQty <= 0 || sellQty > sellTarget.position.qty}
+                onClick={confirmSell}
               >
                 <Coins className="mr-1 h-3.5 w-3.5" />
-                Realize to wallet
+                Sell
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* The single most consequential self-service action on this page --
+          stops every running/paused/suspended automation and sells
+          everything each one attributably holds. Live positions are never
+          auto-sold (same policy as a single automation's Stop and close
+          positions); those are reported, not silently skipped. Requires
+          typing the exact phrase, mirroring the admin Flatten All pattern,
+          so this can't fire from a stray click or a retried request. */}
+      {stopSellAllOpen && (
+        <div className="fixed inset-0 z-50 grid place-items-center bg-black/60 p-4">
+          <div className="w-full max-w-md rounded-xl border border-destructive/40 bg-card p-6">
+            <div className="flex items-center gap-2 text-destructive">
+              <Octagon className="h-5 w-5" />
+              <h2 className="text-lg font-medium">Stop & sell all automations?</h2>
+            </div>
+            <p className="mt-2 text-sm text-muted-foreground">
+              Every automation that isn't already stopped will stop evaluating the market, and
+              everything each one holds in <span className="font-medium">paper</span> mode will be
+              sold at market immediately. This cannot be undone.
+            </p>
+            <p className="mt-2 rounded-md border border-warning/30 bg-warning/5 p-2 text-xs text-warning">
+              Live positions are never sold automatically — FlowTrade will stop those automations
+              and tell you what's left open so you can close it from Manual Trade or your broker.
+            </p>
+            <div className="mt-4">
+              <label className="text-xs text-muted-foreground">
+                Type <span className="num font-medium text-foreground">{STOP_SELL_ALL_PHRASE}</span>{" "}
+                to confirm
+              </label>
+              <Input
+                value={stopSellAllPhrase}
+                onChange={(e) => setStopSellAllPhrase(e.target.value)}
+                placeholder={STOP_SELL_ALL_PHRASE}
+                className="num mt-1"
+                autoFocus
+              />
+            </div>
+            <div className="mt-5 flex justify-end gap-2">
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => {
+                  setStopSellAllOpen(false);
+                  setStopSellAllPhrase("");
+                }}
+              >
+                Cancel
+              </Button>
+              <Button
+                size="sm"
+                className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+                disabled={stopSellAllBusy || stopSellAllPhrase !== STOP_SELL_ALL_PHRASE}
+                onClick={confirmStopSellAll}
+              >
+                <Octagon className="mr-1.5 h-3.5 w-3.5" />
+                Stop & sell all
               </Button>
             </div>
           </div>

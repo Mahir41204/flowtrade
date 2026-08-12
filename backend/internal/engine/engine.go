@@ -751,6 +751,14 @@ func (s *SimulationRuntime) tick() {
 				// automation's own attributed P&L -- see
 				// attributedRealizedPnL's doc comment.
 				pnl = attributedRealizedPnL(auto.ID, target.Symbol, decision.FinalQty, price, pnl)
+				// Move that attributed P&L into the automation's own
+				// allocation -- see risk.CreditAutomationCapital's doc
+				// comment for why this is a different number from
+				// DeployedCapital and must not be confused with it.
+				if err := risk.CreditAutomationCapital(auto.ID, pnl); err != nil {
+					s.logger.Warn("failed to credit automation capital from realized P&L",
+						zap.String("automation_id", auto.ID.String()), zap.Error(err))
+				}
 			}
 			portfolio = fill.Portfolio
 			if fill.PositionClosed {

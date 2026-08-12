@@ -21,6 +21,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
+	"go.uber.org/zap"
 	"gorm.io/gorm/clause"
 )
 
@@ -593,7 +594,7 @@ func closeAutomationPositions(c *gin.Context, auto models.Automation) (int, erro
 			continue
 		}
 
-		fill, err := ledger.ApplyFill(ledger.Fill{
+		_, err := ledger.ApplyFill(ledger.Fill{
 			UserID: auto.UserID, Mode: auto.Mode, Symbol: symbol,
 			Side: "sell", Qty: lot.Qty, Price: price, PriceOf: storedPriceLookup,
 		})
@@ -606,12 +607,26 @@ func closeAutomationPositions(c *gin.Context, auto models.Automation) (int, erro
 			continue
 		}
 
+		// Attributed to THIS automation's own average buy price (the `lot`
+		// this loop is already iterating over), not the shared position's
+		// blended AvgCost that fill.RealizedPnL would have given -- this
+		// used to use that blended figure, which meant an automation
+		// stopped-and-closed here got credited/blamed for gains or losses
+		// another automation's buys actually produced, exactly the bug
+		// Sell's identical fix (and attributedRealizedPnL's own doc
+		// comment) already describes for the other two sell paths.
+		pnl := (price - lot.AvgBuyPrice) * lot.Qty
+
 		database.DB.Create(&models.Trade{
 			ID: uuid.New(), UserID: auto.UserID, OrderID: &order.ID, AutomationID: &auto.ID, Mode: auto.Mode,
 			Symbol: symbol, Side: "sell", Qty: lot.Qty, Price: price, IntendedPrice: price,
-			PriceSource: engine.PriceSourceStoredBar, PnL: fill.RealizedPnL,
+			PriceSource: engine.PriceSourceStoredBar, PnL: pnl,
 			Explanation: `{"source":"automation","reason":"Closed on stop"}`,
 		})
+		if err := risk.CreditAutomationCapital(auto.ID, pnl); err != nil {
+			zap.L().Warn("failed to credit automation capital from realized P&L",
+				zap.String("automation_id", auto.ID.String()), zap.Error(err))
+		}
 		closed++
 	}
 
@@ -621,6 +636,133 @@ func closeAutomationPositions(c *gin.Context, auto models.Automation) (int, erro
 			"All positions this automation held have been sold at market.", "")
 	}
 	return closed, firstErr
+}
+
+// stopSellAllConfirmPhrase must be sent verbatim in StopSellAllRequest.Confirm
+// -- see FlattenAllRequest's identical reasoning (flatten.go) for why this is
+// an exact phrase rather than a boolean: this is the single most
+// consequential action a user can take on their own account short of an
+// admin-triggered live flatten, and it should take a deliberate, readable
+// act to fire, not a stale retry or a client bug sending "confirm: true".
+const stopSellAllConfirmPhrase = "STOP AND SELL ALL"
+
+type StopSellAllRequest struct {
+	Confirm string `json:"confirm" binding:"required"`
+}
+
+// stopSellAllResult reports what happened to one automation, returned to the
+// caller and folded into the audit entry -- same "as explainable after the
+// fact as anything the automated engine does" reasoning flatten.go's own
+// per-connection result type documents.
+type stopSellAllResult struct {
+	AutomationID    string `json:"automation_id"`
+	StrategyName    string `json:"strategy_name"`
+	Mode            string `json:"mode"`
+	PreviousStatus  string `json:"previous_status"`
+	PositionsClosed int    `json:"positions_closed"`
+	Error           string `json:"error,omitempty"`
+}
+
+// StopSellAll stops every one of the caller's own automations and sells
+// whatever each one attributably holds, in one action -- the "Stop & Sell
+// All" button on the Automations page. Built from the same two primitives a
+// single automation's "Stop and close positions" already uses (UpdateStatus
+// with close_positions=true -> closeAutomationPositions), just looped across
+// every automation this user owns instead of one. Mode policy is therefore
+// identical to that existing flow, per automation: a paper automation's
+// holding is actually sold at market; a live automation is only ever
+// stopped, never auto-liquidated -- see closeAutomationPositions' own doc
+// comment for why, and this endpoint's response reports which automations
+// that applies to rather than silently skipping them.
+//
+// Already-stopped automations are left untouched (not re-processed, no
+// duplicate notification) -- this button means "stop and sell everything
+// still running", not "re-run the close on everything I've ever deployed".
+func (h *AutomationHandler) StopSellAll(c *gin.Context) {
+	userIDVal, _ := c.Get("user_id")
+	userID := userIDVal.(uuid.UUID)
+
+	var req StopSellAllRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	if req.Confirm != stopSellAllConfirmPhrase {
+		c.JSON(http.StatusBadRequest, gin.H{
+			"error": fmt.Sprintf("confirmation phrase did not match -- send {\"confirm\": %q} to proceed", stopSellAllConfirmPhrase),
+		})
+		return
+	}
+	if blocked, reason := risk.CheckKillSwitch(loadRiskSettingsFor(userID)); blocked {
+		c.JSON(http.StatusForbidden, gin.H{"error": reason})
+		return
+	}
+
+	var automations []models.Automation
+	if err := database.DB.Preload("Strategy").
+		Where("user_id = ? AND status <> ?", userID, models.AutomationStopped).
+		Find(&automations).Error; err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to load automations"})
+		return
+	}
+	if len(automations) == 0 {
+		c.JSON(http.StatusOK, gin.H{
+			"stopped": 0, "positions_closed": 0, "errors": 0, "automations": []stopSellAllResult{},
+		})
+		return
+	}
+
+	results := make([]stopSellAllResult, 0, len(automations))
+	totalClosed, totalErrors := 0, 0
+
+	for _, auto := range automations {
+		res := stopSellAllResult{
+			AutomationID: auto.ID.String(), StrategyName: auto.Strategy.Name,
+			Mode: auto.Mode, PreviousStatus: auto.Status,
+		}
+
+		// Same "always clear the platform-halt marker on a deliberate
+		// user-initiated status change" reasoning as UpdateStatus.
+		if err := database.DB.Model(&models.Automation{}).Where("id = ?", auto.ID).
+			Updates(map[string]any{"status": models.AutomationStopped, "halted_by_admin_at": nil}).Error; err != nil {
+			res.Error = "failed to stop: " + err.Error()
+			totalErrors++
+			results = append(results, res)
+			continue
+		}
+
+		closed, closeErr := closeAutomationPositions(c, auto)
+		res.PositionsClosed = closed
+		totalClosed += closed
+		if closeErr != nil {
+			res.Error = closeErr.Error()
+			totalErrors++
+		}
+		results = append(results, res)
+	}
+
+	summary := fmt.Sprintf("stop-and-sell-all for user %s: %d automation(s) stopped, %d position(s) sold, %d error(s)",
+		userID, len(automations), totalClosed, totalErrors)
+	audit.Record(c, audit.Entry{
+		Action: audit.ActionAutomationStopSellAll, TargetType: "user", TargetID: userID.String(),
+		Summary: summary,
+		After: gin.H{
+			"automations_stopped": len(automations), "positions_closed": totalClosed,
+			"errors": totalErrors, "automations": results,
+		},
+	})
+	notify.Create(userID, "automation_stopped",
+		fmt.Sprintf("Stop & Sell All: %d automation(s) stopped, %d position(s) sold", len(automations), totalClosed),
+		"Any live positions are left open at your broker -- FlowTrade never auto-liquidates real holdings. Check the details for what remains.", "")
+
+	status := http.StatusOK
+	if totalErrors > 0 {
+		status = http.StatusMultiStatus
+	}
+	c.JSON(status, gin.H{
+		"stopped": len(automations), "positions_closed": totalClosed,
+		"errors": totalErrors, "automations": results,
+	})
 }
 
 type UpdateCapitalRequest struct {
@@ -886,7 +1028,7 @@ func (h *AutomationHandler) GetPnL(c *gin.Context) {
 	c.JSON(http.StatusOK, out)
 }
 
-type RealizeProfitRequest struct {
+type SellRequest struct {
 	Symbol string  `json:"symbol" binding:"required"`
 	Qty    float64 `json:"qty" binding:"required,gt=0"`
 	// IdempotencyKey: see PlaceManualTradeRequest's doc comment -- same
@@ -894,33 +1036,41 @@ type RealizeProfitRequest struct {
 	IdempotencyKey *string `json:"idempotency_key"`
 }
 
-// RealizeProfit lets a user crystallize some or all of an automation's own
-// attributed P&L into general wallet cash, on their own schedule rather than
-// waiting for the strategy's next sell signal.
+// Sell lets a user sell some or all of an automation's own attributed
+// holding at market, on their own schedule rather than waiting for the
+// strategy's next sell signal. Formerly called "Realize" throughout this
+// codebase and the UI; renamed because "sell" is what a user actually
+// recognizes this as doing -- see git history for the rename if the old name
+// is needed for context.
 //
-// Mechanically this IS a sell -- it goes through the exact same
+// Mechanically this IS an ordinary sell -- it goes through the exact same
 // ledger.ApplyFill every other fill in this app uses, since that is the only
 // safe way to move Position.Qty/Portfolio.Cash (see internal/ledger's
-// package doc comment). What makes it a "realize" rather than an ordinary
-// manual sell is that the resulting Trade is tagged with THIS automation's
-// ID and its PnL is attributed against the automation's own average buy
-// price (risk.HeldLots), not the shared position's blended AvgCost --
-// mirroring engine.attributedRealizedPnL. That tag is what makes
-// risk.DeployedCapital correctly stop counting these shares as still
-// committed to the strategy the instant this fill lands: since
-// Portfolio.Cash is already one undivided pool per (user, mode) -- there is
-// no separate per-automation cash account to move money into -- that IS
-// "goes to the wallet instead of the strategy": the freed-up capital simply
-// stops being attributed to this automation's allocation and becomes
-// ordinary available cash.
+// package doc comment). What makes it attributable to one specific
+// automation rather than an ordinary manual sell is that the resulting
+// Trade is tagged with THIS automation's ID and its PnL is computed against
+// the automation's own average buy price (risk.HeldLots), not the shared
+// position's blended AvgCost -- mirroring engine.attributedRealizedPnL.
+//
+// The cash itself still lands in the one undivided Portfolio.Cash pool for
+// this (user, mode) -- there is no separate per-automation cash account, and
+// there never needs to be one for this to work correctly in live mode too
+// (where cash is the broker's own real, undivided balance). What DOES move
+// per-automation is Automation.Capital, this automation's own allocation:
+// risk.CreditAutomationCapital adds this sell's attributed PnL to it, so a
+// profitable sell grows the automation's own allocation and a loss shrinks
+// it -- the number this automation is actually managing against, as
+// distinct from risk.DeployedCapital (the cost basis of what it still
+// holds, which this does NOT touch -- see CreditAutomationCapital's doc
+// comment for why conflating those two was a real, previously-fixed bug).
 //
 // Scoped to the automation's own reconstructed holding (risk.HeldLots), not
-// the shared position: a request can never realize more than THIS automation
+// the shared position: a request can never sell more than THIS automation
 // is attributed to hold, even if the same symbol is also held by another of
 // the user's automations. ledger.ApplyFill's own insufficient-position check
 // is the backstop if that attribution has ever drifted from the real shared
 // position (e.g. an earlier unattributed manual sell of the same symbol).
-func (h *AutomationHandler) RealizeProfit(c *gin.Context) {
+func (h *AutomationHandler) Sell(c *gin.Context) {
 	userIDVal, _ := c.Get("user_id")
 	userID := userIDVal.(uuid.UUID)
 	id := c.Param("id")
@@ -932,12 +1082,12 @@ func (h *AutomationHandler) RealizeProfit(c *gin.Context) {
 	}
 	if auto.Mode == "live" {
 		c.JSON(http.StatusBadRequest, gin.H{
-			"error": "Manual profit realization isn't available for live automations -- real positions are only ever closed at your broker, never simulated locally.",
+			"error": "Manual selling isn't available for live automations -- real positions are only ever closed at your broker, never simulated locally.",
 		})
 		return
 	}
 
-	var req RealizeProfitRequest
+	var req SellRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
@@ -979,8 +1129,8 @@ func (h *AutomationHandler) RealizeProfit(c *gin.Context) {
 	order := models.Order{
 		ID: uuid.New(), UserID: userID, AutomationID: &auto.ID, Mode: auto.Mode,
 		Symbol: req.Symbol, Side: "sell", OrderType: "market", Qty: req.Qty,
-		Status: "filled", Purpose: "manual_realize",
-		Reason:         "User manually realized profit into wallet cash",
+		Status: "filled", Purpose: "manual_sell",
+		Reason:         "User manually sold from this automation's holding",
 		RiskEval:       "{}",
 		IdempotencyKey: idemKey,
 	}
@@ -992,7 +1142,7 @@ func (h *AutomationHandler) RealizeProfit(c *gin.Context) {
 	if createResult.RowsAffected == 0 {
 		existing, found := findOrderByIdemKey(userID, idemKey)
 		if !found {
-			c.JSON(http.StatusConflict, gin.H{"error": "this order could not be recorded; nothing was realized"})
+			c.JSON(http.StatusConflict, gin.H{"error": "this order could not be recorded; nothing was sold"})
 			return
 		}
 		var existingTrade models.Trade
@@ -1025,20 +1175,35 @@ func (h *AutomationHandler) RealizeProfit(c *gin.Context) {
 		Symbol: req.Symbol, Side: "sell", Qty: req.Qty,
 		Price: marketPrice, IntendedPrice: marketPrice, PriceSource: engine.PriceSourceStoredBar,
 		PnL:         pnl,
-		Explanation: `{"source":"manual_realize","reason":"User manually realized profit into wallet cash"}`,
+		Explanation: `{"source":"manual_sell","reason":"User manually sold from this automation's holding"}`,
 	}
 	database.DB.Create(&trade)
 
+	if err := risk.CreditAutomationCapital(auto.ID, pnl); err != nil {
+		zap.L().Warn("failed to credit automation capital from realized P&L",
+			zap.String("automation_id", auto.ID.String()), zap.Error(err))
+	}
+
 	audit.Record(c, audit.Entry{
-		Action: audit.ActionAutomationRealize, TargetType: "automation", TargetID: auto.ID.String(),
-		Summary: fmt.Sprintf("realized %.0f %s @ Rs.%.2f -> wallet (Rs.%.2f)", req.Qty, req.Symbol, marketPrice, pnl),
+		Action: audit.ActionAutomationSell, TargetType: "automation", TargetID: auto.ID.String(),
+		Summary: fmt.Sprintf("sold %.0f %s @ Rs.%.2f (Rs.%.2f)", req.Qty, req.Symbol, marketPrice, pnl),
 		After:   map[string]any{"symbol": req.Symbol, "qty": req.Qty, "price": marketPrice, "realized_pnl": pnl},
 	})
 	notify.Create(userID, "trade_executed",
-		fmt.Sprintf("Realized %.0f %s @ Rs.%.2f -- moved to wallet cash", req.Qty, req.Symbol, marketPrice),
-		fmt.Sprintf("%s -- manual profit realization, Rs.%.2f", auto.Strategy.Name, pnl), "")
+		fmt.Sprintf("Sold %.0f %s @ Rs.%.2f", req.Qty, req.Symbol, marketPrice),
+		fmt.Sprintf("%s -- %s Rs.%.2f", auto.Strategy.Name, sellPnlPhrase(pnl), pnl), "")
 
 	c.JSON(http.StatusCreated, gin.H{
 		"order": order, "trade": trade, "portfolio": fill.Portfolio, "realized_pnl": pnl,
 	})
+}
+
+// sellPnlPhrase reads naturally on either side of zero in a notification
+// body ("... a Rs.500 profit" vs "... a Rs.500 loss") -- the raw signed
+// number alone reads oddly next to prose ("profit Rs.-500.00").
+func sellPnlPhrase(pnl float64) string {
+	if pnl < 0 {
+		return "a loss of"
+	}
+	return "a profit of"
 }

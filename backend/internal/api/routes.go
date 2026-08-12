@@ -174,16 +174,26 @@ func SetupRoutes(r *gin.Engine) {
 			// AutomationHandler.GetPnL. A literal path, not /automations/:id,
 			// so it never collides with the :id routes below.
 			protected.GET("/automations/pnl", automationHandler.GetPnL)
+			// Also a literal path ahead of the :id routes below, for the same
+			// collision reason as /automations/pnl above -- see
+			// AutomationHandler.StopSellAll's doc comment.
+			protected.POST("/automations/stop-sell-all", automationHandler.StopSellAll)
 			protected.POST("/automations", automationHandler.Create)
 			protected.PATCH("/automations/:id/status", automationHandler.UpdateStatus)
 			// Capital was fixed at deploy time with no way to change it, which
 			// made any capital-exhaustion state a dead end -- see
 			// AutomationHandler.UpdateCapital.
 			protected.PATCH("/automations/:id/capital", automationHandler.UpdateCapital)
-			// Lets a user crystallize an automation's own attributed P&L into
-			// wallet cash on their own schedule -- see
-			// AutomationHandler.RealizeProfit's doc comment.
-			protected.POST("/automations/:id/realize", automationHandler.RealizeProfit)
+			// Lets a user sell some of an automation's own attributed holding
+			// on their own schedule -- see AutomationHandler.Sell's doc
+			// comment. Route path kept as "realize" (its name before this was
+			// renamed to Sell) rather than renamed in lockstep with the Go
+			// handler -- the frontend deploys independently of the backend
+			// (see the frontend README/CLAUDE.md's deploy notes), so renaming
+			// this string would require perfectly synced deploys to avoid a
+			// window of 404s. The frontend api client's `sell()` method
+			// already calls this same path under its new name.
+			protected.POST("/automations/:id/realize", automationHandler.Sell)
 			protected.DELETE("/automations/:id", automationHandler.Delete)
 
 			// Trades

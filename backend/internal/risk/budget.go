@@ -142,3 +142,35 @@ func DeployedCapital(automationID uuid.UUID) float64 {
 	}
 	return deployed
 }
+
+// CreditAutomationCapital moves an automation's own realized P&L into its
+// allocation: a loss shrinks Automation.Capital by the same amount, a profit
+// grows it. This is deliberately NOT what DeployedCapital does above --
+// DeployedCapital stays P&L-neutral (quantity-based cost basis of what is
+// STILL HELD) precisely because conflating it with realized P&L was the bug
+// that made a losing automation's budget permanently shrink against an empty
+// book (see CheckRiskBudget's doc comment). Capital is a different number:
+// the allocation CEILING itself, which this feature intentionally makes move
+// with performance -- a profitable automation earns more room to compound,
+// a losing one is throttled toward smaller size, same as a trader who's
+// actually managing their own capital would experience. Every attributed
+// sell (an automation's own strategy exit, a manual Sell, or a stop-and-sell)
+// calls this with that sell's own attributed PnL (see engine.go's
+// attributedRealizedPnL).
+//
+// A single atomic UPDATE rather than read-modify-write: Automation has no
+// optimistic-lock version column, and letting Postgres compute
+// GREATEST(capital + pnl, 0) server-side is race-safe against concurrent
+// sells (the engine tick and a manual Sell) without needing one. Floored at
+// zero -- a negative allocation has no sensible meaning to display or size
+// future entries against, and UpdateCapitalRequest's own validation already
+// treats "capital > 0" as the only valid state for a user-set value.
+func CreditAutomationCapital(automationID uuid.UUID, pnl float64) error {
+	if pnl == 0 || database.DB == nil {
+		return nil
+	}
+	return database.DB.Exec(
+		`UPDATE automations SET capital = GREATEST(capital + ?, 0) WHERE id = ?`,
+		pnl, automationID,
+	).Error
+}
