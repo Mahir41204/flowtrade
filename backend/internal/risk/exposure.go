@@ -1,6 +1,7 @@
 package risk
 
 import (
+	"flowtrade/internal/config"
 	"flowtrade/internal/marketdata"
 	"fmt"
 )
@@ -46,8 +47,10 @@ func CheckExposure(req EvalRequest, universe []marketdata.Symbol) (approved bool
 	}
 
 	// Max open positions (only relevant when this would be a brand-new symbol).
+	// See config.RiskUnlimitedOpenPositions's doc comment for why this gate
+	// is currently disabled platform-wide rather than raised per profile.
 	_, alreadyHeld := req.CurrentPositions[req.Signal.Symbol]
-	if !alreadyHeld && rs.MaxOpenPositions > 0 {
+	if !alreadyHeld && !config.AppConfig.RiskUnlimitedOpenPositions && rs.MaxOpenPositions > 0 {
 		openCount := len(req.CurrentPositions)
 		if openCount >= rs.MaxOpenPositions {
 			return false, ExposureHeadroom{}, fmt.Sprintf("Maximum open positions (%d) already reached", rs.MaxOpenPositions)

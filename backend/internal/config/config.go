@@ -256,6 +256,24 @@ type Config struct {
 	// closed, not open; flip to false (an env var, not a code change) once
 	// beta testing ends.
 	BetaMode bool `mapstructure:"BETA_MODE"`
+
+	// RiskUnlimitedOpenPositions makes risk.CheckExposure's max-open-positions
+	// gate a no-op for every user, regardless of their risk profile or
+	// individually saved RiskSetting.MaxOpenPositions value -- see that
+	// function's use of this flag. Added 2026-08-12 after a live account
+	// running ~25 paper automations against one shared position book (see
+	// CLAUDE.md's Portfolio-is-per-user-per-mode note) found most of those
+	// automations' own trade signals silently rejected by their profile's
+	// MaxOpenPositions ceiling (5-25) before ever reaching execution --
+	// starving real strategy evaluation of the trade volume needed to tell
+	// a good strategy from a bad one. There is no purchased-plan tiering
+	// system yet to gate this by by account instead, so the temporary
+	// answer is "nobody is gated." Defaults ON for exactly that reason.
+	// Turn this OFF (an env var, not a code change) once plan-based limits
+	// ship, rather than restoring the per-profile numbers by hand --
+	// DefaultRiskSetting's profile table was never touched by this and
+	// still holds its original, doc-derived values throughout.
+	RiskUnlimitedOpenPositions bool `mapstructure:"RISK_UNLIMITED_OPEN_POSITIONS"`
 }
 
 var AppConfig Config
@@ -292,6 +310,7 @@ func LoadConfig() {
 	viper.SetDefault("SMTP_PORT", 587)
 	viper.SetDefault("EARLY_ACCESS_MODE", false)
 	viper.SetDefault("BETA_MODE", true)
+	viper.SetDefault("RISK_UNLIMITED_OPEN_POSITIONS", true)
 
 	// Every key below has no meaningful default, so unlike the SetDefault
 	// keys above, AutomaticEnv alone won't make Unmarshal see them -- viper
@@ -439,6 +458,11 @@ func LoadConfig() {
 	if AppConfig.BetaMode {
 		zap.L().Info("BETA_MODE is on -- every broker connect/hosted-login call is blocked " +
 			"(see handlers.betaModeBlocked)")
+	}
+
+	if AppConfig.RiskUnlimitedOpenPositions {
+		zap.L().Info("RISK_UNLIMITED_OPEN_POSITIONS is on -- risk.CheckExposure's max-open-positions " +
+			"gate is a no-op for every user regardless of risk profile")
 	}
 
 	AppConfig.EarlyAccessOwnerEmail = strings.ToLower(strings.TrimSpace(AppConfig.EarlyAccessOwnerEmail))
