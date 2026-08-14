@@ -167,6 +167,14 @@ func (h *FlattenHandler) FlattenAll(c *gin.Context) {
 			if p.Qty == 0 {
 				continue
 			}
+			// The broker reports the real ticker (e.g. "GILT5YBEES"); every
+			// local record this app keeps -- Order.Symbol, risk classification
+			// (IsAssetKey), this connection's other orders for the same
+			// sleeve -- uses the internal asset-class Key ("GILT") instead.
+			// Normalized once here so this loop's own bookkeeping matches the
+			// rest of the app; only the broker-facing order request below
+			// keeps using p.Symbol, since that's what the broker itself needs.
+			symbol := marketdata.KeyForFeedSymbol(p.Symbol)
 			side := "sell"
 			qty := p.Qty
 			if qty < 0 {
@@ -174,9 +182,9 @@ func (h *FlattenHandler) FlattenAll(c *gin.Context) {
 				qty = -qty
 			}
 
-			price, hasPrice := executionPrice(p.Symbol)
+			price, hasPrice := executionPrice(symbol)
 			if !hasPrice {
-				res.CloseErrors = append(res.CloseErrors, fmt.Sprintf("%s: no real market price available, skipped", p.Symbol))
+				res.CloseErrors = append(res.CloseErrors, fmt.Sprintf("%s: no real market price available, skipped", symbol))
 				totalErrors++
 				continue
 			}
@@ -189,7 +197,7 @@ func (h *FlattenHandler) FlattenAll(c *gin.Context) {
 				// still safer than skipping the close entirely, since the
 				// quantity being closed comes directly from the broker, not
 				// from this app's own possibly-stale bookkeeping.
-				currentPositions = map[string]models.Position{p.Symbol: {Symbol: p.Symbol, Qty: p.Qty, AvgCost: p.AvgPrice}}
+				currentPositions = map[string]models.Position{symbol: {Symbol: symbol, Qty: p.Qty, AvgCost: p.AvgPrice}}
 			}
 
 			decision := risk.ValidateManual(risk.ManualRequest{
@@ -197,12 +205,12 @@ func (h *FlattenHandler) FlattenAll(c *gin.Context) {
 				RiskSettings:     loadRiskSettingsFor(targetUserID),
 				Portfolio:        portfolio,
 				CurrentPositions: currentPositions,
-				UniverseCandles:  candlesForRiskCheck(p.Symbol, currentPositions),
-				Symbol:           p.Symbol, Side: side, Qty: qty, Price: price,
+				UniverseCandles:  candlesForRiskCheck(symbol, currentPositions),
+				Symbol:           symbol, Side: side, Qty: qty, Price: price,
 			}, marketdata.NSESymbols)
 
 			if !decision.Approved {
-				res.CloseErrors = append(res.CloseErrors, fmt.Sprintf("%s: %s", p.Symbol, decision.Reason))
+				res.CloseErrors = append(res.CloseErrors, fmt.Sprintf("%s: %s", symbol, decision.Reason))
 				totalErrors++
 				continue
 			}
@@ -212,7 +220,7 @@ func (h *FlattenHandler) FlattenAll(c *gin.Context) {
 			// block ever flattening a genuinely NEW position opened in the
 			// same symbol on a later day -- the key would collide with
 			// today's already-used one forever.
-			idemKey := fmt.Sprintf("%s:flatten:%s:%s:%s", targetUserID, conn.ID, p.Symbol, time.Now().Format("2006-01-02"))
+			idemKey := fmt.Sprintf("%s:flatten:%s:%s:%s", targetUserID, conn.ID, symbol, time.Now().Format("2006-01-02"))
 
 			// Checked BEFORE calling the broker -- same reasoning as
 			// manual_trade.go's placeViaBroker: the ON CONFLICT clause below
@@ -229,24 +237,27 @@ func (h *FlattenHandler) FlattenAll(c *gin.Context) {
 				res.PositionsClosed++
 				totalClosed++
 				zap.L().Info("flatten: symbol already closed earlier in this run or a retried call, not re-closing",
-					zap.String("symbol", p.Symbol), zap.String("existing_order_id", existing.ID.String()))
+					zap.String("symbol", symbol), zap.String("existing_order_id", existing.ID.String()))
 				continue
 			}
 
+			// Symbol here is deliberately p.Symbol, not the internal Key --
+			// this is the one place in this loop that talks to the broker,
+			// and the broker only knows the real ticker.
 			orderReq := broker.OrderRequest{
 				Symbol: p.Symbol, Side: decision.FinalSide, Qty: decision.FinalQty,
 				OrderType: "market", Product: "DELIVERY",
 			}
 			result, err := b.PlaceOrder(ctx, session, orderReq)
 			if err != nil {
-				res.CloseErrors = append(res.CloseErrors, fmt.Sprintf("%s: %s", p.Symbol, err.Error()))
+				res.CloseErrors = append(res.CloseErrors, fmt.Sprintf("%s: %s", symbol, err.Error()))
 				totalErrors++
 				continue
 			}
 
 			order := models.Order{
 				ID: uuid.New(), UserID: targetUserID, Mode: "live",
-				Symbol: p.Symbol, Side: decision.FinalSide, OrderType: "market", Qty: decision.FinalQty,
+				Symbol: symbol, Side: decision.FinalSide, OrderType: "market", Qty: decision.FinalQty,
 				Status: result.Status, Reason: "admin flatten-all", RiskEval: riskEvalJSON(&decision),
 				BrokerConnectionID: &conn.ID, BrokerOrderID: result.BrokerOrderID, IdempotencyKey: idemKey,
 			}

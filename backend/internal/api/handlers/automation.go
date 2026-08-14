@@ -516,7 +516,18 @@ func (h *AutomationHandler) UpdateStatus(c *gin.Context) {
 
 	closed, closeErr := 0, error(nil)
 	if req.ClosePositions && req.Status != models.AutomationRunning {
-		closed, closeErr = closeAutomationPositions(c, auto)
+		// The kill switch means "stop everything, including getting out" --
+		// same rule StopSellAll enforces (see its own call to
+		// CheckKillSwitch) -- and closing THIS automation's positions is
+		// exactly the selling that rule exists to block. Only gates the
+		// liquidation, not the status change itself: pausing/stopping an
+		// automation without touching its positions is not a market action
+		// and stays allowed even with the kill switch on.
+		if blocked, reason := risk.CheckKillSwitch(loadRiskSettingsFor(userID)); blocked {
+			closeErr = fmt.Errorf("automation stopped, but positions were left open: %s", reason)
+		} else {
+			closed, closeErr = closeAutomationPositions(c, auto)
+		}
 	}
 
 	audit.Record(c, audit.Entry{
@@ -988,10 +999,21 @@ func (h *AutomationHandler) GetPnL(c *gin.Context) {
 	for s := range symbolSet {
 		symbols = append(symbols, s)
 	}
+	// livemarket.Svc only knows real tickers -- an asset-class sleeve's
+	// internal Key (e.g. "GILT") isn't one, only its FeedSymbol
+	// ("GILT5YBEES") is (see marketdata.ResolveFeedSymbol's doc comment).
+	// Quoted by FeedSymbol, then mapped back onto the Key every other field
+	// on this response uses, so callers never need to know the difference.
+	feedSymbols := make([]string, len(symbols))
+	for i, s := range symbols {
+		feedSymbols[i] = marketdata.ResolveFeedSymbol(s)
+	}
 	quotes := map[string]livemarket.Quote{}
 	if len(symbols) > 0 {
-		if q, err := livemarket.Svc.Quotes(c.Request.Context(), symbols); err == nil {
-			quotes = q
+		if q, err := livemarket.Svc.Quotes(c.Request.Context(), feedSymbols); err == nil {
+			for i, s := range symbols {
+				quotes[s] = q[feedSymbols[i]]
+			}
 		}
 		// A quote-fetch error is not fatal: positions still render, marked at
 		// cost (unrealized 0 for that leg) rather than failing the whole
@@ -1006,7 +1028,12 @@ func (h *AutomationHandler) GetPnL(c *gin.Context) {
 		var unrealized, deployed float64
 		for symbol, lot := range lots {
 			price := lot.AvgBuyPrice
-			if q, ok := quotes[symbol]; ok && q.Price > 0 {
+			// A synthetic quote (no real upstream price available right now)
+			// must not silently stand in for a real one here -- this number
+			// is presented to the user as this position's real unrealized
+			// P&L, not a chart-continuity placeholder. Held at cost instead,
+			// same as a missing quote just below.
+			if q, ok := quotes[symbol]; ok && q.Price > 0 && q.Source != "synthetic" {
 				price = q.Price
 			}
 			u := (price - lot.AvgBuyPrice) * lot.Qty
@@ -1100,6 +1127,17 @@ func (h *AutomationHandler) Sell(c *gin.Context) {
 	}
 
 	if blocked, reason := risk.CheckKillSwitch(loadRiskSettingsFor(userID)); blocked {
+		// Recorded even though nothing else about this request is validated
+		// yet -- CLAUDE.md's explainability rule ("every rejected order...
+		// should have a queryable reason attached") makes no exception for a
+		// rejection this early. Without this, a kill-switch-blocked sell left
+		// no trace anywhere queryable, unlike every other rejection path on
+		// this handler.
+		audit.Record(c, audit.Entry{
+			Action: audit.ActionAutomationSell, TargetType: "automation", TargetID: auto.ID.String(),
+			Summary: fmt.Sprintf("sell blocked: %s", reason),
+			After:   map[string]any{"symbol": req.Symbol, "qty": req.Qty, "blocked_by": "kill_switch"},
+		})
 		c.JSON(http.StatusForbidden, gin.H{"error": reason})
 		return
 	}
@@ -1177,7 +1215,15 @@ func (h *AutomationHandler) Sell(c *gin.Context) {
 		PnL:         pnl,
 		Explanation: `{"source":"manual_sell","reason":"User manually sold from this automation's holding"}`,
 	}
-	database.DB.Create(&trade)
+	// The fill already happened (ledger.ApplyFill above committed it) --
+	// there's nothing left to reject, but a failed insert here silently
+	// orphans this fill from the audit trail and from risk.HeldLots'
+	// reconstruction of this automation's own holdings. Logged loudly rather
+	// than swallowed so a real DB error here is at least visible.
+	if err := database.DB.Create(&trade).Error; err != nil {
+		zap.L().Error("failed to record Trade after a manual sell fill -- fill is real, this row is missing",
+			zap.String("order_id", order.ID.String()), zap.String("automation_id", auto.ID.String()), zap.Error(err))
+	}
 
 	if err := risk.CreditAutomationCapital(auto.ID, pnl); err != nil {
 		zap.L().Warn("failed to credit automation capital from realized P&L",

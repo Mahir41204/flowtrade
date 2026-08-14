@@ -1,4 +1,5 @@
 import type { Trade } from "@/lib/api/types";
+import { dateOnly } from "@/lib/format";
 
 /**
  * Which strategy produced a trade.
@@ -42,11 +43,13 @@ export interface DailyActivity {
  * and "many strategies each trading a little" are indistinguishable.
  *
  * `now` is injectable so tests don't depend on the wall clock. Comparison is
- * on the local calendar date, matching how each row's timestamp is rendered.
+ * on the IST calendar date (via dateOnly), not the viewer's own device
+ * timezone -- a plain toDateString() compares in local time, so "today"
+ * would silently shift for a user whose browser/OS clock isn't set to IST.
  */
 export function todaysActivity(trades: Trade[], now: Date = new Date()): DailyActivity {
-  const today = now.toDateString();
-  const todays = trades.filter((t) => new Date(t.executed_at).toDateString() === today);
+  const today = dateOnly(now);
+  const todays = trades.filter((t) => dateOnly(t.executed_at) === today);
 
   const grouped = new Map<string, StrategyActivity>();
   for (const t of todays) {

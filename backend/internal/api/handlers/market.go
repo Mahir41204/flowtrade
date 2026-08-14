@@ -15,6 +15,11 @@ import (
 
 type MarketHandler struct{}
 
+// validSymbols also accepts an asset-class Key (e.g. "GILT") alongside
+// ordinary NSESymbols tickers -- a held position in one of these is real and
+// this app's own users can legitimately ask to see its price/chart, even
+// though (unlike GOLDBEES/SILVERBEES) it isn't independently watchlistable
+// or searchable (GetSymbols/marketApi.symbols still lists NSESymbols only).
 func validSymbols(raw []string) ([]string, []string) {
 	var valid, invalid []string
 	for _, s := range raw {
@@ -22,7 +27,7 @@ func validSymbols(raw []string) ([]string, []string) {
 		if s == "" {
 			continue
 		}
-		if _, ok := marketdata.SymbolMap[s]; ok {
+		if _, ok := marketdata.SymbolMap[s]; ok || marketdata.IsAssetKey(s) {
 			valid = append(valid, s)
 		} else {
 			invalid = append(invalid, s)
@@ -55,12 +60,18 @@ func (h *MarketHandler) GetQuote(c *gin.Context) {
 		return
 	}
 
-	quotes, err := livemarket.Svc.Quotes(c.Request.Context(), valid)
+	// livemarket.Svc only knows real tickers -- resolve an asset-class Key to
+	// its FeedSymbol before asking (see marketdata.ResolveFeedSymbol), then
+	// present the result back under the Key the caller actually asked for.
+	feedSymbol := marketdata.ResolveFeedSymbol(valid[0])
+	quotes, err := livemarket.Svc.Quotes(c.Request.Context(), []string{feedSymbol})
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to fetch quote"})
 		return
 	}
-	c.JSON(http.StatusOK, quotes[valid[0]])
+	quote := quotes[feedSymbol]
+	quote.Symbol = valid[0]
+	c.JSON(http.StatusOK, quote)
 }
 
 // GetQuotes handles GET /api/market/quotes?symbols=RELIANCE,TCS,INFY
@@ -75,10 +86,22 @@ func (h *MarketHandler) GetQuotes(c *gin.Context) {
 		valid = valid[:30]
 	}
 
-	quotes, err := livemarket.Svc.Quotes(c.Request.Context(), valid)
+	// Same FeedSymbol resolution as GetQuote above, batched: ask upstream by
+	// real ticker, key the response back by the symbol each caller asked for.
+	feedSymbols := make([]string, len(valid))
+	for i, s := range valid {
+		feedSymbols[i] = marketdata.ResolveFeedSymbol(s)
+	}
+	fetched, err := livemarket.Svc.Quotes(c.Request.Context(), feedSymbols)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to fetch quotes"})
 		return
+	}
+	quotes := make(map[string]livemarket.Quote, len(valid))
+	for i, s := range valid {
+		q := fetched[feedSymbols[i]]
+		q.Symbol = s
+		quotes[s] = q
 	}
 	c.JSON(http.StatusOK, quotes)
 }
@@ -124,7 +147,9 @@ func (h *MarketHandler) GetCandles(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "unknown symbol", "symbol": invalid})
 		return
 	}
-	symbol := valid[0]
+	// Stored bars and the live-fetch fallback below both key by the real
+	// ticker, never an asset-class Key -- see marketdata.ResolveFeedSymbol.
+	symbol := marketdata.ResolveFeedSymbol(valid[0])
 
 	interval := c.DefaultQuery("interval", "1min")
 	if !intradayIntervals[interval] && interval != "1day" && interval != "all" && !resampledIntervals[interval] {

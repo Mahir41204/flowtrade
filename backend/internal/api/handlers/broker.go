@@ -106,20 +106,24 @@ func (h *BrokerHandler) Connect(c *gin.Context) {
 
 	var cred *models.BrokerCredential
 
-	// Every other broker code still gets the pre-existing instant
-	// "connected" UX -- see stub.go: their adapter is a placeholder, and
-	// the frontend labels this section "Simulated brokers" up front (see
+	// Every remaining STUB broker code still gets the pre-existing instant
+	// "connected" UX -- see stub.go: their adapter really is a placeholder,
+	// and the frontend labels this section "Simulated brokers" up front (see
 	// routes/_authenticated/app/brokers.tsx's page subtitle), so this is a
 	// disclosed practice/testing affordance, not a fake success. What
 	// actually needs guarding is the "live" mode deploy gate accepting one
 	// of these as if it could place a real order -- see automation.go's
-	// Create, which now checks broker.IsStub before letting "live" mode
-	// through. Motilal Oswal is the one broker with a real adapter: this
-	// actually logs into MO here, so bad credentials surface immediately
-	// instead of a connection that silently can't fetch anything later.
-	// This is Model B (opt-in, password on file) -- the default
-	// hosted-login path (Model A) never reaches this handler at all, see
-	// HostedLoginURL/CompleteHostedLogin below.
+	// Create, which checks broker.IsStub before letting "live" mode through.
+	//
+	// A broker with a REAL, non-stub adapter that reaches this branch is a
+	// different case entirely: Upstox has one (internal/broker/upstox), but
+	// connects through its own OAuth flow (HostedLoginURL/CompleteHostedLogin
+	// below), never a password submitted here. Letting it fall through to
+	// the generic "connected" branch below would create a row with a
+	// "connected" status and no real session or credential behind it at
+	// all -- and because it's non-stub, that fake connection would then pass
+	// broker.IsStub's live-deploy gate as if it were genuinely authenticated.
+	// Rejected here instead, before any row is created.
 	if req.Broker == "motilal_oswal" {
 		conn.AuthMode = "direct"
 
@@ -154,6 +158,11 @@ func (h *BrokerHandler) Connect(c *gin.Context) {
 				cred = encCred
 			}
 		}
+	} else if b, ok := broker.Get(req.Broker); ok && !broker.IsStub(b) {
+		c.JSON(http.StatusBadRequest, gin.H{
+			"error": brokerDisplayNames[req.Broker] + " connects through its own sign-in flow, not this form -- use the \"Connect\" button on its card in the Brokers page.",
+		})
+		return
 	}
 
 	finalizeBrokerConnect(c, conn, cred, brokerDisplayNames[req.Broker])

@@ -187,6 +187,16 @@ function Trades() {
             <p className="mt-1 text-xs text-muted-foreground">
               Profit minus loss, across {closingTrades} closing trade
               {closingTrades === 1 ? "" : "s"}
+              {modeFilter !== "all" ? ` (${modeFilter} only)` : ""}
+              {hasMore
+                ? // This is the currently loaded/filtered page, not necessarily
+                  // every trade you've ever made -- without this, it silently
+                  // disagrees with Analytics' all-time, paper-only total the
+                  // moment trade count exceeds this page's limit, and there's
+                  // no other signal on screen that the two numbers even answer
+                  // different questions.
+                  `, most recent ${limit.toLocaleString("en-IN")} loaded -- not your full history (see Analytics for an all-time total)`
+                : ""}
             </p>
           </div>
         </div>

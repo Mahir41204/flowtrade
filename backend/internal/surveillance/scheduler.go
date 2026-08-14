@@ -43,11 +43,11 @@ func (s *Scheduler) Start() {
 	s.quit = make(chan struct{})
 
 	go func() {
-		s.sweep()
+		s.safeSweep()
 		for {
 			select {
 			case <-s.ticker.C:
-				s.sweep()
+				s.safeSweep()
 			case <-s.quit:
 				s.ticker.Stop()
 				return
@@ -55,6 +55,18 @@ func (s *Scheduler) Start() {
 		}
 	}()
 	s.logger.Info("Suspicious activity scheduler started", zap.Duration("interval", checkInterval))
+}
+
+// safeSweep recovers a panic from one sweep rather than crashing the whole
+// process -- an unhandled panic in ANY goroutine terminates the entire Go
+// program, not just this scheduler.
+func (s *Scheduler) safeSweep() {
+	defer func() {
+		if r := recover(); r != nil {
+			s.logger.Error("surveillance sweep panicked, recovered", zap.Any("panic", r), zap.Stack("stack"))
+		}
+	}()
+	s.sweep()
 }
 
 func (s *Scheduler) Stop() {

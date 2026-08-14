@@ -19,6 +19,7 @@ package ratelimit
 import (
 	"database/sql"
 	"errors"
+	"fmt"
 	"time"
 
 	"gorm.io/gorm"
@@ -176,9 +177,19 @@ func StartCleanup(db *gorm.DB, interval, olderThan time.Duration, onError func(e
 		for {
 			select {
 			case <-ticker.C:
-				if err := CleanupExpired(db, olderThan); err != nil && onError != nil {
-					onError(err)
-				}
+				// Recovered rather than left to crash the whole process -- an
+				// unhandled panic in ANY goroutine terminates the entire Go
+				// program, not just this cleanup loop.
+				func() {
+					defer func() {
+						if r := recover(); r != nil && onError != nil {
+							onError(fmt.Errorf("ratelimit cleanup panicked, recovered: %v", r))
+						}
+					}()
+					if err := CleanupExpired(db, olderThan); err != nil && onError != nil {
+						onError(err)
+					}
+				}()
 			case <-done:
 				return
 			}

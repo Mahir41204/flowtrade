@@ -88,11 +88,49 @@ func AssetFeedSymbols() []string {
 
 var AssetClassMap map[string]AssetClass
 
+// FeedSymbolToKey reverses AssetClassMap: real NSE ticker -> internal Key.
+// Only needed for the two asset classes whose Key differs from its
+// FeedSymbol (GILT -> GILT5YBEES, GLOBALEQ -> MON100) -- for the other four
+// it's the identity, same as ResolveFeedSymbol/KeyForFeedSymbol below.
+var FeedSymbolToKey map[string]string
+
 func init() {
 	AssetClassMap = make(map[string]AssetClass)
+	FeedSymbolToKey = make(map[string]string, len(AssetClasses))
 	for _, a := range AssetClasses {
 		AssetClassMap[a.Key] = a
+		if a.FeedSymbol != "" {
+			FeedSymbolToKey[a.FeedSymbol] = a.Key
+		}
 	}
+}
+
+// ResolveFeedSymbol translates an internal asset-class Key into the real,
+// broker/feed-resolvable NSE ticker it's backed by (e.g. "GILT" ->
+// "GILT5YBEES"). Anything that isn't an asset-class key -- an ordinary stock
+// ticker -- passes through unchanged. Use this at every boundary that hands a
+// symbol to something outside this app's own bookkeeping: a broker order, a
+// live quote/candle fetch. Everything INSIDE this app's own bookkeeping
+// (positions, trades, risk, strategy targets) must keep using the Key, never
+// this -- see AssetClass's own doc comment for why Key stays stable.
+func ResolveFeedSymbol(symbol string) string {
+	if a, ok := AssetClassMap[symbol]; ok && a.FeedSymbol != "" {
+		return a.FeedSymbol
+	}
+	return symbol
+}
+
+// KeyForFeedSymbol reverses ResolveFeedSymbol: given a real ticker a broker
+// or feed handed back (e.g. in a Positions() response or a stored bar's
+// symbol), returns the internal Key this app's own records use for it (e.g.
+// "GILT5YBEES" -> "GILT"). Anything not a known asset-class FeedSymbol passes
+// through unchanged. Use this whenever matching externally-reported data
+// (broker positions/holdings) back against locally-stored symbols.
+func KeyForFeedSymbol(feedSymbol string) string {
+	if k, ok := FeedSymbolToKey[feedSymbol]; ok {
+		return k
+	}
+	return feedSymbol
 }
 
 // IsAssetKey reports whether a symbol string refers to one of the synthetic

@@ -10,7 +10,7 @@ import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { LivePriceSpark, LivePriceChart } from "@/components/rf/charts-lazy";
-import { pct } from "@/lib/format";
+import { pct, price } from "@/lib/format";
 import { Search, Star, Trash2, Radio } from "lucide-react";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
@@ -185,7 +185,7 @@ function Watchlist() {
                               key={q ? q.price.toFixed(2) : "—"}
                               className="value-flash -mx-1 num px-1 font-medium"
                             >
-                              {q ? `₹${q.price.toFixed(2)}` : "—"}
+                              {q ? price(q.price) : "—"}
                             </p>
                             {q && (
                               <p
@@ -220,23 +220,23 @@ function Watchlist() {
                                   <span>
                                     Open{" "}
                                     <span className="num text-foreground">
-                                      ₹{q.open.toFixed(2)}
+                                      {price(q.open)}
                                     </span>
                                   </span>
                                   <span>
                                     High{" "}
                                     <span className="num text-foreground">
-                                      ₹{q.high.toFixed(2)}
+                                      {price(q.high)}
                                     </span>
                                   </span>
                                   <span>
                                     Low{" "}
-                                    <span className="num text-foreground">₹{q.low.toFixed(2)}</span>
+                                    <span className="num text-foreground">{price(q.low)}</span>
                                   </span>
                                   <span>
                                     Prev close{" "}
                                     <span className="num text-foreground">
-                                      ₹{q.previous_close.toFixed(2)}
+                                      {price(q.previous_close)}
                                     </span>
                                   </span>
                                   <span

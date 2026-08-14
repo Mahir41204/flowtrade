@@ -18,7 +18,7 @@ import {
   DialogFooter,
 } from "@/components/ui/dialog";
 import { SIMULATED_BROKERS, brokerFor, type BrokerKind } from "@/lib/providers/broker/simulated";
-import { relTime } from "@/lib/format";
+import { relTime, price } from "@/lib/format";
 import { CheckCircle2, XCircle, Plug, Trash2, LineChart, RefreshCw, FlaskConical } from "lucide-react";
 import { toast } from "sonner";
 
@@ -553,15 +553,15 @@ function MotilalAccountPanel({ connectionId }: { connectionId: string }) {
         <div className="grid grid-cols-3 gap-2 text-xs">
           <div>
             <p className="text-muted-foreground">Available cash</p>
-            <p className="num font-medium">₹{data.balance.available_cash.toFixed(2)}</p>
+            <p className="num font-medium">{price(data.balance.available_cash)}</p>
           </div>
           <div>
             <p className="text-muted-foreground">Margin used</p>
-            <p className="num font-medium">₹{data.balance.margin_used.toFixed(2)}</p>
+            <p className="num font-medium">{price(data.balance.margin_used)}</p>
           </div>
           <div>
             <p className="text-muted-foreground">Total</p>
-            <p className="num font-medium">₹{data.balance.total.toFixed(2)}</p>
+            <p className="num font-medium">{price(data.balance.total)}</p>
           </div>
         </div>
       )}
@@ -578,7 +578,7 @@ function MotilalAccountPanel({ connectionId }: { connectionId: string }) {
                   {p.symbol} · {p.product}
                 </span>
                 <span className="num">
-                  {p.qty} @ ₹{p.avg_price.toFixed(2)} (LTP ₹{p.ltp.toFixed(2)})
+                  {p.qty} @ {price(p.avg_price)} (LTP {price(p.ltp)})
                 </span>
               </li>
             ))}
@@ -596,7 +596,7 @@ function MotilalAccountPanel({ connectionId }: { connectionId: string }) {
               <li key={h.symbol} className="flex justify-between">
                 <span>{h.symbol}</span>
                 <span className="num">
-                  {h.qty} @ ₹{h.avg_price.toFixed(2)} (LTP ₹{h.ltp.toFixed(2)})
+                  {h.qty} @ {price(h.avg_price)} (LTP {price(h.ltp)})
                 </span>
               </li>
             ))}

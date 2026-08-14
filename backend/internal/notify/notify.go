@@ -78,7 +78,18 @@ var dispatchQueue = func() chan models.Notification {
 	for i := 0; i < dispatchWorkers; i++ {
 		go func() {
 			for n := range q {
-				alerts.Dispatch(n)
+				// Recovered rather than left to crash the whole process -- an
+				// unhandled panic in ANY goroutine terminates the entire Go
+				// program, not just this one dispatch worker.
+				func(n models.Notification) {
+					defer func() {
+						if r := recover(); r != nil {
+							zap.L().Error("notify: dispatch panicked, recovered",
+								zap.Any("panic", r), zap.String("kind", n.Kind), zap.String("user_id", n.UserID.String()))
+						}
+					}()
+					alerts.Dispatch(n)
+				}(n)
 			}
 		}()
 	}

@@ -6,7 +6,7 @@ import type { AdminUserSummary } from "@/lib/api/types";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Side } from "@/components/rf/badges";
-import { relTime, inr } from "@/lib/format";
+import { relTime, inr, price } from "@/lib/format";
 import { Flame, Pause, Play, Search } from "lucide-react";
 import { toast } from "sonner";
 
@@ -452,7 +452,7 @@ export function CustomersTab({
                         <Side side={t.side} /> {t.symbol}
                       </span>
                       <span className="text-xs text-muted-foreground">
-                        {Number(t.qty)} @ ₹{Number(t.price).toFixed(2)}
+                        {Number(t.qty)} @ {price(Number(t.price))}
                       </span>
                     </li>
                   ))}

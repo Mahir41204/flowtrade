@@ -64,6 +64,10 @@ func findOrderByIdemKey(userID uuid.UUID, key string) (models.Order, bool) {
 // No real price means no order -- see engine.tradeablePrice for the same
 // rule on the automated path.
 func executionPrice(symbol string) (price float64, ok bool) {
+	// Stored bars are keyed by the real ticker, never an asset-class Key
+	// ("GILT") -- see marketdata.ResolveFeedSymbol's doc comment. A no-op
+	// for every ordinary stock symbol.
+	symbol = marketdata.ResolveFeedSymbol(symbol)
 	best := 0.0
 	var bestTS time.Time
 
@@ -326,7 +330,14 @@ func placePaper(c *gin.Context, userID uuid.UUID, req PlaceManualTradeRequest, i
 		PnL:         fill.RealizedPnL,
 		Explanation: `{"source":"manual","reason":"Manual order, risk-checked"}`,
 	}
-	database.DB.Create(&trade)
+	// The fill already happened (ledger.ApplyFill above committed it) --
+	// there's nothing left to reject, but a failed insert here silently
+	// orphans this fill from the audit trail. Logged loudly rather than
+	// swallowed so a real DB error here is at least visible.
+	if err := database.DB.Create(&trade).Error; err != nil {
+		zap.L().Error("failed to record Trade after a manual fill -- fill is real, this row is missing",
+			zap.String("order_id", order.ID.String()), zap.Error(err))
+	}
 
 	title := "Bought"
 	if req.Side == "sell" {
@@ -399,7 +410,10 @@ func candlesForRiskCheck(symbol string, positions map[string]models.Position) ma
 
 	out := make(map[string][]marketdata.Candle, len(wanted))
 	for sym := range wanted {
-		bars, err := marketfeed.LoadBars(sym, "1day", 300)
+		// Loaded by real ticker, stored back under sym (the internal Key) so
+		// this map stays keyed the same way CurrentPositions/Symbol already
+		// are -- see marketdata.ResolveFeedSymbol's doc comment.
+		bars, err := marketfeed.LoadBars(marketdata.ResolveFeedSymbol(sym), "1day", 300)
 		if err != nil || len(bars) == 0 {
 			continue
 		}

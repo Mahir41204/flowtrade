@@ -8,7 +8,7 @@ import { PageBody, PageHeader, Section } from "@/components/rf/primitives";
 import { Input } from "@/components/ui/input";
 import { NIFTY50_INDEX_SYMBOL, isNifty50Index } from "@/lib/nifty50";
 import { TradingChart } from "@/components/rf/trading-chart";
-import { pct } from "@/lib/format";
+import { pct, price as formatPrice } from "@/lib/format";
 import { Search, Radio } from "lucide-react";
 import { cn } from "@/lib/utils";
 
@@ -86,7 +86,7 @@ function Charts() {
                       key={quote ? price.toFixed(2) : "--"}
                       className="value-flash -mx-1 mt-1 num px-1 text-3xl font-semibold"
                     >
-                      {quote ? `₹${price.toFixed(2)}` : "--"}
+                      {quote ? formatPrice(price) : "--"}
                     </p>
                   )}
                   {quote && (

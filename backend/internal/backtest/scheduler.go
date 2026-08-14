@@ -49,11 +49,11 @@ func (s *Scheduler) Start() {
 	s.quit = make(chan struct{})
 
 	go func() {
-		s.sweepIfDue(time.Now())
+		s.safeSweepIfDue(time.Now())
 		for {
 			select {
 			case <-s.ticker.C:
-				s.sweepIfDue(time.Now())
+				s.safeSweepIfDue(time.Now())
 			case <-s.quit:
 				s.ticker.Stop()
 				return
@@ -83,6 +83,18 @@ func (s *Scheduler) Stop() {
 // BacktestRun itself (triggered_by='scheduled') rather than a separate
 // marker table, so a process restart can neither duplicate nor skip a day's
 // run.
+// safeSweepIfDue recovers a panic from one sweep rather than crashing the
+// whole process -- an unhandled panic in ANY goroutine terminates the entire
+// Go program, not just this scheduler.
+func (s *Scheduler) safeSweepIfDue(now time.Time) {
+	defer func() {
+		if r := recover(); r != nil {
+			s.logger.Error("backtest sweep panicked, recovered", zap.Any("panic", r), zap.Stack("stack"))
+		}
+	}()
+	s.sweepIfDue(now)
+}
+
 func (s *Scheduler) sweepIfDue(now time.Time) {
 	local := now.In(ist)
 	if local.Hour() < dailyRunHourIST {

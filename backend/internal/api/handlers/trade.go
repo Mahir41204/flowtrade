@@ -3,6 +3,7 @@ package handlers
 import (
 	"flowtrade/internal/database"
 	"flowtrade/internal/models"
+	"flowtrade/internal/risk"
 	"math"
 	"net/http"
 	"strconv"
@@ -110,7 +111,13 @@ func (h *TradeHandler) GetStats(c *gin.Context) {
 		// all?" check and rendered a bar chart full of invisible zero-height
 		// bars instead of the "no realized trades yet" empty state.
 		if t.Side == "sell" {
-			key := t.ExecutedAt.Format("2006-01")
+			// ExecutedAt is stored UTC; bucketed by IST calendar month, not
+			// UTC, or a sell between 18:30-23:59 UTC (00:00-05:29 IST) gets
+			// filed under the wrong month whenever that crosses an IST month
+			// boundary. Same rule risk.StartOfTradingDay exists to give every
+			// caller that needs "today"/"this month" the way the risk engine
+			// already does -- see that function's own doc comment.
+			key := risk.StartOfTradingDay(t.ExecutedAt).Format("2006-01")
 			monthlyPnl[key] += t.PnL
 			if !seenMonth[key] {
 				seenMonth[key] = true

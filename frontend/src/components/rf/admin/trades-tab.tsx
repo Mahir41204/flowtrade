@@ -1,5 +1,5 @@
 import type { Trade } from "@/lib/api/types";
-import { relTime } from "@/lib/format";
+import { relTime, price } from "@/lib/format";
 import { Side, PnL } from "@/components/rf/badges";
 
 export function TradesTab({ trades }: { trades: Trade[] | undefined }) {
@@ -23,7 +23,7 @@ export function TradesTab({ trades }: { trades: Trade[] | undefined }) {
               <Side side={t.side} />
             </td>
             <td className="num p-4 text-right">{Number(t.qty)}</td>
-            <td className="num p-4 text-right">₹{Number(t.price).toFixed(2)}</td>
+            <td className="num p-4 text-right">{price(Number(t.price))}</td>
             <td className="p-4 text-right">
               <PnL value={Number(t.pnl)} />
             </td>

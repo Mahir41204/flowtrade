@@ -18,7 +18,7 @@ import { useMarketOpen } from "@/lib/use-market-status";
 import { PageHeader, PageBody, StatCard, Section, Empty } from "@/components/rf/primitives";
 import { Side, PnL } from "@/components/rf/badges";
 import { Skeleton } from "@/components/ui/skeleton";
-import { inr, pct, relTime, dateTime, IST_TIME_ZONE } from "@/lib/format";
+import { inr, pct, relTime, dateTime, dateOnly, price, IST_TIME_ZONE } from "@/lib/format";
 import {
   AreaChart,
   Area,
@@ -364,9 +364,16 @@ function Dashboard() {
   // Unrealized (mark-to-market) swing isn't included -- Trade.pnl is only
   // populated on a closing (sell) trade, matching how the rest of the app
   // reports P/L (see paper.tsx, trades.tsx).
-  const todayStr = new Date().toDateString();
+  //
+  // "Today" means the IST trading day, not the viewer's own device
+  // timezone -- toDateString() compares in local time, so a user whose
+  // browser/OS clock isn't set to IST would see trades near midnight IST
+  // silently included or excluded. dateOnly() pins IST the same way every
+  // other absolute-time display in this app already does (see its own doc
+  // comment in lib/format.ts).
+  const todayStr = dateOnly(new Date());
   const pnlToday = (todaysTrades.data ?? [])
-    .filter((t) => new Date(t.executed_at).toDateString() === todayStr)
+    .filter((t) => dateOnly(t.executed_at) === todayStr)
     .reduce((sum, t) => sum + Number(t.pnl), 0);
 
   // allocation by sector, using the same live prices as totalValue above
@@ -783,7 +790,7 @@ function Dashboard() {
                       )}
                     </div>
                     <p className="num mt-1 text-lg font-semibold">
-                      {q ? `₹${q.price.toFixed(2)}` : "—"}
+                      {q ? price(q.price) : "—"}
                     </p>
                     {q && (
                       <p

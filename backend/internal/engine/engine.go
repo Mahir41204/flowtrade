@@ -34,11 +34,11 @@ func (s *SimulationRuntime) Start() {
 	s.quit = make(chan struct{})
 
 	go func() {
-		s.tick()
+		s.safeTick()
 		for {
 			select {
 			case <-s.ticker.C:
-				s.tick()
+				s.safeTick()
 			case <-s.quit:
 				s.ticker.Stop()
 				return
@@ -46,6 +46,21 @@ func (s *SimulationRuntime) Start() {
 		}
 	}()
 	s.logger.Info("Simulation runtime started")
+}
+
+// safeTick recovers a panic from one tick rather than leaving it to crash the
+// whole process -- an unhandled panic in ANY goroutine terminates the entire
+// Go program, not just this loop, and this runs every self-registered
+// strategy (StrategyRegistry) unattended, for every user, every 8 seconds. A
+// bad tick should cost one bad tick, not every user's API access and every
+// other automation's trading along with it.
+func (s *SimulationRuntime) safeTick() {
+	defer func() {
+		if r := recover(); r != nil {
+			s.logger.Error("simulation tick panicked, recovered", zap.Any("panic", r), zap.Stack("stack"))
+		}
+	}()
+	s.tick()
 }
 
 func (s *SimulationRuntime) Stop() {
@@ -98,8 +113,15 @@ const minCandlesForSignal = 200
 // since those keys are load-bearing for PermanentPortfolio's fixed weights
 // -- an empty slice there would silently zero out a leg of the portfolio
 // rather than make the strategy abstain.
-func buildUniverseCandles() map[string][]marketdata.Candle {
+// buildUniverseCandles also reports which keys in the returned map were
+// filled with GetAssetCandles' fabricated series rather than real stored
+// bars -- see the asset-class loop below. referencePrice and priceLookup
+// both need this: a candle series a strategy may use to compute a SIGNAL off
+// of is not automatically a price that may SIZE OR FILL an order or mark a
+// paper position's real P&L, and only the caller here knows which is which.
+func buildUniverseCandles() (map[string][]marketdata.Candle, map[string]bool) {
 	out := make(map[string][]marketdata.Candle, len(marketdata.NSESymbols)+len(marketdata.AssetClasses))
+	synthetic := make(map[string]bool)
 
 	var thin int
 	for _, sym := range marketdata.NSESymbols {
@@ -144,6 +166,7 @@ func buildUniverseCandles() map[string][]marketdata.Candle {
 				zap.String("asset", a.Key), zap.String("feed_symbol", a.FeedSymbol),
 				zap.Int("bars", len(bars)))
 			out[a.Key] = marketdata.GetAssetCandles(a.Key, 400, dayMs)
+			synthetic[a.Key] = true
 			continue
 		}
 		out[a.Key] = candlesFromBars(bars)
@@ -171,7 +194,7 @@ func buildUniverseCandles() map[string][]marketdata.Candle {
 		}
 		out[r.Key] = candlesFromBars(bars)
 	}
-	return out
+	return out, synthetic
 }
 
 // PriceSourceStoredBar / PriceSourceSynthetic name where a fill price came
@@ -204,22 +227,44 @@ const (
 // synthetic GBM generator and a fill booked against it has a fabricated
 // price. Reports which happened so callers can refuse to trade on it -- see
 // tradeablePrice.
-func referencePrice(candles []marketdata.Candle, symbol string, now time.Time) (price float64, source string, barTS *time.Time) {
+//
+// candlesAreSynthetic must be true when `candles` itself came from
+// buildUniverseCandles' thin-history fallback (marketdata.GetAssetCandles),
+// not real stored bars -- see that function's synthetic return value. Without
+// this, the branch below that trusts candles[n-1].Close as a real daily close
+// would just as happily trust a fabricated one and label it
+// PriceSourceStoredBar, which is exactly the label tradeablePrice treats as
+// safe to size a real order against. The real-intraday-bar check just below
+// is tried regardless -- a genuinely fresh intraday print is strictly better
+// than either a synthetic OR a real-but-stale daily close, so a thin-history
+// asset class with a working live feed still prices off the real feed, not
+// off its own signal-only synthetic filler.
+func referencePrice(candles []marketdata.Candle, symbol string, now time.Time, candlesAreSynthetic bool) (price float64, source string, barTS *time.Time) {
 	var dailyTS time.Time
-	if n := len(candles); n > 0 {
-		dailyTS = time.UnixMilli(candles[n-1].Ts).UTC()
+	if !candlesAreSynthetic {
+		if n := len(candles); n > 0 {
+			dailyTS = time.UnixMilli(candles[n-1].Ts).UTC()
+		}
 	}
 
-	if bars, err := marketfeed.LoadBars(symbol, intradayBarInterval, 1); err == nil && len(bars) > 0 {
+	// The broker/feed only ever stores bars under the real ticker (e.g.
+	// "GILT5YBEES"), never this app's internal asset-class Key ("GILT") --
+	// see marketdata.ResolveFeedSymbol's doc comment. Without this, this
+	// check can never find an intraday bar for the two asset classes whose
+	// Key differs from their FeedSymbol, and always falls through to the
+	// (possibly synthetic) daily candle below.
+	if bars, err := marketfeed.LoadBars(marketdata.ResolveFeedSymbol(symbol), intradayBarInterval, 1); err == nil && len(bars) > 0 {
 		if bar := bars[len(bars)-1]; bar.Close > 0 && bar.TS.After(dailyTS) {
 			ts := bar.TS
 			return bar.Close, PriceSourceStoredBar, &ts
 		}
 	}
 
-	if n := len(candles); n > 0 {
-		last := candles[n-1]
-		return last.Close, PriceSourceStoredBar, &dailyTS
+	if !candlesAreSynthetic {
+		if n := len(candles); n > 0 {
+			last := candles[n-1]
+			return last.Close, PriceSourceStoredBar, &dailyTS
+		}
 	}
 	return marketdata.PriceAtAny(symbol, now.UnixMilli()), PriceSourceSynthetic, nil
 }
@@ -241,8 +286,18 @@ func tradeablePrice(price float64, source string) bool {
 // priceLookup builds the symbol->price function the ledger and the risk
 // engine's mark-to-market paths need, backed by the candles already loaded
 // for this tick so it costs no extra queries.
-func priceLookup(universeCandles map[string][]marketdata.Candle) func(string) float64 {
+//
+// Returns 0 -- "no real price known" -- for anything buildUniverseCandles
+// marked synthetic, same as a symbol missing from universeCandles entirely.
+// ledger.revalue already treats 0 as "hold at cost" rather than marking to a
+// fabricated number, and risk.CheckAndUpdateSuspension's drawdown calc reads
+// this same function -- neither a paper account's equity curve nor its
+// auto-suspension decision should be driven by a seeded random walk.
+func priceLookup(universeCandles map[string][]marketdata.Candle, synthetic map[string]bool) func(string) float64 {
 	return func(symbol string) float64 {
+		if synthetic[symbol] {
+			return 0
+		}
 		candles, ok := universeCandles[symbol]
 		if !ok || len(candles) == 0 {
 			return 0
@@ -404,9 +459,9 @@ func (s *SimulationRuntime) tick() {
 		return
 	}
 
-	universeCandles := buildUniverseCandles()
+	universeCandles, syntheticCandles := buildUniverseCandles()
 	now := time.Now()
-	priceOf := priceLookup(universeCandles)
+	priceOf := priceLookup(universeCandles, syntheticCandles)
 
 	// Per-timeframe candle sets are resampled from universeCandles lazily,
 	// at most once per (timeframe, customDays) pair actually in use THIS
@@ -640,7 +695,7 @@ func (s *SimulationRuntime) tick() {
 			decision := risk.Validate(req, marketdata.NSESymbols)
 
 			symbolCandles := universeCandles[target.Symbol]
-			price, priceSource, barTS := referencePrice(symbolCandles, target.Symbol, now)
+			price, priceSource, barTS := referencePrice(symbolCandles, target.Symbol, now, syntheticCandles[target.Symbol])
 
 			journal := models.StrategyDecision{
 				ID: uuid.New(), UserID: auto.UserID, AutomationID: auto.ID,

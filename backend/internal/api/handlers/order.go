@@ -3,8 +3,10 @@ package handlers
 import (
 	"flowtrade/internal/broker"
 	"flowtrade/internal/database"
+	"flowtrade/internal/marketdata"
 	"flowtrade/internal/models"
 	"flowtrade/internal/notify"
+	"flowtrade/internal/risk"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -12,6 +14,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
+	"go.uber.org/zap"
 )
 
 // (imports above are shared with the resting-order cancel path below)
@@ -198,6 +201,49 @@ func (h *OrderHandler) ModifyOrder(c *gin.Context) {
 		return
 	}
 
+	// A modified qty/price is itself a candidate order and must clear the
+	// same Risk Engine gate a brand-new one would -- CLAUDE.md's "every
+	// candidate order passes through the Risk Engine before it can reach a
+	// broker" makes no exception for changing one already resting. Without
+	// this, a 1-share stop could be PATCHed to any size at any price with
+	// only the ">0" check above, bypassing the kill switch, the
+	// exposure/correlation caps, and the whole-share rule in one step.
+	// Mirrors placeViaBroker's pattern: broker-reported state, not the local
+	// paper book, since that's what this change will actually consume.
+	livePortfolio, livePositions, err := brokerRiskState(c, b, conn)
+	if err != nil {
+		zap.L().Warn("order: broker risk state read failed for modify", zap.String("broker", conn.Broker), zap.Error(err))
+		c.JSON(http.StatusBadGateway, gin.H{"error": "Couldn't read your account from " + brokerDisplayNames[conn.Broker] + " to risk-check this change"})
+		return
+	}
+
+	refPrice, hasPrice := 0.0, false
+	switch {
+	case newLimitPrice != nil:
+		refPrice, hasPrice = *newLimitPrice, true
+	case newStopPrice != nil:
+		refPrice, hasPrice = *newStopPrice, true
+	default:
+		refPrice, hasPrice = executionPrice(order.Symbol)
+	}
+	if !hasPrice {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "No real market price for " + order.Symbol + " right now, so this change can't be risk-checked"})
+		return
+	}
+
+	decision := risk.ValidateManual(risk.ManualRequest{
+		UserID: userID, Mode: "live",
+		RiskSettings:     loadRiskSettingsFor(userID),
+		Portfolio:        livePortfolio,
+		CurrentPositions: livePositions,
+		UniverseCandles:  candlesForRiskCheck(order.Symbol, livePositions),
+		Symbol:           order.Symbol, Side: order.Side, Qty: newQty, Price: refPrice,
+	}, marketdata.NSESymbols)
+	if !decision.Approved {
+		c.JSON(http.StatusUnprocessableEntity, gin.H{"error": decision.Reason})
+		return
+	}
+
 	orderReq := broker.OrderRequest{
 		Symbol: order.Symbol, Side: order.Side, Qty: newQty, OrderType: order.OrderType,
 		Product: "DELIVERY", AlgoID: order.AlgoID,
@@ -225,6 +271,7 @@ func (h *OrderHandler) ModifyOrder(c *gin.Context) {
 	order.BrokerOrderID = result.BrokerOrderID
 	order.Status = result.Status
 	order.Reason = ""
+	order.RiskEval = riskEvalJSON(&decision)
 	if err := database.DB.Save(&order).Error; err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "modified at the broker but failed to save locally -- check Reconciliation"})
 		return

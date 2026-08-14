@@ -6,6 +6,7 @@ import (
 	"flowtrade/internal/config"
 	"flowtrade/internal/database"
 	"flowtrade/internal/livemarket"
+	"flowtrade/internal/marketdata"
 	"flowtrade/internal/models"
 	"flowtrade/internal/notify"
 	"flowtrade/internal/risk"
@@ -164,10 +165,18 @@ func (h *AdminHandler) GetStrategyPnL(c *gin.Context) {
 	for s := range symbolSet {
 		symbols = append(symbols, s)
 	}
+	// See automation.go's GetPnL for why this resolves through FeedSymbol --
+	// same bug, same fix, this is just the platform-wide aggregation of it.
+	feedSymbols := make([]string, len(symbols))
+	for i, s := range symbols {
+		feedSymbols[i] = marketdata.ResolveFeedSymbol(s)
+	}
 	quotes := map[string]livemarket.Quote{}
 	if len(symbols) > 0 {
-		if q, err := livemarket.Svc.Quotes(c.Request.Context(), symbols); err == nil {
-			quotes = q
+		if q, err := livemarket.Svc.Quotes(c.Request.Context(), feedSymbols); err == nil {
+			for i, s := range symbols {
+				quotes[s] = q[feedSymbols[i]]
+			}
 		}
 	}
 
@@ -186,7 +195,10 @@ func (h *AdminHandler) GetStrategyPnL(c *gin.Context) {
 			realized += realizedByAutomation[a.ID]
 			for symbol, lot := range lotsByAutomation[a.ID] {
 				price := lot.AvgBuyPrice
-				if q, ok := quotes[symbol]; ok && q.Price > 0 {
+				// Held at cost rather than trusting a synthetic (no real
+				// upstream price available) quote -- see GetPnL's identical
+				// comment.
+				if q, ok := quotes[symbol]; ok && q.Price > 0 && q.Source != "synthetic" {
 					price = q.Price
 				}
 				unrealized += (price - lot.AvgBuyPrice) * lot.Qty

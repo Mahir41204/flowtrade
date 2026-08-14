@@ -20,7 +20,7 @@ import {
 } from "@/components/ui/dialog";
 import { NIFTY50_INDEX_SYMBOL, isNifty50Index } from "@/lib/nifty50";
 import { TradingChart } from "@/components/rf/trading-chart";
-import { inr, pct } from "@/lib/format";
+import { inr, pct, price as formatPrice } from "@/lib/format";
 import { toast } from "sonner";
 import { Search, Radio, AlertTriangle } from "lucide-react";
 import { cn } from "@/lib/utils";
@@ -267,7 +267,7 @@ function ManualTrade() {
         toast.success(`Order submitted to broker · ${result.broker_result.status}`);
       } else if (result.trade) {
         toast.success(
-          `Filled ${Number(result.trade.qty)} @ ₹${Number(result.trade.price).toFixed(2)}`,
+          `Filled ${Number(result.trade.qty)} @ ${formatPrice(Number(result.trade.price))}`,
         );
       }
       qc.invalidateQueries();
@@ -372,7 +372,7 @@ function ManualTrade() {
                       key={quote ? price.toFixed(2) : "--"}
                       className="value-flash -mx-1 mt-1 num px-1 text-3xl font-semibold"
                     >
-                      {quote ? `₹${price.toFixed(2)}` : "--"}
+                      {quote ? formatPrice(price) : "--"}
                     </p>
                   )}
                   {quote && (
@@ -411,19 +411,19 @@ function ManualTrade() {
                 <div className="mt-4 grid grid-cols-2 gap-3 border-t border-border pt-4 text-xs sm:grid-cols-4">
                   <div>
                     <p className="text-muted-foreground">Open</p>
-                    <p className="num font-medium">₹{quote.open.toFixed(2)}</p>
+                    <p className="num font-medium">{formatPrice(quote.open)}</p>
                   </div>
                   <div>
                     <p className="text-muted-foreground">High</p>
-                    <p className="num font-medium">₹{quote.high.toFixed(2)}</p>
+                    <p className="num font-medium">{formatPrice(quote.high)}</p>
                   </div>
                   <div>
                     <p className="text-muted-foreground">Low</p>
-                    <p className="num font-medium">₹{quote.low.toFixed(2)}</p>
+                    <p className="num font-medium">{formatPrice(quote.low)}</p>
                   </div>
                   <div>
                     <p className="text-muted-foreground">Prev close</p>
-                    <p className="num font-medium">₹{quote.previous_close.toFixed(2)}</p>
+                    <p className="num font-medium">{formatPrice(quote.previous_close)}</p>
                   </div>
                 </div>
               )}

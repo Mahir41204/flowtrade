@@ -198,13 +198,20 @@ func (s *SimulationRuntime) fillResting(order models.Order, price float64, price
 		return
 	}
 
-	database.DB.Create(&models.Trade{
+	// The fill already happened (ledger.ApplyFill above committed it) --
+	// there's nothing left to reject, but a failed insert here silently
+	// orphans this fill from the audit trail. Logged loudly rather than
+	// swallowed so a real DB error here is at least visible.
+	if err := database.DB.Create(&models.Trade{
 		ID: uuid.New(), UserID: order.UserID, OrderID: &order.ID, Mode: order.Mode,
 		Symbol: order.Symbol, Side: order.Side, Qty: order.Qty,
 		Price: execPrice, IntendedPrice: price, PriceSource: PriceSourceStoredBar,
 		PnL:         fill.RealizedPnL,
 		Explanation: `{"source":"manual","reason":"Resting order triggered"}`,
-	})
+	}).Error; err != nil {
+		zap.L().Error("failed to record Trade after a resting order fill -- fill is real, this row is missing",
+			zap.String("order_id", order.ID.String()), zap.Error(err))
+	}
 
 	verb := "Bought"
 	if order.Side == "sell" {

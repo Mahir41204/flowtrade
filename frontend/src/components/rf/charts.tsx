@@ -2,7 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { AreaChart, Area, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { marketApi, motilalApi } from "@/lib/api/resources";
 import { useMarketOpen } from "@/lib/use-market-status";
-import { IST_TIME_ZONE } from "@/lib/format";
+import { IST_TIME_ZONE, price } from "@/lib/format";
 
 /**
  * Real-data variants of the charts above. Backed by GET /api/market/candles
@@ -121,7 +121,7 @@ export function LivePriceChart({
             fontSize: 12,
           }}
           labelStyle={{ color: "oklch(0.66 0.02 260)" }}
-          formatter={(v: number) => [`₹${v.toFixed(2)}`, "Price"]}
+          formatter={(v: number) => [price(v), "Price"]}
         />
         <Area
           type="monotone"
@@ -219,7 +219,7 @@ export function MotilalPriceChart({
             fontSize: 12,
           }}
           labelStyle={{ color: "oklch(0.66 0.02 260)" }}
-          formatter={(v: number) => [`₹${v.toFixed(2)}`, "Close"]}
+          formatter={(v: number) => [price(v), "Close"]}
         />
         <Area
           type="monotone"

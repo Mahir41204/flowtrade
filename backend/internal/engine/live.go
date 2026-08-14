@@ -66,11 +66,11 @@ func (s *LiveRuntime) Start() {
 		// going a minute without its stop-loss/exit logic running is a
 		// bigger real-money gap than the reconciliation sweep it was
 		// inconsistent with.
-		s.tick()
+		s.safeTick()
 		for {
 			select {
 			case <-s.ticker.C:
-				s.tick()
+				s.safeTick()
 			case <-s.quit:
 				s.ticker.Stop()
 				return
@@ -78,6 +78,19 @@ func (s *LiveRuntime) Start() {
 		}
 	}()
 	s.logger.Info("Live trading runtime started", zap.Duration("tick_interval", liveTickInterval))
+}
+
+// safeTick recovers a panic from one tick rather than crashing the whole
+// process -- see SimulationRuntime.safeTick's identical reasoning, doubly so
+// here: a crash mid-tick on this path can leave a just-submitted broker order
+// with no locally-recorded outcome.
+func (s *LiveRuntime) safeTick() {
+	defer func() {
+		if r := recover(); r != nil {
+			s.logger.Error("live tick panicked, recovered", zap.Any("panic", r), zap.Stack("stack"))
+		}
+	}()
+	s.tick()
 }
 
 func (s *LiveRuntime) Stop() {
@@ -104,9 +117,9 @@ func (s *LiveRuntime) tick() {
 		return
 	}
 
-	universeCandles := buildUniverseCandles()
+	universeCandles, syntheticCandles := buildUniverseCandles()
 	now := time.Now()
-	priceOf := priceLookup(universeCandles)
+	priceOf := priceLookup(universeCandles, syntheticCandles)
 
 	// Same two gates the simulated tick checks before any strategy runs --
 	// see engine.go's tick() for why these apply before per-automation
@@ -121,12 +134,12 @@ func (s *LiveRuntime) tick() {
 	}
 
 	for _, auto := range automations {
-		s.evaluate(auto, universeCandles, priceOf, now)
+		s.evaluate(auto, universeCandles, syntheticCandles, priceOf, now)
 	}
 }
 
 func (s *LiveRuntime) evaluate(auto models.Automation, universeCandles map[string][]marketdata.Candle,
-	priceOf func(string) float64, now time.Time) {
+	syntheticCandles map[string]bool, priceOf func(string) float64, now time.Time) {
 	stratFn, ok := StrategyRegistry[auto.Strategy.EngineKey]
 	if !ok {
 		s.logger.Warn("live: no engine implementation registered for strategy",
@@ -313,7 +326,7 @@ func (s *LiveRuntime) evaluate(auto models.Automation, universeCandles map[strin
 		decision := risk.Validate(req, marketdata.NSESymbols)
 
 		symbolCandles := universeCandles[target.Symbol]
-		price, priceSource, barTS := referencePrice(symbolCandles, target.Symbol, now)
+		price, priceSource, barTS := referencePrice(symbolCandles, target.Symbol, now, syntheticCandles[target.Symbol])
 
 		journal := models.StrategyDecision{
 			ID: uuid.New(), UserID: auto.UserID, AutomationID: auto.ID,
@@ -398,10 +411,17 @@ func (s *LiveRuntime) liveState(ctx context.Context, b broker.Broker, session br
 	posMap := make(map[string]models.Position, len(positions))
 	var equityValue float64
 	for _, p := range positions {
-		if p.Qty == 0 || !tracked[p.Symbol] {
+		// The broker reports the real ticker (e.g. "GILT5YBEES"); tracked and
+		// every other map in this package are keyed by this app's internal
+		// asset-class Key ("GILT") -- see marketdata.KeyForFeedSymbol's doc
+		// comment. Without this translation, an asset-class sleeve's broker
+		// position would never match `tracked` and this automation would
+		// treat a real, filled position as empty forever.
+		symbol := marketdata.KeyForFeedSymbol(p.Symbol)
+		if p.Qty == 0 || !tracked[symbol] {
 			continue
 		}
-		posMap[p.Symbol] = models.Position{Symbol: p.Symbol, Qty: p.Qty, AvgCost: p.AvgPrice}
+		posMap[symbol] = models.Position{Symbol: symbol, Qty: p.Qty, AvgCost: p.AvgPrice}
 		ltp := p.LTP
 		if ltp <= 0 {
 			ltp = p.AvgPrice
@@ -478,8 +498,14 @@ func (s *LiveRuntime) place(ctx context.Context, b broker.Broker, session broker
 	conn models.BrokerConnection, target TargetPosition, decision risk.Decision, price float64,
 	universeSource string, posMap map[string]models.Position, journal *models.StrategyDecision, now time.Time) {
 
+	// The broker only knows the real NSE ticker (e.g. "GILT5YBEES"), never
+	// this app's internal asset-class Key ("GILT") -- see
+	// marketdata.ResolveFeedSymbol's doc comment. Everything else on this
+	// path (Order.Symbol below, posMap, Trade.Symbol) deliberately keeps
+	// using target.Symbol so this app's own bookkeeping stays keyed by the
+	// stable internal Key regardless of which real fund backs it.
 	orderReq := broker.OrderRequest{
-		Symbol: target.Symbol, Side: decision.FinalSide, Qty: decision.FinalQty,
+		Symbol: marketdata.ResolveFeedSymbol(target.Symbol), Side: decision.FinalSide, Qty: decision.FinalQty,
 		OrderType: "market", Product: "DELIVERY", AlgoID: decision.AlgoID,
 	}
 	idemKey := idempotencyKey("engine-live", auto.ID, target.Symbol, decision.FinalSide, now)
@@ -655,8 +681,10 @@ func (s *LiveRuntime) placeProtectiveStop(ctx context.Context, b broker.Broker, 
 	decision risk.Decision, now time.Time) {
 
 	stopPrice := *target.StopLossPrice
+	// Same Key -> real-ticker translation as place() above -- the broker
+	// needs the real symbol, the local stopOrder record below keeps the Key.
 	stopReq := broker.OrderRequest{
-		Symbol: target.Symbol, Side: "sell", Qty: decision.FinalQty,
+		Symbol: marketdata.ResolveFeedSymbol(target.Symbol), Side: "sell", Qty: decision.FinalQty,
 		OrderType: "stop", TriggerPrice: stopPrice,
 		Product: "DELIVERY", AlgoID: decision.AlgoID,
 	}

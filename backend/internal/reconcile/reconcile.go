@@ -28,6 +28,7 @@ import (
 	"flowtrade/internal/broker"
 	"flowtrade/internal/brokersession"
 	"flowtrade/internal/database"
+	"flowtrade/internal/marketdata"
 	"flowtrade/internal/models"
 	"flowtrade/internal/notify"
 	"fmt"
@@ -177,12 +178,18 @@ func Run(ctx context.Context, conn models.BrokerConnection) models.Reconciliatio
 	// bypassing FlowTrade entirely. Best-effort: a broker adapter without
 	// a real Positions/Holdings implementation just contributes nothing
 	// here rather than failing the whole run.
+	// Local orders (and trackedSymbols below) store this app's internal
+	// asset-class Key ("GILT"); the broker reports the real ticker it
+	// actually holds ("GILT5YBEES"). Translate before comparing, or every
+	// asset-class sleeve position reads as untracked forever -- see
+	// marketdata.KeyForFeedSymbol's doc comment.
 	tracked := trackedSymbols(conn.ID)
 	if positions, err := b.Positions(ctx, session); err == nil {
 		for _, p := range positions {
-			if p.Qty != 0 && !tracked[p.Symbol] {
+			symbol := marketdata.KeyForFeedSymbol(p.Symbol)
+			if p.Qty != 0 && !tracked[symbol] {
 				found = append(found, discrepancy{
-					Type: "untracked_position", Symbol: p.Symbol,
+					Type: "untracked_position", Symbol: symbol,
 					Detail: fmt.Sprintf("broker reports a %.2f qty position with no matching local order for this connection", p.Qty),
 				})
 			}
@@ -190,9 +197,10 @@ func Run(ctx context.Context, conn models.BrokerConnection) models.Reconciliatio
 	}
 	if holdings, err := b.Holdings(ctx, session); err == nil {
 		for _, h := range holdings {
-			if h.Qty != 0 && !tracked[h.Symbol] {
+			symbol := marketdata.KeyForFeedSymbol(h.Symbol)
+			if h.Qty != 0 && !tracked[symbol] {
 				found = append(found, discrepancy{
-					Type: "untracked_position", Symbol: h.Symbol,
+					Type: "untracked_position", Symbol: symbol,
 					Detail: fmt.Sprintf("broker reports a %.2f qty holding with no matching local order for this connection", h.Qty),
 				})
 			}

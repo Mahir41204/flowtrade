@@ -7,7 +7,7 @@ import { PageBody, PageHeader, Section, Empty } from "@/components/rf/primitives
 import { Side, PnL } from "@/components/rf/badges";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useIsMobile } from "@/hooks/use-mobile";
-import { inr, pct, dateTime } from "@/lib/format";
+import { inr, pct, dateTime, price } from "@/lib/format";
 import { LivePriceChart, LivePriceSpark } from "@/components/rf/charts-lazy";
 
 export const Route = createFileRoute("/_authenticated/app/paper")({
@@ -142,11 +142,11 @@ function PaperTrading() {
                       </div>
                       <div>
                         <p className="text-muted-foreground">Avg</p>
-                        <p className="num">₹{Number(p.avg_cost).toFixed(2)}</p>
+                        <p className="num">{price(Number(p.avg_cost))}</p>
                       </div>
                       <div>
                         <p className="text-muted-foreground">LTP</p>
-                        <p className="num">₹{ltp.toFixed(2)}</p>
+                        <p className="num">{price(ltp)}</p>
                       </div>
                       <div>
                         <p className="text-muted-foreground">Value</p>
@@ -193,9 +193,9 @@ function PaperTrading() {
                         </td>
                         <td className="num px-5 py-3 text-right">{Number(p.qty)}</td>
                         <td className="num px-5 py-3 text-right">
-                          ₹{Number(p.avg_cost).toFixed(2)}
+                          {price(Number(p.avg_cost))}
                         </td>
-                        <td className="num px-5 py-3 text-right">₹{ltp.toFixed(2)}</td>
+                        <td className="num px-5 py-3 text-right">{price(ltp)}</td>
                         <td className="num px-5 py-3 text-right">{inr(value)}</td>
                         <td className="px-5 py-3 text-right">
                           <PnL value={pl} suffix={`(${pct(plPct)})`} />
