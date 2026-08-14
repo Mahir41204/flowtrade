@@ -24,6 +24,7 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   Sparkles,
+  AlertTriangle,
 } from "lucide-react";
 import { authApi } from "@/lib/api/resources";
 import { notificationsApi } from "@/lib/api/resources";
@@ -60,6 +61,34 @@ function BetaBanner() {
           Only paper trading is available right now -- live broker trading is coming soon.
         </span>
       </p>
+    </div>
+  );
+}
+
+// Every trading action (deploying an automation, a manual order) is gated
+// server-side on Profile.PhoneVerified (handlers.phoneNotVerified) -- but
+// until this existed the ONLY sign of that gate was a toast after a failed
+// submit, which fades in a few seconds and leaves no trace. A first-time
+// user who fills out a whole deploy form, clicks Deploy, and glances away
+// right as the toast shows sees nothing wrong with the page and no
+// explanation for why nothing happened -- this makes the requirement
+// visible everywhere, before they ever hit that wall, not just after.
+function PhoneVerificationBanner() {
+  return (
+    <div className="flex flex-wrap items-center justify-center gap-2.5 border-b border-warning/30 bg-warning/10 px-4 py-2 text-center text-xs sm:px-6">
+      <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-warning" />
+      <p>
+        <span className="font-semibold text-warning">Verify your phone number</span>{" "}
+        <span className="text-muted-foreground">
+          to deploy strategies or place trades -- everything else works without it.
+        </span>
+      </p>
+      <Link
+        to="/app/settings"
+        className="font-medium text-warning underline underline-offset-2 hover:text-warning/80"
+      >
+        Verify now
+      </Link>
     </div>
   );
 }
@@ -416,6 +445,7 @@ export function PortalShell() {
       {/* Main */}
       <main className="min-w-0 flex-1 pt-14 lg:pt-0">
         <BetaBanner />
+        {user && !user.phone_verified && <PhoneVerificationBanner />}
         <Outlet />
       </main>
     </div>

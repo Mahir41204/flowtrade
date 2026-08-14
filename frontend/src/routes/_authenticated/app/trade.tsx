@@ -1,4 +1,4 @@
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, Link } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { tradesApi, brokersApi, marketApi, ordersApi } from "@/lib/api/resources";
@@ -22,7 +22,7 @@ import { NIFTY50_INDEX_SYMBOL, isNifty50Index } from "@/lib/nifty50";
 import { TradingChart } from "@/components/rf/trading-chart";
 import { inr, pct } from "@/lib/format";
 import { toast } from "sonner";
-import { Search, Radio } from "lucide-react";
+import { Search, Radio, AlertTriangle } from "lucide-react";
 import { cn } from "@/lib/utils";
 
 export const Route = createFileRoute("/_authenticated/app/trade")({
@@ -229,6 +229,11 @@ function ManualTrade() {
   // the same asymmetry the app already draws elsewhere between paper and
   // live (e.g. Live being admin-only during rollout).
   const [confirmOpen, setConfirmOpen] = useState(false);
+  // Backend gate is handlers.phoneNotVerified -- blocks PlaceManual the
+  // same way it blocks automation Create. Surfaced persistently here
+  // rather than relying only on the toast a failed submit produces, same
+  // reasoning as deploy/$id.tsx's identical guard.
+  const phoneUnverified = !user?.phone_verified;
   function handleSubmitClick() {
     if (venue === PAPER_VENUE) {
       place();
@@ -576,9 +581,18 @@ function ManualTrade() {
                       slightly.
                     </p>
                   )}
+                  {phoneUnverified && (
+                    <p className="flex items-center gap-1.5 text-xs text-warning">
+                      <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                      Verify your phone number before trading.{" "}
+                      <Link to="/app/settings" className="font-medium underline underline-offset-2">
+                        Go to Settings
+                      </Link>
+                    </p>
+                  )}
                   <Button
                     onClick={handleSubmitClick}
-                    disabled={placing}
+                    disabled={placing || phoneUnverified}
                     className={cn(
                       "w-full",
                       side === "buy"

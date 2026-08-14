@@ -1,7 +1,13 @@
-import { createFileRoute, useNavigate } from "@tanstack/react-router";
+import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
-import { strategiesApi, brokersApi, automationsApi, watchlistApi, marketApi } from "@/lib/api/resources";
+import {
+  strategiesApi,
+  brokersApi,
+  automationsApi,
+  watchlistApi,
+  marketApi,
+} from "@/lib/api/resources";
 import { ApiError } from "@/lib/api/http";
 import { useAuthUser, useIsAdmin } from "@/lib/use-auth";
 import { PageBody, PageHeader, Section } from "@/components/rf/primitives";
@@ -147,6 +153,15 @@ function Deploy() {
     setCustomSymbols((prev) => prev.filter((t) => t !== ticker));
   }
   const customPoolEmpty = symbolScoped && poolChoice === "custom" && customSymbols.length === 0;
+  // Backend gate is handlers.phoneNotVerified -- the same check blocks
+  // Create for every deploy regardless of mode. Surfaced here as a
+  // persistent, always-visible reason rather than only a toast after a
+  // failed submit: a first-time user who fills out this whole form and
+  // clicks Deploy has no way to know it silently failed once the toast
+  // fades, and is left looking at the exact same form with no automation
+  // created -- exactly the "I clicked it and nothing happened" complaint
+  // this was built to fix.
+  const phoneUnverified = !user?.phone_verified;
 
   async function submit() {
     if (!user || !strategy) return;
@@ -250,11 +265,14 @@ function Deploy() {
                       )}
                       {sebiBlocked && (
                         <li>
-                          - not yet SEBI algo-registered (status: {strategy?.sebi_registration_status})
-                          -- an admin must mark it "registered" first
+                          - not yet SEBI algo-registered (status:{" "}
+                          {strategy?.sebi_registration_status}) -- an admin must mark it
+                          "registered" first
                         </li>
                       )}
-                      {kycBlocked && <li>- your KYC isn't verified yet -- submit it on the Settings page</li>}
+                      {kycBlocked && (
+                        <li>- your KYC isn't verified yet -- submit it on the Settings page</li>
+                      )}
                     </ul>
                   )}
                 </div>
@@ -304,14 +322,14 @@ function Deploy() {
                     <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
                     <p>
                       This strategy will place real orders against your connected broker account,
-                      unattended, checking roughly once a minute -- no confirmation per trade.
-                      Every order still passes through the Risk Engine (exposure, correlation,
-                      volatility, and your risk controls below), but real fills can differ from
-                      what's shown here, and a rejected/failed order is possible just like on the
-                      Manual Trade page. Stop-losses (where this strategy uses one) are evaluated
-                      by the engine on that same roughly-once-a-minute check, not placed as a
-                      resting stop order at your broker -- a fast intraday move or an overnight gap
-                      can pass the stop level before the next check runs.
+                      unattended, checking roughly once a minute -- no confirmation per trade. Every
+                      order still passes through the Risk Engine (exposure, correlation, volatility,
+                      and your risk controls below), but real fills can differ from what's shown
+                      here, and a rejected/failed order is possible just like on the Manual Trade
+                      page. Stop-losses (where this strategy uses one) are evaluated by the engine
+                      on that same roughly-once-a-minute check, not placed as a resting stop order
+                      at your broker -- a fast intraday move or an overnight gap can pass the stop
+                      level before the next check runs.
                     </p>
                   </div>
                   <label className="flex items-start gap-2 text-sm">
@@ -383,7 +401,8 @@ function Deploy() {
                           >
                             custom list
                           </button>{" "}
-                          usually concentrates capital into fewer, larger, more meaningful positions.
+                          usually concentrates capital into fewer, larger, more meaningful
+                          positions.
                         </p>
                       </div>
                     ) : poolChoice === "watchlist" ? (
@@ -543,10 +562,10 @@ function Deploy() {
                         ? `candles built from every ${customDays} trading days`
                         : `${TIMEFRAME_OPTIONS.find((o) => o.value === timeframe)?.label.toLowerCase()} candles`}{" "}
                       instead of daily ones. Any period-based setting it uses (e.g. a "200-day"
-                      moving average) is interpreted in units of THIS timeframe, not recalculated for
-                      it -- the same way switching a chart from daily to weekly changes what a "200"
-                      moving average means without changing the number 200. Orders still fill at
-                      today's real price regardless of timeframe; only signal generation is
+                      moving average) is interpreted in units of THIS timeframe, not recalculated
+                      for it -- the same way switching a chart from daily to weekly changes what a
+                      "200" moving average means without changing the number 200. Orders still fill
+                      at today's real price regardless of timeframe; only signal generation is
                       affected.
                     </p>
                   </div>
@@ -634,18 +653,32 @@ function Deploy() {
                   Choose at least one stock above, or switch back to "My watchlist".
                 </p>
               )}
+              {phoneUnverified && (
+                <p className="mt-3 flex items-center gap-1.5 text-xs text-warning">
+                  <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                  Verify your phone number before deploying.{" "}
+                  <Link to="/app/settings" className="font-medium underline underline-offset-2">
+                    Go to Settings
+                  </Link>
+                </p>
+              )}
               <Button
                 onClick={submit}
                 disabled={
                   submitting ||
                   belowMin ||
                   customPoolEmpty ||
+                  phoneUnverified ||
                   (mode === "live" && (!brokerId || liveBlocked || !liveConfirmed))
                 }
                 className={`mt-6 w-full text-primary-foreground ${mode === "live" ? "bg-destructive hover:bg-destructive/90" : "gradient-primary"}`}
               >
                 <Rocket className="mr-2 h-4 w-4" />{" "}
-                {submitting ? "Deploying…" : mode === "live" ? "Deploy with real money" : "Deploy automation"}
+                {submitting
+                  ? "Deploying…"
+                  : mode === "live"
+                    ? "Deploy with real money"
+                    : "Deploy automation"}
               </Button>
               <p className="mt-3 flex items-center gap-1 text-xs text-muted-foreground">
                 <ShieldCheck className="h-3 w-3" />{" "}

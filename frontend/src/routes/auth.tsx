@@ -51,7 +51,21 @@ function AuthPage() {
       }
       navigate({ to: "/app" });
     } catch (err) {
-      toast.error(err instanceof ApiError ? err.message : "Something went wrong");
+      // A duplicate-email signup (409) is the one error here with an
+      // obvious next step -- sign in instead, with the email already typed.
+      // Confirmed via production logs that this needed to be more than a
+      // plain toast: the same person hit this and retried the identical
+      // signup submit within 8 seconds, twice, rather than switching to
+      // sign-in -- the toast's message was correct, it just didn't tell
+      // them what to click. mode flips right under the same form/email
+      // state this component already holds, so nothing else needs to move.
+      if (mode === "signup" && err instanceof ApiError && err.status === 409) {
+        toast.error(err.message, {
+          action: { label: "Sign in instead", onClick: () => setMode("signin") },
+        });
+      } else {
+        toast.error(err instanceof ApiError ? err.message : "Something went wrong");
+      }
     } finally {
       setLoading(false);
     }
@@ -127,8 +141,8 @@ function AuthPage() {
               </div>
               <h1 className="text-2xl font-semibold tracking-tight">Check your email</h1>
               <p className="text-sm text-muted-foreground">
-                We sent a verification link to <span className="text-foreground">{step.email}</span>.
-                Click it to activate your account and sign in.
+                We sent a verification link to <span className="text-foreground">{step.email}</span>
+                . Click it to activate your account and sign in.
               </p>
               {step.devLink && (
                 <Button
@@ -138,7 +152,9 @@ function AuthPage() {
                   onClick={() =>
                     navigate({
                       to: "/auth/verify-email",
-                      search: { token: new URL(step.devLink!).searchParams.get("token") ?? undefined },
+                      search: {
+                        token: new URL(step.devLink!).searchParams.get("token") ?? undefined,
+                      },
                     })
                   }
                 >
