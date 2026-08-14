@@ -58,11 +58,19 @@ function Deploy() {
   const isAdmin = useIsAdmin();
   const qc = useQueryClient();
   const navigate = useNavigate();
-  const [capital, setCapital] = useState(200000);
+  // Held as raw text, not a number: a controlled <input> bound directly to a
+  // number snaps back to "0" the instant the field is cleared (Number("")
+  // === 0), so the box can never sit empty while the user is mid-edit.
+  // capital/dailyLoss/posSize below are the derived numbers everything else
+  // in this component should keep reading.
+  const [capitalText, setCapitalText] = useState("200000");
   const [mode, setMode] = useState<"paper" | "live">("paper");
   const [brokerId, setBrokerId] = useState<string>("");
-  const [dailyLoss, setDailyLoss] = useState(3);
-  const [posSize, setPosSize] = useState(15);
+  const [dailyLossText, setDailyLossText] = useState("3");
+  const [posSizeText, setPosSizeText] = useState("15");
+  const capital = Number(capitalText) || 0;
+  const dailyLoss = Number(dailyLossText) || 0;
+  const posSize = Number(posSizeText) || 0;
   const [liveConfirmed, setLiveConfirmed] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   // Which candidate pool THIS automation gets -- see engine.ResolveUniverse.
@@ -80,7 +88,8 @@ function Deploy() {
   // why a coarser choice REINTERPRETS a strategy's period-based parameters
   // rather than rescaling them.
   const [timeframe, setTimeframe] = useState("1day");
-  const [customDays, setCustomDays] = useState(10);
+  const [customDaysText, setCustomDaysText] = useState("10");
+  const customDays = Number(customDaysText) || 0;
 
   const { data: strategy } = useQuery({
     queryKey: ["strategy", id],
@@ -210,9 +219,9 @@ function Deploy() {
                   <Label>Allocated capital (INR)</Label>
                   <Input
                     type="number"
-                    value={capital}
+                    value={capitalText}
                     min={Number(strategy.min_capital)}
-                    onChange={(e) => setCapital(Number(e.target.value))}
+                    onChange={(e) => setCapitalText(e.target.value)}
                     className={`mt-1.5 ${belowMin ? "border-destructive focus-visible:ring-destructive" : ""}`}
                   />
                   <p
@@ -541,8 +550,8 @@ function Deploy() {
                       type="number"
                       min={2}
                       max={90}
-                      value={customDays}
-                      onChange={(e) => setCustomDays(Number(e.target.value))}
+                      value={customDaysText}
+                      onChange={(e) => setCustomDaysText(e.target.value)}
                       className="w-20"
                     />
                     <span className="text-sm text-muted-foreground">trading days = one candle</span>
@@ -582,8 +591,8 @@ function Deploy() {
                     step="0.5"
                     min={0.5}
                     max={20}
-                    value={dailyLoss}
-                    onChange={(e) => setDailyLoss(Number(e.target.value))}
+                    value={dailyLossText}
+                    onChange={(e) => setDailyLossText(e.target.value)}
                     className="mt-1.5"
                   />
                 </div>
@@ -594,8 +603,8 @@ function Deploy() {
                     step="1"
                     min={2}
                     max={50}
-                    value={posSize}
-                    onChange={(e) => setPosSize(Number(e.target.value))}
+                    value={posSizeText}
+                    onChange={(e) => setPosSizeText(e.target.value)}
                     className="mt-1.5"
                   />
                 </div>

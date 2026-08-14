@@ -132,8 +132,13 @@ export function TradingChart({ symbol, height = 480 }: { symbol: string; height?
   // values so opening the popover doesn't immediately change the chart.
   const [customRange, setCustomRange] = useState<{ amount: number; unit: CustomUnit } | null>(null);
   const [customOpen, setCustomOpen] = useState(false);
-  const [customDraft, setCustomDraft] = useState<{ amount: number; unit: CustomUnit }>({
-    amount: 45,
+  // amount is raw text, not a number: a controlled <input> bound directly to
+  // a number snaps back to "0" the instant the field is cleared
+  // (Number("") === 0), so the box can never sit empty while the user is
+  // mid-edit. Converted to a clamped whole number only when Apply is
+  // clicked (see below).
+  const [customDraft, setCustomDraft] = useState<{ amount: string; unit: CustomUnit }>({
+    amount: "45",
     unit: "minutes",
   });
 
@@ -330,7 +335,9 @@ export function TradingChart({ symbol, height = 480 }: { symbol: string; height?
           ))}
           <button
             onClick={() => {
-              setCustomDraft(customRange ?? customDraft);
+              setCustomDraft(
+                customRange ? { amount: String(customRange.amount), unit: customRange.unit } : customDraft,
+              );
               setCustomOpen((v) => !v);
             }}
             className={cn(
@@ -349,9 +356,7 @@ export function TradingChart({ symbol, height = 480 }: { symbol: string; height?
                 type="number"
                 min={1}
                 value={customDraft.amount}
-                onChange={(e) =>
-                  setCustomDraft((d) => ({ ...d, amount: Math.max(1, Number(e.target.value)) }))
-                }
+                onChange={(e) => setCustomDraft((d) => ({ ...d, amount: e.target.value }))}
                 className="w-16 rounded-md border border-border bg-surface px-2 py-1 text-xs"
               />
               <select
@@ -367,7 +372,10 @@ export function TradingChart({ symbol, height = 480 }: { symbol: string; height?
               </select>
               <button
                 onClick={() => {
-                  setCustomRange(customDraft);
+                  setCustomRange({
+                    amount: Math.max(1, Math.floor(Number(customDraft.amount) || 0)),
+                    unit: customDraft.unit,
+                  });
                   setCustomOpen(false);
                 }}
                 className="rounded-md bg-primary/15 px-2.5 py-1 text-xs font-medium text-primary hover:bg-primary/25"

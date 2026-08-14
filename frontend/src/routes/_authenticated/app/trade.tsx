@@ -55,9 +55,17 @@ function ManualTrade() {
   const [search, setSearch] = useState("");
   const [side, setSide] = useState<"buy" | "sell">("buy");
   const [type, setType] = useState<"market" | "limit" | "stop">("market");
-  const [qty, setQty] = useState(10);
-  const [limitPrice, setLimitPrice] = useState(0);
-  const [stopPrice, setStopPrice] = useState(0);
+  // Held as the raw text the user is typing, not a number: a controlled
+  // <input> bound directly to a number snaps back to "0" the instant the
+  // field is cleared (Number("") === 0), so the box can never sit empty
+  // while the user is mid-edit. qty/limitPrice/stopPrice below are the
+  // derived numbers everything else in this component should keep reading.
+  const [qtyText, setQtyText] = useState("10");
+  const [limitPriceText, setLimitPriceText] = useState("");
+  const [stopPriceText, setStopPriceText] = useState("");
+  const qty = Math.max(0, Math.floor(Number(qtyText) || 0));
+  const limitPrice = Number(limitPriceText) || 0;
+  const stopPrice = Number(stopPriceText) || 0;
   const [placing, setPlacing] = useState(false);
   const [venue, setVenue] = useState<string>(PAPER_VENUE);
 
@@ -120,23 +128,28 @@ function ManualTrade() {
     enabled: !!user && !isNifty50Index(symbol),
     refetchInterval: marketOpen ? 15_000 : false,
   });
-  const [orderEdits, setOrderEdits] = useState<Record<string, { qty: number; stopPrice: number }>>(
+  // Raw text per field, same reasoning as qtyText/limitPriceText/stopPriceText
+  // above -- a draft bound directly to a number can never be cleared while
+  // editing.
+  const [orderEdits, setOrderEdits] = useState<Record<string, { qty: string; stopPrice: string }>>(
     {},
   );
   const [savingOrderId, setSavingOrderId] = useState<string | null>(null);
   const [cancellingOrderId, setCancellingOrderId] = useState<string | null>(null);
 
-  function draftFor(order: Order): { qty: number; stopPrice: number } {
-    return orderEdits[order.id] ?? { qty: order.qty, stopPrice: order.stop_price ?? 0 };
+  function draftFor(order: Order): { qty: string; stopPrice: string } {
+    return orderEdits[order.id] ?? { qty: String(order.qty), stopPrice: String(order.stop_price ?? 0) };
   }
 
   async function saveOrderEdit(order: Order) {
     const draft = draftFor(order);
+    const draftQty = Math.max(0, Math.floor(Number(draft.qty) || 0));
+    const draftStopPrice = Number(draft.stopPrice) || 0;
     setSavingOrderId(order.id);
     try {
       await ordersApi.modify(order.id, {
-        qty: draft.qty,
-        stop_price: draft.stopPrice || undefined,
+        qty: draftQty,
+        stop_price: draftStopPrice || undefined,
       });
       setOrderEdits((prev) => {
         const next = { ...prev };
@@ -144,7 +157,7 @@ function ManualTrade() {
         return next;
       });
       qc.invalidateQueries({ queryKey: ["open-orders", symbol] });
-      toast.success(`Order updated -- now ${draft.qty} ${order.symbol}`);
+      toast.success(`Order updated -- now ${draftQty} ${order.symbol}`);
     } catch (err) {
       toast.error(err instanceof ApiError ? err.message : "Failed to modify order");
     } finally {
@@ -527,8 +540,8 @@ function ManualTrade() {
                       type="number"
                       min={1}
                       step={1}
-                      value={qty}
-                      onChange={(e) => setQty(Math.max(0, Math.floor(Number(e.target.value))))}
+                      value={qtyText}
+                      onChange={(e) => setQtyText(e.target.value)}
                       className="mt-1"
                     />
                     <p className="mt-1 text-[11px] text-muted-foreground">
@@ -541,8 +554,8 @@ function ManualTrade() {
                       <Input
                         type="number"
                         step="0.05"
-                        value={limitPrice}
-                        onChange={(e) => setLimitPrice(Number(e.target.value))}
+                        value={limitPriceText}
+                        onChange={(e) => setLimitPriceText(e.target.value)}
                         className="mt-1"
                       />
                       <p className="mt-1 text-[11px] text-muted-foreground">
@@ -558,8 +571,8 @@ function ManualTrade() {
                       <Input
                         type="number"
                         step="0.05"
-                        value={stopPrice}
-                        onChange={(e) => setStopPrice(Number(e.target.value))}
+                        value={stopPriceText}
+                        onChange={(e) => setStopPriceText(e.target.value)}
                         className="mt-1"
                       />
                       <p className="mt-1 text-[11px] text-muted-foreground">
@@ -618,7 +631,9 @@ function ManualTrade() {
                 <ul className="divide-y divide-border">
                   {openOrders.map((o) => {
                     const draft = draftFor(o);
-                    const dirty = draft.qty !== o.qty || draft.stopPrice !== (o.stop_price ?? 0);
+                    const dirty =
+                      (Number(draft.qty) || 0) !== o.qty ||
+                      (Number(draft.stopPrice) || 0) !== (o.stop_price ?? 0);
                     return (
                       <li key={o.id} className="space-y-2 p-4">
                         <div className="flex items-center justify-between text-sm">
@@ -638,7 +653,7 @@ function ManualTrade() {
                               onChange={(e) =>
                                 setOrderEdits((prev) => ({
                                   ...prev,
-                                  [o.id]: { ...draft, qty: Number(e.target.value) },
+                                  [o.id]: { ...draft, qty: e.target.value },
                                 }))
                               }
                               className="mt-1 w-24"
@@ -654,7 +669,7 @@ function ManualTrade() {
                                 onChange={(e) =>
                                   setOrderEdits((prev) => ({
                                     ...prev,
-                                    [o.id]: { ...draft, stopPrice: Number(e.target.value) },
+                                    [o.id]: { ...draft, stopPrice: e.target.value },
                                   }))
                                 }
                                 className="mt-1 w-28"

@@ -40,13 +40,19 @@ function Automations() {
   const { isOpen: marketOpen } = useMarketOpen();
   const qc = useQueryClient();
   const [busyId, setBusyId] = useState<string | null>(null);
-  const [capitalEdit, setCapitalEdit] = useState<Record<string, number>>({});
+  // Raw text per automation, not a number: a controlled <input> bound
+  // directly to a number snaps back to "0" the instant the field is cleared
+  // (Number("") === 0), so the box can never sit empty while the user is
+  // mid-edit.
+  const [capitalEdit, setCapitalEdit] = useState<Record<string, string>>({});
   const [confirmStop, setConfirmStop] = useState<Automation | null>(null);
   const [sellTarget, setSellTarget] = useState<{
     automation: Automation;
     position: AutomationHeldPosition;
   } | null>(null);
-  const [sellQty, setSellQty] = useState(0);
+  // Raw text, not a number -- same reasoning as capitalEdit above.
+  const [sellQtyText, setSellQtyText] = useState("0");
+  const sellQty = Number(sellQtyText) || 0;
   const [selling, setSelling] = useState(false);
   const [stopSellAllOpen, setStopSellAllOpen] = useState(false);
   const [stopSellAllPhrase, setStopSellAllPhrase] = useState("");
@@ -73,7 +79,7 @@ function Automations() {
 
   function openSell(a: Automation, position: AutomationHeldPosition) {
     setSellTarget({ automation: a, position });
-    setSellQty(position.qty);
+    setSellQtyText(String(position.qty));
   }
 
   async function confirmSell() {
@@ -151,13 +157,15 @@ function Automations() {
   }
 
   async function saveCapital(a: Automation) {
-    const next = capitalEdit[a.id];
-    // next === undefined: no edit made yet, nothing to do. But next === 0
-    // (e.g. the user cleared the field before retyping) must NOT take the
-    // same silent early-return -- `!next` used to treat 0 as "nothing
+    const nextText = capitalEdit[a.id];
+    // nextText === undefined: no edit made yet, nothing to do. But an
+    // emptied/cleared field (nextText === "", parsing to 0) must NOT take
+    // the same silent early-return -- `!next` used to treat 0 as "nothing
     // entered" and return with zero feedback, even though the button was
     // enabled and looked clickable. 0 is a real, invalid value; say so.
-    if (next === undefined || next === a.capital) return;
+    if (nextText === undefined) return;
+    const next = Number(nextText) || 0;
+    if (next === a.capital) return;
     if (next <= 0) {
       toast.error("Capital must be greater than zero.");
       return;
@@ -224,7 +232,8 @@ function Automations() {
             <div className="divide-y divide-border">
               {automations.map((a) => {
                 const busy = busyId === a.id;
-                const draftCapital = capitalEdit[a.id] ?? a.capital;
+                const draftCapitalText = capitalEdit[a.id] ?? String(a.capital);
+                const draftCapital = Number(draftCapitalText) || 0;
                 return (
                   <div key={a.id} className="space-y-3 p-5">
                     <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
@@ -457,11 +466,11 @@ function Automations() {
                             type="number"
                             step="1000"
                             min={0}
-                            value={draftCapital}
+                            value={draftCapitalText}
                             onChange={(e) =>
                               setCapitalEdit((prev) => ({
                                 ...prev,
-                                [a.id]: Number(e.target.value),
+                                [a.id]: e.target.value,
                               }))
                             }
                             className="mt-1 w-40"
@@ -571,8 +580,8 @@ function Automations() {
                 min={1}
                 max={sellTarget.position.qty}
                 step={1}
-                value={sellQty}
-                onChange={(e) => setSellQty(Number(e.target.value))}
+                value={sellQtyText}
+                onChange={(e) => setSellQtyText(e.target.value)}
                 className="mt-1"
               />
               <p className="num mt-2 text-sm text-muted-foreground">

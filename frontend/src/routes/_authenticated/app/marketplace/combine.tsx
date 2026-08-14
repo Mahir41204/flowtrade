@@ -27,7 +27,12 @@ function CombineStrategies() {
   });
 
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
-  const [weights, setWeights] = useState<Record<string, number>>({});
+  // Raw text per strategy, not a number: a controlled <input> bound directly
+  // to a number snaps back to "0" the instant the field is cleared
+  // (Number("") === 0), so the box can never sit empty while the user is
+  // mid-edit.
+  const [weightsText, setWeightsText] = useState<Record<string, string>>({});
+  const weightFor = (id: string) => Number(weightsText[id]) || 0;
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
   const [isPublic, setIsPublic] = useState(false);
@@ -38,7 +43,7 @@ function CombineStrategies() {
     [strategies, selectedIds],
   );
 
-  const weightSum = selected.reduce((sum, s) => sum + (weights[s.id] ?? 0), 0);
+  const weightSum = selected.reduce((sum, s) => sum + weightFor(s.id), 0);
 
   function toggle(id: string) {
     setSelectedIds((prev) => {
@@ -54,10 +59,10 @@ function CombineStrategies() {
       // Default to an even split across whatever's selected so far --
       // the backend normalizes regardless, this is just a sane starting
       // point rather than 0.
-      setWeights((w) => {
+      setWeightsText((w) => {
         const evenShare = Math.round(100 / next.length);
         const updated = { ...w };
-        for (const sid of next) updated[sid] = evenShare;
+        for (const sid of next) updated[sid] = String(evenShare);
         return updated;
       });
       return next;
@@ -83,7 +88,7 @@ function CombineStrategies() {
         name: name.trim(),
         description: description.trim() || undefined,
         strategy_ids: selected.map((s) => s.id),
-        weights: selected.map((s) => weights[s.id] ?? 0),
+        weights: selected.map((s) => weightFor(s.id)),
         is_public: isPublic,
       });
       toast.success(`${blend.name} created`);
@@ -158,9 +163,9 @@ function CombineStrategies() {
                         type="number"
                         min={0}
                         max={100}
-                        value={weights[s.id] ?? 0}
+                        value={weightsText[s.id] ?? ""}
                         onChange={(e) =>
-                          setWeights((w) => ({ ...w, [s.id]: Number(e.target.value) }))
+                          setWeightsText((w) => ({ ...w, [s.id]: e.target.value }))
                         }
                         className="w-24"
                       />
@@ -223,7 +228,7 @@ function CombineStrategies() {
                     <li key={s.id} className="flex justify-between">
                       <span className="truncate">{s.name}</span>
                       <span className="num text-muted-foreground">
-                        {weightSum > 0 ? (((weights[s.id] ?? 0) / weightSum) * 100).toFixed(0) : 0}%
+                        {weightSum > 0 ? ((weightFor(s.id) / weightSum) * 100).toFixed(0) : 0}%
                       </span>
                     </li>
                   ))}

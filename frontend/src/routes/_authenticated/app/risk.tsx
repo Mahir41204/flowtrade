@@ -74,6 +74,20 @@ function NumberField({
         ? `Must be at most ${max}`
         : null;
 
+  // Raw text, not the number itself: a controlled <input> bound directly to
+  // a number snaps back to "0" the instant the field is cleared
+  // (Number("") === 0), so the box can never sit empty while the user is
+  // mid-edit. Initialized once from `value` and never resynced by an effect
+  // while mounted -- an effect keyed on `value` re-fires on every keystroke
+  // (this field's own onChange updates the parent's `value`, which is a new
+  // render even when the number is unchanged, e.g. typing "3" then "."),
+  // and there is no reliable way to tell "the parent reset this field" apart
+  // from "this field's own edit just landed" from inside the effect. The
+  // caller instead forces a real remount (via `key`) whenever `value`
+  // changes for a reason OTHER than this field's own typing -- see
+  // NumberField's call sites in this file.
+  const [text, setText] = useState(String(value));
+
   return (
     <div>
       <Label>{label}</Label>
@@ -82,8 +96,11 @@ function NumberField({
         step={step}
         min={min}
         max={max}
-        value={value}
-        onChange={(e) => onChange(Number(e.target.value))}
+        value={text}
+        onChange={(e) => {
+          setText(e.target.value);
+          onChange(Number(e.target.value) || 0);
+        }}
         aria-invalid={!!error}
         className={cn("mt-1.5", error && "border-destructive focus-visible:ring-destructive")}
       />
@@ -112,9 +129,19 @@ function Risk() {
   // from here).
   const [settings, setSettings] = useState<RiskSettings | null>(null);
   const [saving, setSaving] = useState(false);
+  // Bumped every time `settings` is replaced from an external source (the
+  // initial load, a reload after Save) rather than from a NumberField's own
+  // typing. Used as part of each NumberField's `key` below to force a real
+  // remount -- and so a fresh internal text state -- exactly then, instead
+  // of trying to detect "external vs. own edit" from inside an effect (see
+  // NumberField's own doc comment for why that's fragile).
+  const [formVersion, setFormVersion] = useState(0);
 
   useEffect(() => {
-    if (rs) setSettings(rs);
+    if (rs) {
+      setSettings(rs);
+      setFormVersion((v) => v + 1);
+    }
   }, [rs]);
 
   async function save() {
@@ -123,6 +150,7 @@ function Risk() {
     try {
       const updated = await riskApi.update(settings);
       setSettings(updated);
+      setFormVersion((v) => v + 1);
       qc.invalidateQueries({ queryKey: ["risk", user.id] });
       toast.success("Risk controls updated");
     } catch (err) {
@@ -174,6 +202,7 @@ function Risk() {
             <Section title="Loss limits">
               <div className="grid gap-4 p-5 md:grid-cols-3">
                 <NumberField
+                  key={`max_daily_loss_pct-${formVersion}`}
                   label="Max daily loss (%)"
                   step={0.5}
                   min={0}
@@ -182,6 +211,7 @@ function Risk() {
                   onChange={(v) => setSettings({ ...settings, max_daily_loss_pct: v })}
                 />
                 <NumberField
+                  key={`max_weekly_loss_pct-${formVersion}`}
                   label="Max weekly loss (%)"
                   step={0.5}
                   min={0}
@@ -190,6 +220,7 @@ function Risk() {
                   onChange={(v) => setSettings({ ...settings, max_weekly_loss_pct: v })}
                 />
                 <NumberField
+                  key={`max_monthly_loss_pct-${formVersion}`}
                   label="Max monthly loss (%)"
                   step={0.5}
                   min={0}
@@ -203,6 +234,7 @@ function Risk() {
             <Section title="Exposure limits">
               <div className="grid gap-4 p-5 md:grid-cols-2">
                 <NumberField
+                  key={`max_position_pct-${formVersion}`}
                   label="Max single position (%)"
                   step={1}
                   min={0}
@@ -211,6 +243,7 @@ function Risk() {
                   onChange={(v) => setSettings({ ...settings, max_position_pct: v })}
                 />
                 <NumberField
+                  key={`max_sector_pct-${formVersion}`}
                   label="Max sector allocation (%)"
                   step={1}
                   min={0}
@@ -219,6 +252,7 @@ function Risk() {
                   onChange={(v) => setSettings({ ...settings, max_sector_pct: v })}
                 />
                 <NumberField
+                  key={`cash_reserve_pct-${formVersion}`}
                   label="Cash reserve floor (%)"
                   step={1}
                   min={0}
@@ -228,6 +262,7 @@ function Risk() {
                   hint="Never deploy below this share of the portfolio."
                 />
                 <NumberField
+                  key={`max_open_positions-${formVersion}`}
                   label="Max open positions"
                   step={1}
                   min={1}
@@ -236,6 +271,7 @@ function Risk() {
                   onChange={(v) => setSettings({ ...settings, max_open_positions: v })}
                 />
                 <NumberField
+                  key={`risk_per_trade_pct-${formVersion}`}
                   label="Risk per trade (%)"
                   step={0.1}
                   min={0}
@@ -250,6 +286,7 @@ function Risk() {
             <Section title="Correlation & concentration">
               <div className="grid gap-4 p-5 md:grid-cols-2">
                 <NumberField
+                  key={`correlation_threshold-${formVersion}`}
                   label="Correlation threshold"
                   step={0.05}
                   min={0}
@@ -259,6 +296,7 @@ function Risk() {
                   hint="Pairwise 90-day return correlation above this counts as correlated."
                 />
                 <NumberField
+                  key={`max_correlated_positions-${formVersion}`}
                   label="Max correlated positions"
                   step={1}
                   min={1}
@@ -272,6 +310,7 @@ function Risk() {
             <Section title="Account protection">
               <div className="space-y-4 p-5">
                 <NumberField
+                  key={`account_auto_suspend_drawdown_pct-${formVersion}`}
                   label="Auto-suspend drawdown (%)"
                   step={0.5}
                   min={0}
