@@ -110,8 +110,21 @@ function Automations() {
       const result = await automationsApi.stopSellAll();
       qc.invalidateQueries();
       if (result.errors > 0) {
+        // Not always "live positions are never auto-sold" any more -- a
+        // paper automation can also be left open because the market's
+        // closed (see closeAutomationPositions). Shown verbatim when every
+        // erroring automation failed for the same reason, since that's the
+        // common case (a bulk action run at one moment); otherwise points at
+        // the per-automation detail rather than guessing which reason applies.
+        const reasons = new Set(
+          result.automations.map((a) => a.error).filter((e): e is string => !!e),
+        );
+        const detail =
+          reasons.size === 1
+            ? Array.from(reasons)[0]
+            : "see each automation below for why";
         toast.warning(
-          `Stopped ${result.stopped} automation(s), sold ${result.positions_closed} position(s) — ${result.errors} need your attention (live positions are never auto-sold)`,
+          `Stopped ${result.stopped} automation(s), sold ${result.positions_closed} position(s) — ${result.errors} need your attention: ${detail}`,
           { duration: 12_000 },
         );
       } else if (result.stopped === 0) {
@@ -531,6 +544,14 @@ function Automations() {
                 Trade or your broker.
               </p>
             )}
+            {confirmStop.mode !== "live" && !marketOpen && (
+              <p className="mt-3 flex items-center gap-1.5 rounded-md border border-warning/30 bg-warning/5 p-2 text-xs text-warning">
+                <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                Market's closed right now -- it'll stop, but "close positions" can't fill at a
+                real price outside a session, so anything still open will stay open until the
+                next one.
+              </p>
+            )}
             <div className="mt-5 flex flex-wrap justify-end gap-2">
               <Button variant="ghost" size="sm" onClick={() => setConfirmStop(null)}>
                 Cancel
@@ -603,6 +624,13 @@ function Automations() {
                 </span>{" "}
                 moves to your wallet.
               </p>
+              {!marketOpen && (
+                <p className="mt-2 flex items-center gap-1.5 text-xs text-warning">
+                  <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                  Market's closed -- a paper sell right now would only fill at the last stored
+                  close, not a real price, so it's disabled until the next session opens.
+                </p>
+              )}
             </div>
             <div className="mt-5 flex justify-end gap-2">
               <Button variant="ghost" size="sm" onClick={() => setSellTarget(null)}>
@@ -611,7 +639,7 @@ function Automations() {
               <Button
                 size="sm"
                 className="gradient-primary text-primary-foreground"
-                disabled={selling || sellQty <= 0 || sellQty > sellTarget.position.qty}
+                disabled={selling || sellQty <= 0 || sellQty > sellTarget.position.qty || !marketOpen}
                 onClick={confirmSell}
               >
                 <Coins className="mr-1 h-3.5 w-3.5" />
@@ -645,6 +673,14 @@ function Automations() {
               Live positions are never sold automatically — FlowTrade will stop those automations
               and tell you what's left open so you can close it from Manual Trade or your broker.
             </p>
+            {!marketOpen && (
+              <p className="mt-2 flex items-center gap-1.5 rounded-md border border-warning/30 bg-warning/5 p-2 text-xs text-warning">
+                <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                Market's closed right now, so paper positions can't be sold at a real price
+                either -- every automation will still stop, but nothing will actually be sold
+                until the next session.
+              </p>
+            )}
             <div className="mt-4">
               <label className="text-xs text-muted-foreground">
                 Type <span className="num font-medium text-foreground">{STOP_SELL_ALL_PHRASE}</span>{" "}

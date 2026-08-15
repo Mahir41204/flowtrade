@@ -580,6 +580,25 @@ func closeAutomationPositions(c *gin.Context, auto models.Automation) (int, erro
 			len(symbols), strings.Join(symbols, ", "))
 	}
 
+	// Same reasoning as Sell's identical check: executionPrice would still
+	// happily return the last stored close outside a real session, so
+	// without this a paper liquidation fills at a stale price and books a
+	// P&L that never actually happened today. Left open rather than
+	// silently sold, same posture as the live-mode block just above.
+	if open, reason := risk.IsMarketOpen(time.Now()); !open {
+		symbols := make([]string, 0, len(lots))
+		for symbol := range lots {
+			symbols = append(symbols, symbol)
+		}
+		sort.Strings(symbols)
+		notify.Create(auto.UserID, "automation_stopped",
+			fmt.Sprintf("%s stopped -- %d position(s) still open", auto.Strategy.Name, len(symbols)),
+			fmt.Sprintf("This automation held %s. %s -- FlowTrade won't sell paper positions outside a real session, since they'd only fill at the last stored close, not a current price. Close them once the market reopens.",
+				strings.Join(symbols, ", "), reason), "")
+		return 0, fmt.Errorf("%s -- %d position(s) left open (%s); paper fills only happen at a real, current price, not the last stored close",
+			reason, len(symbols), strings.Join(symbols, ", "))
+	}
+
 	closed := 0
 	var firstErr error
 	for symbol, lot := range lots {
@@ -1139,6 +1158,26 @@ func (h *AutomationHandler) Sell(c *gin.Context) {
 			After:   map[string]any{"symbol": req.Symbol, "qty": req.Qty, "blocked_by": "kill_switch"},
 		})
 		c.JSON(http.StatusForbidden, gin.H{"error": reason})
+		return
+	}
+
+	// A paper fill has no exchange behind it to price it honestly outside a
+	// real session -- executionPrice would still happily return the last
+	// stored close, so without this check a "sell" placed while the market
+	// is shut fills at a stale price and can book a P&L that never actually
+	// happened today. Real positions don't have this problem (a broker only
+	// ever fills during a real session); this only needs to guard paper,
+	// which is the only mode Sell ever reaches (see the "live" rejection
+	// above).
+	if open, reason := risk.IsMarketOpen(time.Now()); !open {
+		audit.Record(c, audit.Entry{
+			Action: audit.ActionAutomationSell, TargetType: "automation", TargetID: auto.ID.String(),
+			Summary: fmt.Sprintf("sell blocked: %s", reason),
+			After:   map[string]any{"symbol": req.Symbol, "qty": req.Qty, "blocked_by": "market_closed"},
+		})
+		c.JSON(http.StatusForbidden, gin.H{
+			"error": reason + " -- paper fills only happen at a real, current price, not the last stored close.",
+		})
 		return
 	}
 
