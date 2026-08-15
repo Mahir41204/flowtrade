@@ -344,6 +344,111 @@ func DailyReturns(closes []float64, period int) []float64 {
 	return out
 }
 
+// KeltnerChannels returns the middle (EMA of closes), upper, and lower bands
+// -- Chester Keltner's channel: an EMA centerline plus an ATR-scaled band,
+// rather than Bollinger's standard deviation of price. Distinct from
+// engine.ATRChannelBreakout's own inline channel, which centers on an SMA;
+// Keltner's original (and this) centers on an EMA, which is what
+// engine.BollingerKeltnerSqueeze needs to compare against a true Bollinger
+// Band the standard "squeeze" way.
+func KeltnerChannels(candles []Candle, period int, atrMultiple float64) (middle, upper, lower float64) {
+	if len(candles) == 0 {
+		return 0, 0, 0
+	}
+	middle = EMA(Closes(candles), period)
+	atr := ATR(candles, period)
+	upper = middle + atrMultiple*atr
+	lower = middle - atrMultiple*atr
+	return middle, upper, lower
+}
+
+// ADX computes Wilder's Average Directional Index over `period` candles,
+// along with the +DI/-DI directional indicators it's built from. ADX
+// measures trend STRENGTH regardless of direction (0-100, conventionally
+// "trending" above ~25); +DI/-DI tell you which direction is winning.
+// Returns (0, 0, 0) when there isn't enough history for a full Wilder
+// smoothing pass -- two `period`-length windows: one to seed the smoothed
+// True Range/+DM/-DM series, one more to seed the ADX average of DX itself.
+func ADX(candles []Candle, period int) (adx, plusDI, minusDI float64) {
+	if period < 1 || len(candles) < period*2+1 {
+		return 0, 0, 0
+	}
+
+	trs := make([]float64, 0, len(candles)-1)
+	plusDMs := make([]float64, 0, len(candles)-1)
+	minusDMs := make([]float64, 0, len(candles)-1)
+	for i := 1; i < len(candles); i++ {
+		high, low := candles[i].High, candles[i].Low
+		prevHigh, prevLow, prevClose := candles[i-1].High, candles[i-1].Low, candles[i-1].Close
+		tr := math.Max(high-low, math.Max(math.Abs(high-prevClose), math.Abs(low-prevClose)))
+		trs = append(trs, tr)
+
+		upMove, downMove := high-prevHigh, prevLow-low
+		plusDM, minusDM := 0.0, 0.0
+		if upMove > downMove && upMove > 0 {
+			plusDM = upMove
+		}
+		if downMove > upMove && downMove > 0 {
+			minusDM = downMove
+		}
+		plusDMs = append(plusDMs, plusDM)
+		minusDMs = append(minusDMs, minusDM)
+	}
+
+	// Wilder's running smoothing: seed with a plain sum of the first
+	// `period` values, then roll forward -- distinct from EMA's smoothing
+	// constant (2/(period+1)); Wilder's own is 1/period.
+	wilderSmooth := func(values []float64, period int) []float64 {
+		if len(values) < period {
+			return nil
+		}
+		out := make([]float64, 0, len(values)-period+1)
+		sum := 0.0
+		for i := 0; i < period; i++ {
+			sum += values[i]
+		}
+		out = append(out, sum)
+		for i := period; i < len(values); i++ {
+			sum = sum - sum/float64(period) + values[i]
+			out = append(out, sum)
+		}
+		return out
+	}
+	smoothTR := wilderSmooth(trs, period)
+	smoothPlusDM := wilderSmooth(plusDMs, period)
+	smoothMinusDM := wilderSmooth(minusDMs, period)
+	if len(smoothTR) == 0 {
+		return 0, 0, 0
+	}
+
+	dxSeries := make([]float64, len(smoothTR))
+	for i := range smoothTR {
+		if smoothTR[i] == 0 {
+			continue
+		}
+		pDI := 100 * smoothPlusDM[i] / smoothTR[i]
+		mDI := 100 * smoothMinusDM[i] / smoothTR[i]
+		if sum := pDI + mDI; sum > 0 {
+			dxSeries[i] = 100 * math.Abs(pDI-mDI) / sum
+		}
+	}
+	if len(dxSeries) < period {
+		return 0, 0, 0
+	}
+
+	adx = SMA(dxSeries[:period], period) // Wilder seeds ADX as a plain average of the first `period` DX values
+	for i := period; i < len(dxSeries); i++ {
+		adx = (adx*float64(period-1) + dxSeries[i]) / float64(period)
+	}
+
+	lastTR, lastPlusDM, lastMinusDM := smoothTR[len(smoothTR)-1], smoothPlusDM[len(smoothPlusDM)-1], smoothMinusDM[len(smoothMinusDM)-1]
+	if lastTR > 0 {
+		plusDI = 100 * lastPlusDM / lastTR
+		minusDI = 100 * lastMinusDM / lastTR
+	}
+	return adx, plusDI, minusDI
+}
+
 // PearsonCorrelation computes the Pearson correlation coefficient between
 // two equal-length (or near-equal-length -- the shorter length is used)
 // return series. Returns 0 if either series has fewer than 2 usable points,

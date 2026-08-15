@@ -7,7 +7,7 @@ import (
 	"go.uber.org/zap"
 )
 
-// seedStrategy describes one of the twenty-five marketplace strategies for the
+// seedStrategy describes one of the thirty marketplace strategies for the
 // initial DB seed. Config carries every user-tunable parameter the engine
 // (internal/engine/strategies.go) actually reads -- nothing here is
 // decorative. Stats is deliberately left as {"backtest_status":"pending"}
@@ -358,9 +358,74 @@ var seedStrategies = []seedStrategy{
 		},
 		RiskLevel: "high", HoldingPeriod: "intraday", MinCapital: 100000,
 	},
+	// -------------------------------------------------------------------
+	// Fifth batch (26-30) -- added after a plain-language discussion with
+	// the platform owner about what else was worth trying. See
+	// internal/engine/strategies3.go's header for the long-only redesigns
+	// two of these needed (no shorting on this platform at all).
+	// -------------------------------------------------------------------
+	{
+		Name:            "Squeeze Release",
+		EngineKey:       "bollinger_keltner_squeeze",
+		Category:        "Volatility",
+		Description:     "Waits for a volatility squeeze -- Bollinger Bands compressed inside the Keltner Channel -- then buys the breakout when it releases.",
+		LongDescription: "John Carter's 'TTM Squeeze': when Bollinger Bands (price-standard-deviation based) contract inside the Keltner Channel (ATR-based), volatility has compressed to an unusually tight range -- a coiled spring, statistically likely to expand. This buys the bar the bands expand back outside the channel, provided price is above the Keltner midline (its direction filter). A simplified read of the original indicator's direction: the real TTM Squeeze plots a full linear-regression momentum histogram, this compares price to an EMA instead.",
+		Config: map[string]interface{}{
+			"bbPeriod": 20, "bbStdDev": 2.0, "kcPeriod": 20, "kcMultiple": 1.5,
+			"positionSize": 0.08, "maxPositions": 6,
+		},
+		RiskLevel: "medium", HoldingPeriod: "swing", MinCapital: 8000,
+	},
+	{
+		Name:            "Turn-of-Month Effect",
+		EngineKey:       "turn_of_month",
+		Category:        "Seasonality",
+		Description:     "Holds the Nifty only around month boundaries -- the last couple of trading days of one month through the first few of the next -- cash the rest of the time.",
+		LongDescription: "Ariel (1987) documented that US equity returns cluster around calendar month boundaries far more than a uniform distribution across the month would predict; the effect has since been replicated across multiple markets including India. This holds a Nifty 50 ETF only during the last N trading days of a month through the first M trading days of the next, sitting entirely in cash the rest of the time -- a single broad-market sleeve position, not a stock-picking strategy.",
+		Config: map[string]interface{}{
+			"daysBeforeMonthEnd": 2, "daysAfterMonthStart": 3, "positionSize": 0.9,
+		},
+		RiskLevel: "low", HoldingPeriod: "swing", MinCapital: 5000,
+	},
+	{
+		Name:            "IT Pair Rotation",
+		EngineKey:       "pairs_relative_rotation",
+		Category:        "Mean Reversion",
+		Description:     "Rotates between TCS and Infosys based on which one is statistically cheap relative to the other right now.",
+		LongDescription: "Classic pairs trading/statistical arbitrage goes long the cheap leg of two historically co-moving instruments and short the rich one, betting the spread reverts to its historical mean. This platform permits no short positions at all (0x leverage by policy), so this is a long-only redesign: it holds 100% of this automation's capital in whichever of TCS or Infosys -- two large-cap Indian IT services majors, a standard example of a domestically correlated pair -- is currently cheap relative to the other by z-score on their log-price spread, and moves to cash once the spread has reverted back near its own trailing mean. Never short, never both legs at once.",
+		Config: map[string]interface{}{
+			"legA": "TCS", "legB": "INFY", "lookbackDays": 60,
+			"entryZ": 1.5, "exitZ": 0.3, "positionSize": 0.9,
+		},
+		RiskLevel: "medium", HoldingPeriod: "swing", MinCapital: 25000,
+	},
+	{
+		Name:            "ADX Trend Gate",
+		EngineKey:       "adx_trend_gate",
+		Category:        "Trend Following",
+		Description:     "Only takes a trend-following entry when Wilder's ADX confirms the market is actually trending, not chopping sideways.",
+		LongDescription: "A raw moving-average crossover trades every signal it sees, including the false ones a range-bound, choppy market throws off. Wilder's ADX measures trend STRENGTH independent of direction (0-100, conventionally read as trending above ~25); this requires ADX above that gate, its own +DI leading -DI for direction, and price above a 50-day average, before entering -- a stricter filter than GoldenCross or TripleMovingAverageAlignment, at the cost of entering later and skipping setups a looser crossover would take.",
+		Config: map[string]interface{}{
+			"adxPeriod": 14, "adxThreshold": 25, "trendSMALength": 50,
+			"positionSize": 0.08, "maxPositions": 8,
+		},
+		RiskLevel: "medium", HoldingPeriod: "swing", MinCapital: 5000,
+	},
+	{
+		Name:            "Turtle Soup Reversal",
+		EngineKey:       "turtle_soup_reversal",
+		Category:        "Breakout",
+		Description:     "Buys a failed breakdown -- a new N-day low that closes back above the level it just broke, often a stop-hunt rather than a real move.",
+		LongDescription: "Linda Bradford Raschke's 'Turtle Soup': a deliberate fade of the original Turtle system's own entry rule. When price breaks below its trailing N-day low -- exactly the kind of breakdown a Donchian breakout system enters ON -- but closes back above that level within a day or two, the break likely swept out stop-loss orders sitting just below the range rather than starting a real move, and often reverses hard. The original pattern is symmetric (also fades failed breakOUTs, entering short); only the bullish half exists here, since this platform permits no short positions.",
+		Config: map[string]interface{}{
+			"lookbackDays": 20, "atrStopMultiple": 1.5,
+			"positionSize": 0.08, "maxPositions": 6,
+		},
+		RiskLevel: "high", HoldingPeriod: "swing", MinCapital: 5000,
+	},
 }
 
-// SeedStrategies upserts the twenty-five marketplace strategies by EngineKey, so it's
+// SeedStrategies upserts the thirty marketplace strategies by EngineKey, so it's
 // safe to call on every startup: existing rows are updated (in case Config
 // defaults changed), nothing is duplicated, and no user-created strategies
 // (AuthorID != nil, once that feature exists) are touched.

@@ -164,6 +164,9 @@ var universeScopedEngineKeys = map[string]bool{
 	"atr_channel_breakout":      true,
 	"consecutive_up_streak":     true,
 	"volume_confirmed_breakout": true,
+	"bollinger_keltner_squeeze": true,
+	"adx_trend_gate":            true,
+	"turtle_soup_reversal":      true,
 }
 
 // SymbolScoped reports whether a strategy with this EngineKey would honor a

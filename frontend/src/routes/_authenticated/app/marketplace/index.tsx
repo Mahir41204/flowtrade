@@ -25,8 +25,8 @@ export const Route = createFileRoute("/_authenticated/app/marketplace/")({
 // Every strategy's backend Category (see database/seed.go) rolls up into
 // exactly one of these six families, grouped by what the strategy actually
 // reads to make a decision -- price strength, a range breakout, a dip, risk
-// level, fundamentals, or time of day -- not by performance. Order is
-// alphabetical on purpose: this list must never read as a ranking.
+// level, fundamentals, or a calendar/time edge -- not by performance. Order
+// is alphabetical on purpose: this list must never read as a ranking.
 const FAMILY_ORDER = [
   "Breakout",
   "Mean Reversion",
@@ -49,6 +49,7 @@ const CATEGORY_TO_FAMILY: Record<string, Family> = {
   Value: "Value & Quality",
   Quality: "Value & Quality",
   "Session Timing": "Session Timing",
+  Seasonality: "Session Timing",
 };
 // A category this map doesn't know about (a future strategy added without
 // updating it) still gets a home instead of silently vanishing from the
@@ -61,7 +62,7 @@ function familyOf(category: string): Family | typeof OTHER_FAMILY {
 const FAMILY_BLURB: Record<Family | typeof OTHER_FAMILY, string> = {
   Breakout: "Enters when price pushes past a defined range.",
   "Mean Reversion": "Buys short-term dips or oversold moves.",
-  "Session Timing": "Built around a specific time-of-day edge.",
+  "Session Timing": "Built around a specific time-of-day or calendar edge.",
   "Trend & Momentum": "Follows strength already in motion.",
   "Value & Quality": "Ranks businesses on financial fundamentals. Paper mode only.",
   "Volatility & Defensive": "Manages exposure by risk level rather than picking a direction.",

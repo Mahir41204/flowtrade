@@ -71,6 +71,11 @@ func TestSymbolScoped(t *testing.T) {
 		{"volatility_targeted_allocation", false},
 		{"blended", false},
 		{"some_future_strategy_nobody_registered_yet", false},
+		{"bollinger_keltner_squeeze", true},
+		{"adx_trend_gate", true},
+		{"turtle_soup_reversal", true},
+		{"turn_of_month", false},
+		{"pairs_relative_rotation", false},
 	}
 	for _, tc := range cases {
 		if got := SymbolScoped(tc.engineKey); got != tc.want {

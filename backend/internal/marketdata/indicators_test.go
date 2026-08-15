@@ -1,6 +1,9 @@
 package marketdata
 
-import "testing"
+import (
+	"math"
+	"testing"
+)
 
 const epsilon = 1e-6
 
@@ -55,6 +58,66 @@ func TestRSI(t *testing.T) {
 	// Not enough history yet -- neutral, not a misleadingly precise number.
 	if got := RSI([]float64{100, 101}, 14); !almostEqual(got, 50) {
 		t.Errorf("RSI(insufficient history) = %v, want 50 (neutral)", got)
+	}
+}
+
+// trendingCandles builds a steady uptrend (each bar's range shifted up from
+// the last, no overlap) -- exactly the shape ADX is supposed to read as a
+// strong trend.
+func trendingCandles(n int) []Candle {
+	out := make([]Candle, n)
+	for i := 0; i < n; i++ {
+		base := 100 + float64(i)
+		out[i] = Candle{Open: base, High: base + 1.5, Low: base - 0.5, Close: base + 1}
+	}
+	return out
+}
+
+// choppyCandles builds a range-bound series -- a fast, small-amplitude sine
+// wave, so both High and Low genuinely oscillate up and down with no net
+// direction (not just Close), giving comparable +DM and -DM in roughly
+// equal measure. ADX should read low here, DI+ and DI- should stay close
+// together, unlike trendingCandles' one-directional run.
+func choppyCandles(n int) []Candle {
+	out := make([]Candle, n)
+	for i := 0; i < n; i++ {
+		center := 100 + 2*math.Sin(float64(i)*0.9)
+		out[i] = Candle{Open: center, High: center + 1, Low: center - 1, Close: center}
+	}
+	return out
+}
+
+func TestADX(t *testing.T) {
+	trendADX, plusDI, minusDI := ADX(trendingCandles(60), 14)
+	if trendADX <= 25 {
+		t.Errorf("ADX(steady uptrend) = %v, want > 25 (a real trend)", trendADX)
+	}
+	if plusDI <= minusDI {
+		t.Errorf("+DI (%v) should lead -DI (%v) in a steady uptrend", plusDI, minusDI)
+	}
+
+	choppyADX, _, _ := ADX(choppyCandles(60), 14)
+	if choppyADX >= trendADX {
+		t.Errorf("ADX(choppy range) = %v, want less than the trending series' %v", choppyADX, trendADX)
+	}
+
+	// Not enough history for two full Wilder-smoothing passes -- degrades to
+	// zero rather than a misleading number or a panic.
+	if adx, pDI, mDI := ADX(trendingCandles(10), 14); adx != 0 || pDI != 0 || mDI != 0 {
+		t.Errorf("ADX(insufficient history) = (%v, %v, %v), want (0, 0, 0)", adx, pDI, mDI)
+	}
+}
+
+func TestKeltnerChannels(t *testing.T) {
+	middle, upper, lower := KeltnerChannels(trendingCandles(30), 20, 1.5)
+	if !(lower < middle && middle < upper) {
+		t.Errorf("KeltnerChannels bands out of order: lower=%v middle=%v upper=%v", lower, middle, upper)
+	}
+
+	// Empty input degrades to all-zero rather than panicking (EMA/ATR both
+	// already degrade this way individually; this checks the combination).
+	if middle, upper, lower := KeltnerChannels(nil, 20, 1.5); middle != 0 || upper != 0 || lower != 0 {
+		t.Errorf("KeltnerChannels(empty) = (%v, %v, %v), want (0, 0, 0)", middle, upper, lower)
 	}
 }
 
