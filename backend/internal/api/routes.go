@@ -327,6 +327,10 @@ func SetupRoutes(r *gin.Engine) {
 				adminGroup.POST("/strategies/:id/sebi-registration", tradingOrHigher, adminHandler.FileSEBIRegistration)
 				adminGroup.POST("/sebi-registrations/:id/revoke", tradingOrHigher, adminHandler.RevokeSEBIRegistration)
 				adminGroup.PATCH("/strategies/:id/min-capital", platformAdminOnly, adminHandler.UpdateMinCapital)
+				// Pulls named strategies off the marketplace and stops/sells
+				// out every automation that ran one -- see
+				// handlers.RunStrategyRetirement's own doc comment.
+				adminGroup.POST("/strategies/retire", platformAdminOnly, adminHandler.RetireStrategies)
 				// The single most consequential endpoint in this app -- see
 				// handlers.FlattenHandler.FlattenAll's own doc comment.
 				flattenHandler := &handlers.FlattenHandler{}
