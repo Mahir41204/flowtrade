@@ -10,6 +10,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
+	"go.uber.org/zap"
 )
 
 type BacktestHandler struct{}
@@ -79,11 +80,18 @@ func (h *BacktestHandler) Run(c *gin.Context) {
 		// first because the data isn't deep enough yet, the second because
 		// this harness is structurally unable to price a session-timed
 		// strategy (see backtest.ErrNotBacktestable). Neither is a server
-		// fault, and both carry a message written to be read by the user.
+		// fault, and both carry a message written to be read by the user --
+		// anything else reaching this point (e.g. a DB write failing inside
+		// RunAndPersist) is a real internal error and must not be echoed
+		// the same way.
+		msg := "Unable to run this backtest right now. Please try again, or contact support if this continues."
 		if errors.Is(err, backtest.ErrNoUsableHistory) || errors.Is(err, backtest.ErrNotBacktestable) {
 			status = http.StatusUnprocessableEntity
+			msg = err.Error()
+		} else {
+			zap.L().Error("backtest: unexpected error reaching the API boundary", zap.Error(err))
 		}
-		c.JSON(status, gin.H{"error": err.Error(), "run": run})
+		c.JSON(status, gin.H{"error": msg, "run": run})
 		return
 	}
 

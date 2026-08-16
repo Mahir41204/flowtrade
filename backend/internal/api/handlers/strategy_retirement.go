@@ -122,8 +122,7 @@ func RunStrategyRetirement(items []StrategyRetirementItem) []StrategyRetirementR
 // (HaltAutomations, StopSellAll).
 func (h *AdminHandler) RetireStrategies(c *gin.Context) {
 	var req RetireStrategiesRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+	if !bindJSON(c, &req) {
 		return
 	}
 

@@ -93,8 +93,7 @@ func (h *KYCHandler) SubmitKYC(c *gin.Context) {
 	userID := userIDVal.(uuid.UUID)
 
 	var req SubmitKYCRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+	if !bindJSON(c, &req) {
 		return
 	}
 	if !panPattern.MatchString(req.PAN) {
@@ -271,8 +270,7 @@ func (h *KYCHandler) ReviewKYC(c *gin.Context) {
 	targetUserID := c.Param("userId")
 
 	var req ReviewKYCRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+	if !bindJSON(c, &req) {
 		return
 	}
 

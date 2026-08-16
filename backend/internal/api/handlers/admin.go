@@ -623,8 +623,7 @@ func (h *AdminHandler) ImposeRestriction(c *gin.Context) {
 		return
 	}
 	var req ImposeRestrictionRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+	if !bindJSON(c, &req) {
 		return
 	}
 	if !validRestrictionKinds[req.Kind] {
@@ -837,8 +836,7 @@ func (h *AdminHandler) FileSEBIRegistration(c *gin.Context) {
 	id := c.Param("id")
 
 	var req FileSEBIRegistrationRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+	if !bindJSON(c, &req) {
 		return
 	}
 
@@ -907,8 +905,7 @@ func (h *AdminHandler) RevokeSEBIRegistration(c *gin.Context) {
 		return
 	}
 	var req RevokeSEBIRegistrationRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+	if !bindJSON(c, &req) {
 		return
 	}
 
@@ -975,8 +972,7 @@ func (h *AdminHandler) UpdateMinCapital(c *gin.Context) {
 	id := c.Param("id")
 
 	var req UpdateMinCapitalRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+	if !bindJSON(c, &req) {
 		return
 	}
 
@@ -1061,8 +1057,7 @@ func (h *AdminHandler) GrantAdminScope(c *gin.Context) {
 		return
 	}
 	var req AdminScopeRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+	if !bindJSON(c, &req) {
 		return
 	}
 	if !validAdminScope(req.Scope) {

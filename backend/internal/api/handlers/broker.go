@@ -87,8 +87,7 @@ func (h *BrokerHandler) Connect(c *gin.Context) {
 	userID, _ := c.Get("user_id")
 
 	var req ConnectBrokerRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+	if !bindJSON(c, &req) {
 		return
 	}
 	if betaModeBlocked(c, req.Broker) {
@@ -253,8 +252,7 @@ func (h *BrokerHandler) CompleteHostedLogin(c *gin.Context) {
 	}
 
 	var req HostedLoginCallbackRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+	if !bindJSON(c, &req) {
 		return
 	}
 
@@ -483,8 +481,7 @@ func (h *BrokerHandler) ToggleAutoTrading(c *gin.Context) {
 	id := c.Param("id")
 
 	var req ToggleAutoTradingRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+	if !bindJSON(c, &req) {
 		return
 	}
 

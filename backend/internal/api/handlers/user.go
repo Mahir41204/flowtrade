@@ -43,8 +43,7 @@ func (h *UserHandler) UpdateProfile(c *gin.Context) {
 		Phone       string `json:"phone"`
 	}
 
-	if err := c.ShouldBindJSON(&updates); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+	if !bindJSON(c, &updates) {
 		return
 	}
 

@@ -166,8 +166,7 @@ func (h *OrderHandler) ModifyOrder(c *gin.Context) {
 	id := c.Param("id")
 
 	var req ModifyOrderRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+	if !bindJSON(c, &req) {
 		return
 	}
 	if req.Qty == nil && req.StopPrice == nil && req.LimitPrice == nil {

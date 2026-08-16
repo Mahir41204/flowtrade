@@ -55,8 +55,7 @@ func (h *WatchlistHandler) Add(c *gin.Context) {
 	userID, _ := c.Get("user_id")
 
 	var req AddWatchlistItemRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+	if !bindJSON(c, &req) {
 		return
 	}
 

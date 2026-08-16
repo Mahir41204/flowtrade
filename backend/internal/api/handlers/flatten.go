@@ -97,8 +97,7 @@ func (h *FlattenHandler) FlattenAll(c *gin.Context) {
 	}
 
 	var req FlattenAllRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+	if !bindJSON(c, &req) {
 		return
 	}
 	if req.Confirm != flattenConfirmPhrase {

@@ -187,8 +187,7 @@ func (h *StrategyHandler) CreateBlend(c *gin.Context) {
 	userID := userIDVal.(uuid.UUID)
 
 	var req CreateBlendRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+	if !bindJSON(c, &req) {
 		return
 	}
 	if len(req.StrategyIDs) < 2 || len(req.StrategyIDs) > 3 {
@@ -332,8 +331,7 @@ func (h *StrategyHandler) ToggleFavorite(c *gin.Context) {
 	userID, _ := c.Get("user_id")
 
 	var req ToggleFavoriteRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+	if !bindJSON(c, &req) {
 		return
 	}
 

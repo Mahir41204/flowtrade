@@ -10,6 +10,8 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"go.uber.org/zap"
 )
 
 // ist is fixed rather than loaded from the system tzdata database, which
@@ -42,7 +44,15 @@ func (c *Client) HostedLoginURL() (string, error) {
 		return "", broker.ErrNotConfigured
 	}
 	if c.cfg.RedirectURI == "" {
-		return "", fmt.Errorf("upstox: no redirect URI configured (UPSTOX_REDIRECT_URI / PUBLIC_APP_URL)")
+		// The env var names belong in the server log for whoever fixes the
+		// deployment config, not in a client response -- a customer hitting
+		// this can't do anything about a missing UPSTOX_REDIRECT_URI/
+		// PUBLIC_APP_URL, and telling them the names only exposes
+		// deployment detail that has no business leaving this process. See
+		// config.Config.UpstoxRedirectURI's doc comment for where the value
+		// should come from.
+		zap.L().Error("upstox: HostedLoginURL called with no RedirectURI configured -- set UPSTOX_REDIRECT_URI or PUBLIC_APP_URL")
+		return "", broker.ErrNotConfigured
 	}
 	v := url.Values{}
 	v.Set("response_type", "code")

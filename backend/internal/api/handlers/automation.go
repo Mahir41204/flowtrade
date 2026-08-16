@@ -140,8 +140,7 @@ func (h *AutomationHandler) Create(c *gin.Context) {
 	}
 
 	var req CreateAutomationRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+	if !bindJSON(c, &req) {
 		return
 	}
 
@@ -481,8 +480,7 @@ func (h *AutomationHandler) UpdateStatus(c *gin.Context) {
 	id := c.Param("id")
 
 	var req UpdateStatusRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+	if !bindJSON(c, &req) {
 		return
 	}
 
@@ -713,8 +711,7 @@ func (h *AutomationHandler) StopSellAll(c *gin.Context) {
 	userID := userIDVal.(uuid.UUID)
 
 	var req StopSellAllRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+	if !bindJSON(c, &req) {
 		return
 	}
 	if req.Confirm != stopSellAllConfirmPhrase {
@@ -813,8 +810,7 @@ func (h *AutomationHandler) UpdateCapital(c *gin.Context) {
 	id := c.Param("id")
 
 	var req UpdateCapitalRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+	if !bindJSON(c, &req) {
 		return
 	}
 
@@ -1134,8 +1130,7 @@ func (h *AutomationHandler) Sell(c *gin.Context) {
 	}
 
 	var req SellRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+	if !bindJSON(c, &req) {
 		return
 	}
 	if req.Qty != risk.RoundBuyQty(req.Qty) {
@@ -1233,13 +1228,14 @@ func (h *AutomationHandler) Sell(c *gin.Context) {
 		Side: "sell", Qty: req.Qty, Price: marketPrice, PriceOf: storedPriceLookup,
 	})
 	if err != nil {
+		msg := ledgerErrorMessage(err)
 		database.DB.Model(&models.Order{}).Where("id = ?", order.ID).
-			Updates(map[string]any{"status": "rejected", "reason": err.Error()})
+			Updates(map[string]any{"status": "rejected", "reason": msg})
 		status := http.StatusUnprocessableEntity
 		if !errors.Is(err, ledger.ErrInsufficientCash) && !errors.Is(err, ledger.ErrInsufficientPosition) {
 			status = http.StatusInternalServerError
 		}
-		c.JSON(status, gin.H{"error": err.Error()})
+		c.JSON(status, gin.H{"error": msg})
 		return
 	}
 

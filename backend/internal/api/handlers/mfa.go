@@ -86,8 +86,7 @@ func (h *AuthHandler) ConfirmMFA(c *gin.Context) {
 	userID := c.MustGet("user_id").(uuid.UUID)
 
 	var req ConfirmMFARequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+	if !bindJSON(c, &req) {
 		return
 	}
 
@@ -150,8 +149,7 @@ func (h *AuthHandler) DisableMFA(c *gin.Context) {
 	userID := c.MustGet("user_id").(uuid.UUID)
 
 	var req DisableMFARequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+	if !bindJSON(c, &req) {
 		return
 	}
 
@@ -258,8 +256,7 @@ func clearMFAAttempts(userID uuid.UUID) {
 // consumes a backup code) and, only then, issues a real session.
 func (h *AuthHandler) VerifyMFALogin(c *gin.Context) {
 	var req VerifyMFARequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+	if !bindJSON(c, &req) {
 		return
 	}
 

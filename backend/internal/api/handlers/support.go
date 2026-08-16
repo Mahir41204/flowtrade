@@ -32,8 +32,7 @@ func (h *SupportHandler) SubmitSupportMessage(c *gin.Context) {
 	userID := userIDVal.(uuid.UUID)
 
 	var req SubmitSupportMessageRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+	if !bindJSON(c, &req) {
 		return
 	}
 	message := strings.TrimSpace(req.Message)
