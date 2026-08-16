@@ -423,15 +423,13 @@ export interface Order {
   created_at: string;
 }
 
+// Deliberately generic -- see engine.genericTradeReason's own doc comment.
+// A strategy's actual rule logic (which indicator, what threshold) is kept
+// out of every customer-facing surface by design, not just left off this
+// type; don't add fields here that would reintroduce it.
 export interface TradeExplanation {
   strategy?: string;
   reason?: string;
-  triggeredRule?: string;
-  marketContext?: { close: number; sma20: number; sma50: number; rsi14: number };
-  riskEvaluation?: { reason?: string; sizingReason?: string };
-  sizingModel?: string;
-  sizingReason?: string;
-  algoId?: string;
   executionTs?: string;
   source?: string;
   /** Which candidate pool the strategy ranked over: "automation" (this automation's own Symbols override), "watchlist", or "nifty50" (see engine.ResolveUniverse). */

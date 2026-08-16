@@ -582,12 +582,7 @@ func (s *LiveRuntime) place(ctx context.Context, b broker.Broker, session broker
 	// cancelled/rejected at the exchange.
 	explanation, _ := json.Marshal(map[string]interface{}{
 		"strategy":       auto.Strategy.Name,
-		"reason":         target.Reason,
-		"triggeredRule":  target.TriggeredRule,
-		"sizingModel":    decision.SizingModel,
-		"sizingReason":   decision.SizingReason,
-		"algoId":         decision.AlgoID,
-		"riskStages":     decision.Stages,
+		"reason":         genericTradeReason(auto.Strategy.Name, decision.FinalSide),
 		"universeSource": universeSource,
 		"brokerOrderId":  result.BrokerOrderID,
 		"executionTs":    time.Now().Format(time.RFC3339),
@@ -634,7 +629,7 @@ func (s *LiveRuntime) place(ctx context.Context, b broker.Broker, session broker
 		title = fmt.Sprintf("Live: sold %.0f %s @ Rs.%.2f (submitted)", decision.FinalQty, target.Symbol, price)
 	}
 	notify.Create(auto.UserID, "trade_executed", title,
-		fmt.Sprintf("%s -- %s -- broker order %s", auto.Strategy.Name, target.Reason, result.BrokerOrderID), "")
+		fmt.Sprintf("%s -- broker order %s", genericTradeReason(auto.Strategy.Name, decision.FinalSide), result.BrokerOrderID), "")
 }
 
 // protectiveStopDoneStatuses treats anything NOT in this "known done" set as

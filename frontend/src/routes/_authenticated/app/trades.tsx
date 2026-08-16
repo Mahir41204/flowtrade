@@ -382,40 +382,7 @@ function Trades() {
                 <div>
                   <p className="text-xs uppercase text-muted-foreground">Why this trade</p>
                   <p>{exp.reason}</p>
-                  <p className="mt-1 text-xs text-muted-foreground">
-                    Triggered rule: <code>{exp.triggeredRule}</code>
-                  </p>
                 </div>
-                {exp.marketContext && (
-                  <div>
-                    <p className="text-xs uppercase text-muted-foreground">Market context</p>
-                    <div className="mt-1 grid grid-cols-2 gap-2 text-xs">
-                      <div>
-                        Close: <span className="num">₹{exp.marketContext.close?.toFixed(2)}</span>
-                      </div>
-                      <div>
-                        SMA20: <span className="num">₹{exp.marketContext.sma20?.toFixed(2)}</span>
-                      </div>
-                      <div>
-                        SMA50: <span className="num">₹{exp.marketContext.sma50?.toFixed(2)}</span>
-                      </div>
-                      <div>
-                        RSI14: <span className="num">{exp.marketContext.rsi14?.toFixed(1)}</span>
-                      </div>
-                    </div>
-                  </div>
-                )}
-                {exp.riskEvaluation && (
-                  <div>
-                    <p className="text-xs uppercase text-muted-foreground">Risk decision</p>
-                    <p className="text-xs text-muted-foreground">{exp.riskEvaluation.reason}</p>
-                    {exp.riskEvaluation.sizingReason && (
-                      <p className="text-xs text-muted-foreground">
-                        {exp.riskEvaluation.sizingReason}
-                      </p>
-                    )}
-                  </div>
-                )}
                 <div className="border-t border-border pt-3 text-xs text-muted-foreground">
                   Realized P/L:{" "}
                   <span

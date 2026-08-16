@@ -17,6 +17,26 @@ import (
 	"gorm.io/gorm/clause"
 )
 
+// genericTradeReason is the customer-facing explanation for a filled
+// order: which strategy, which direction, nothing else. The real,
+// detailed target.Reason a strategy actually produced (which indicator,
+// what threshold, what crossed what) still gets recorded in full on this
+// automation's own models.StrategyDecision journal (see recordDecision) --
+// an internal record no API currently exposes to anyone, customer or
+// admin. Nothing about explainability is lost, only what reaches
+// customer-visible Order.Reason, Trade.Explanation, in-app notifications,
+// and emailed/downloadable reports -- all of which read from the SAME
+// value written here, so genericizing it once at the point of creation
+// fixes every one of those surfaces rather than needing each strategy's
+// ~60-odd individual Reason strings redacted by hand.
+func genericTradeReason(strategyName, side string) string {
+	verb := "Buy"
+	if side == "sell" {
+		verb = "Sell"
+	}
+	return fmt.Sprintf("%s signal from %s.", verb, strategyName)
+}
+
 type SimulationRuntime struct {
 	ticker *time.Ticker
 	quit   chan struct{}
@@ -762,7 +782,7 @@ func (s *SimulationRuntime) tick() {
 				ID: uuid.New(), UserID: auto.UserID, AutomationID: &auto.ID, Mode: auto.Mode,
 				Symbol: target.Symbol, Side: decision.FinalSide, OrderType: "market", Qty: decision.FinalQty,
 				StopPrice: target.StopLossPrice, AlgoID: decision.AlgoID, Status: "filled",
-				Reason: target.Reason, RiskEval: string(riskEvalJSON),
+				Reason: genericTradeReason(auto.Strategy.Name, decision.FinalSide), RiskEval: string(riskEvalJSON),
 				IdempotencyKey: idempotencyKey("engine-fill", auto.ID, target.Symbol, decision.FinalSide, now),
 			}
 			createResult := database.DB.Clauses(clause.OnConflict{DoNothing: true}).Create(&order)
@@ -824,12 +844,7 @@ func (s *SimulationRuntime) tick() {
 
 			explanation, _ := json.Marshal(map[string]interface{}{
 				"strategy":       auto.Strategy.Name,
-				"reason":         target.Reason,
-				"triggeredRule":  target.TriggeredRule,
-				"sizingModel":    decision.SizingModel,
-				"sizingReason":   decision.SizingReason,
-				"algoId":         decision.AlgoID,
-				"riskStages":     decision.Stages,
+				"reason":         genericTradeReason(auto.Strategy.Name, decision.FinalSide),
 				"universeSource": universeSource,
 				"universeSize":   len(universe),
 				"executionTs":    time.Now().Format(time.RFC3339),
@@ -856,7 +871,7 @@ func (s *SimulationRuntime) tick() {
 			}
 			meta, _ := json.Marshal(map[string]interface{}{"symbol": target.Symbol, "pnl": pnl})
 			notify.Create(auto.UserID, "trade_executed", title,
-				fmt.Sprintf("%s -- %s", auto.Strategy.Name, target.Reason), string(meta))
+				genericTradeReason(auto.Strategy.Name, decision.FinalSide), string(meta))
 		}
 
 		updates := map[string]interface{}{"last_tick_at": now}

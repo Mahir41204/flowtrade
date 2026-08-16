@@ -91,7 +91,7 @@ const NAV_GROUPS = [
         icon: History,
         label: "Trade history",
         to: "/app/trades",
-        body: "Every trade you've made, each with a full explanation of why it happened.",
+        body: "Every trade you've made, with a plain-language note on what triggered it.",
       },
       {
         icon: LineChart,
