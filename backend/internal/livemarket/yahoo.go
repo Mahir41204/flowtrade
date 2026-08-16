@@ -63,6 +63,14 @@ func yahooSymbol(ticker string) string {
 	case marketdata.RefUSTech:
 		return "^IXIC"
 	}
+	// Yahoo's continuous-futures-contract convention (GC=F gold, SI=F
+	// silver, CL=F crude, ES=F S&P e-mini, ...) -- passed through as-is
+	// rather than getting the default .NS suffix, same reasoning as the
+	// reference series above. No real NSE ticker ends in "=F", so this
+	// can't collide with one.
+	if strings.HasSuffix(t, "=F") {
+		return t
+	}
 	return t + ".NS"
 }
 

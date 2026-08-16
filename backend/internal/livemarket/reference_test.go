@@ -46,6 +46,24 @@ func TestYahooSymbolStillSuffixesNSETickers(t *testing.T) {
 	}
 }
 
+// TestYahooSymbolPassesThroughFuturesTickers guards the continuous-futures
+// convention (GC=F, SI=F, ...) added for backtesting exploratory global
+// futures data: these must reach Yahoo unmodified, not as "GC=F.NS".
+func TestYahooSymbolPassesThroughFuturesTickers(t *testing.T) {
+	cases := map[string]string{
+		"GC=F": "GC=F",
+		"SI=F": "SI=F",
+		"CL=F": "CL=F",
+		"ES=F": "ES=F",
+		"gc=f": "GC=F", // upper-cased same as every other path
+	}
+	for in, want := range cases {
+		if got := yahooSymbol(in); got != want {
+			t.Errorf("yahooSymbol(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
 // TestReferenceSeriesAreNotTradeable is the invariant the whole
 // reference-series concept rests on: these are rule inputs, and no path that
 // turns a symbol into an order may recognise them. Both lookups below are
