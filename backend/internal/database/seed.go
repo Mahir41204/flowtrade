@@ -39,7 +39,7 @@ var seedStrategies = []seedStrategy{
 		EngineKey:       "momentum_12_1",
 		Category:        "Momentum",
 		Description:     "Buys the market's current leaders, rotates out when they lose their edge.",
-		LongDescription: "Ranks the tracked universe by trailing 12-month return (excluding the most recent month) and holds the top-ranked names, with an optional 200-day trend filter. Rebalances periodically. Based on Jegadeesh & Titman (1993) and decades of cross-market replication.",
+		LongDescription: "Continually identifies which stocks are already leading the market and holds them, rotating out the moment they start losing ground to the rest of the field. Performs best when strength tends to persist, and gives back more in choppy, directionless markets. Rebalances periodically rather than reacting to every daily move.",
 		Config: map[string]interface{}{
 			"holdings": 8, "trendFilter": true, "maxSingleWeight": 0.20, "rebalanceMinutes": 43200,
 		},
@@ -50,7 +50,7 @@ var seedStrategies = []seedStrategy{
 		EngineKey:       "trend_200sma",
 		Category:        "Trend Following",
 		Description:     "Stays invested while the market trends up, steps aside when it turns down.",
-		LongDescription: "The classic 200-day moving average timing model: long domestic equity while price is above its 200-day SMA, into a safety/cash sleeve when it isn't. Based on Brock/Lakonishok/LeBaron (1992) and Faber (2007).",
+		LongDescription: "A long-term trend-timing approach: stays fully invested in the broad domestic market while the underlying trend is intact, and moves to a defensive/cash position once that trend breaks down. Designed to sit out prolonged downturns rather than ride them out, at the cost of lagging a market that whipsaws sideways.",
 		Config: map[string]interface{}{
 			"smaLength": 200, "rebalanceMinutes": 43200,
 		},
@@ -61,7 +61,7 @@ var seedStrategies = []seedStrategy{
 		EngineKey:       "rsi2_mean_reversion",
 		Category:        "Mean Reversion",
 		Description:     "Buys sharp, short-lived dips in stocks that are otherwise trending up.",
-		LongDescription: "Connors RSI(2) mean reversion: buys when a 2-day RSI shows a sharp oversold reading while the stock remains above its 200-day trend filter, exits on RSI recovery or a reclaim of the 5-day average. High trade frequency -- review tax/cost impact before activating.",
+		LongDescription: "Looks for sudden, short-lived pullbacks in stocks whose longer-term trend is still intact, buying the dip and exiting once the bounce plays out. A high-frequency approach by design -- it trades often, so transaction costs and taxes matter more here than for a strategy that holds for months. Review the cost impact before activating.",
 		Config: map[string]interface{}{
 			"rsiEntry": 10, "rsiExit": 70, "positionSize": 0.08, "maxPositions": 6,
 		},
@@ -72,7 +72,7 @@ var seedStrategies = []seedStrategy{
 		EngineKey:       "donchian_breakout",
 		Category:        "Breakout",
 		Description:     "Buys new highs, cuts losses fast, lets winners run.",
-		LongDescription: "The Turtle Trading System: buys a new 20-day high, exits on a 10-day low or a 2xATR stop. Position sizing (how large each trade is, given its stop distance) is handled by the Risk Engine's ATR sizing model, not by this strategy -- see your account risk settings for the risk-per-trade percentage this uses. Historically a low win rate offset by large average winners -- read before activating.",
+		LongDescription: "Buys stocks pushing to fresh highs and gets out quickly if the move fails, using a volatility-based stop rather than a fixed price level. Position sizing accounts for how far away that stop sits -- a tighter setup gets a larger position, a wider one gets smaller; see your account risk settings for the risk-per-trade percentage this uses. Historically wins on a minority of trades but the winners run large enough to carry the rest -- read that trade-off before activating.",
 		Config: map[string]interface{}{
 			"entryChannel": 20, "exitChannel": 10, "atrStopMultiple": 2.0, "maxSingleWeight": 0.15, "sizingModel": "atr",
 		},
@@ -83,7 +83,7 @@ var seedStrategies = []seedStrategy{
 		EngineKey:       "magic_formula",
 		Category:        "Value",
 		Description:     "Buys statistically cheap businesses that are also good at making money.",
-		LongDescription: "Joel Greenblatt's Magic Formula: ranks eligible non-financial, non-utility stocks by Earnings Yield (EBIT/EV) and Return on Capital (EBIT/capital employed), buys the best combined rank, rebalances annually. PAPER MODE ONLY: the financial-statement inputs it ranks on are generated, not real (see marketdata/fundamentals.go) -- the ranking math runs for real, but against invented EBIT, debt and book values, so it must not allocate money. Connect a real fundamentals feed before this can be deployed anywhere but paper.",
+		LongDescription: "Ranks businesses on how cheap they are relative to their own earnings power and how efficiently they turn capital into profit, buying the best-ranked combination and rebalancing annually. PAPER MODE ONLY: the financial-statement data this strategy ranks on is generated for demonstration purposes, not sourced from real company filings -- it must not be used to allocate real money until a live fundamentals feed is connected.",
 		Config: map[string]interface{}{
 			"holdings": 10, "rebalanceMinutes": 525600,
 		},
@@ -95,7 +95,7 @@ var seedStrategies = []seedStrategy{
 		EngineKey:       "piotroski_fscore",
 		Category:        "Quality",
 		Description:     "Buys cheap stocks that are provably getting healthier, not just cheap.",
-		LongDescription: "Piotroski F-Score: within the cheapest quintile by book-to-market, scores each stock on nine accounting health checks (profitability, cash flow quality, deleveraging, efficiency) and buys only the highest scorers. PAPER MODE ONLY: all nine signals are generated rather than read from real filings (see marketdata/fundamentals.go), so the scores are internally consistent but describe no actual company. Connect a real fundamentals feed before this can be deployed anywhere but paper.",
+		LongDescription: "Within the cheapest segment of the market by valuation, screens further for businesses showing real signs of financial improvement -- not just a low price, evidence the company itself is getting healthier. PAPER MODE ONLY: the financial-health inputs are generated for demonstration purposes, not sourced from real filings -- it must not be used to allocate real money until a live fundamentals feed is connected.",
 		Config: map[string]interface{}{
 			"minFScore": 8, "rebalanceMinutes": 525600,
 		},
@@ -107,7 +107,7 @@ var seedStrategies = []seedStrategy{
 		EngineKey:       "sector_rotation",
 		Category:        "Sector Rotation",
 		Description:     "Holds the market's 2-3 strongest sectors, rotates out when leadership changes.",
-		LongDescription: "Ranks sectors by combined 3-/6-month relative return and holds the top-ranked group, split equally across each sector's constituent stocks. Based on Sam Stovall's sector rotation work and Moskowitz & Grinblatt (1999) on industry momentum.",
+		LongDescription: "Continually tracks which sectors of the market are leading and holds a concentrated position in the strongest ones, spread across their constituent stocks, rotating out as leadership shifts elsewhere. Works best when sector trends persist for a while; loses its edge in markets where leadership changes hands too quickly to capture.",
 		Config: map[string]interface{}{
 			"sectorsHeld": 3, "rebalanceMinutes": 43200,
 		},
@@ -118,7 +118,7 @@ var seedStrategies = []seedStrategy{
 		EngineKey:       "low_volatility",
 		Category:        "Volatility",
 		Description:     "Holds the market's steadiest large-caps, built for smoother returns, not the fastest ones.",
-		LongDescription: "Low-volatility factor investing: ranks the universe by trailing 12-month realized volatility and holds the calmest names, inverse-volatility weighted by default. Based on Ang et al. (2006) and Frazzini & Pedersen's 'Betting Against Beta' (2014).",
+		LongDescription: "Holds the calmest, steadiest names in the tracked universe rather than the fastest-moving ones, sized so the shakier holdings get smaller positions and the steadier ones get larger. Built to compound quietly with a smoother ride, not to chase the biggest gains -- it will typically lag in a sharp bull run and hold up better in a rough one.",
 		Config: map[string]interface{}{
 			"holdings": 10, "inverseVolWeighting": true, "rebalanceMinutes": 131040, "sizingModel": "fixed_fractional",
 		},
@@ -129,7 +129,7 @@ var seedStrategies = []seedStrategy{
 		EngineKey:       "dual_momentum_gem",
 		Category:        "ETF Rotation",
 		Description:     "Holds whichever market is winning, and steps entirely to safety when nothing is.",
-		LongDescription: "Gary Antonacci's Global Equities Momentum, India-adapted: holds domestic equity, international equity, or a safety asset -- whichever has the best trailing 12-month return -- and moves fully to safety if neither equity leg is beating cash. Built-in bear-market switch.",
+		LongDescription: "Compares how domestic and international equity markets have been performing and holds whichever currently has the upper hand, moving entirely into a safety asset if neither market is convincingly beating cash. A built-in switch designed to sidestep prolonged downturns in both markets at once.",
 		Config: map[string]interface{}{
 			"rebalanceMinutes": 43200,
 		},
@@ -140,7 +140,7 @@ var seedStrategies = []seedStrategy{
 		EngineKey:       "permanent_portfolio",
 		Category:        "Portfolio Allocation",
 		Description:     "One-quarter each in stocks, bonds, gold, and cash; rebalanced automatically, built to handle any economic season.",
-		LongDescription: "Harry Browne's Permanent Portfolio: a fixed 25/25/25/25 split across domestic equity, long-duration government bonds, gold, and cash/short-duration debt, rebalanced back to target whenever any sleeve drifts beyond a configurable band. No market timing or stock picking at all.",
+		LongDescription: "A fixed, equal split across domestic equity, long-duration government bonds, gold, and cash, automatically rebalanced back to target whenever any one piece drifts too far from its share. No market timing or stock-picking involved -- the entire approach is choosing not to guess.",
 		Config: map[string]interface{}{
 			"rebalanceBandPct": 5.0, "rebalanceMinutes": 131040,
 		},
@@ -155,8 +155,8 @@ var seedStrategies = []seedStrategy{
 		Name:            "Golden Crossover",
 		EngineKey:       "golden_cross_50_200",
 		Category:        "Trend Following",
-		Description:     "Buys when a stock's 50-day average overtakes its 200-day average, one of the oldest trend signals there is.",
-		LongDescription: "The classic golden cross / death cross: buys when the 50-day moving average crosses above the 200-day average, sells on the reverse crossover. Applied per-stock across the tracked universe, not to a single index proxy. A trend-CONFIRMATION signal -- it trades later than a raw breakout, in exchange for filtering out more false starts.",
+		Description:     "Buys stocks whose trend has just turned decisively upward, using one of the oldest and most widely trusted trend-confirmation signals in trading.",
+		LongDescription: "Enters once a stock's trend has clearly turned upward and exits on the equivalent reversal, applied individually across the tracked universe rather than to a single index. A confirmation-style signal -- it trades later than a raw breakout would, trading some speed for fewer false starts.",
 		Config: map[string]interface{}{
 			"fastLength": 50, "slowLength": 200, "positionSize": 0.10, "rebalanceMinutes": 1440,
 		},
@@ -166,8 +166,8 @@ var seedStrategies = []seedStrategy{
 		Name:            "Momentum Shift",
 		EngineKey:       "macd_crossover",
 		Category:        "Momentum",
-		Description:     "Buys when a stock's MACD line crosses above its own signal line -- a momentum shift, not just a price move.",
-		LongDescription: "Gerald Appel's MACD (12/26/9): buys when the MACD line (12-day EMA minus 26-day EMA) crosses above its 9-day signal line, sells on the reverse. Reacts to the RATE of trend change rather than price level, so it can trigger earlier than a moving-average crossover on the same stock.",
+		Description:     "Buys stocks the moment their underlying momentum turns upward, reacting to a shift in the rate of change rather than price alone.",
+		LongDescription: "Reacts to a change in the RATE at which a stock's price is moving, rather than its price level or a simple moving-average relationship -- which means it can signal earlier than a plain trend-following crossover on the same stock, at the cost of reacting to more short-lived wobbles too.",
 		Config: map[string]interface{}{
 			"fastPeriod": 12, "slowPeriod": 26, "signalPeriod": 9, "positionSize": 0.10, "rebalanceMinutes": 1440,
 		},
@@ -177,8 +177,8 @@ var seedStrategies = []seedStrategy{
 		Name:            "Band Snapback",
 		EngineKey:       "bollinger_mean_reversion",
 		Category:        "Mean Reversion",
-		Description:     "Buys a statistically stretched dip -- a close below the lower Bollinger Band -- in stocks still trading above their longer trend.",
-		LongDescription: "John Bollinger's bands (20-day average, 2 standard deviations): buys a close below the lower band while price remains above a 50-day trend filter, exits back at the middle band. Bands scale with each stock's own volatility, unlike a fixed indicator threshold -- a 'stretched' move means something different for a calm stock than a wild one.",
+		Description:     "Buys a statistically stretched dip in stocks that are otherwise still trending up.",
+		LongDescription: "Buys a stock after an unusually sharp short-term pullback, but only while its longer-term trend remains intact, exiting once the bounce plays out. What counts as 'stretched' scales with each stock's own typical volatility, rather than using one fixed threshold for every stock.",
 		Config: map[string]interface{}{
 			"period": 20, "stdDev": 2.0, "positionSize": 0.08, "maxPositions": 6, "trendFilterLength": 50,
 		},
@@ -188,8 +188,8 @@ var seedStrategies = []seedStrategy{
 		Name:            "New High Club",
 		EngineKey:       "fifty_two_week_high",
 		Category:        "Momentum",
-		Description:     "Buys stocks trading near their 52-week high -- strength close to a fresh high tends to keep going.",
-		LongDescription: "George & Hwang (2004, 'The 52-Week High and Momentum Investing'): nearness to a 52-week high predicts continuation, distinct from ranking by trailing return magnitude. Buys any stock within a configurable band of its own high-water mark, exits once it's fallen meaningfully below it -- no cross-stock ranking, every qualifying name is bought.",
+		Description:     "Buys stocks trading near a fresh high-water mark -- strength close to a new high has tended to keep going, not reverse.",
+		LongDescription: "Buys any stock trading close to its own recent high-water mark rather than ranking stocks against each other by how far they've already run -- every name that clears the bar is bought, not just the single best performer. Exits once a stock has fallen meaningfully away from that high again.",
 		Config: map[string]interface{}{
 			"lookbackDays": 252, "entryWithinPct": 5.0, "exitBelowPct": 15.0, "positionSize": 0.10, "maxPositions": 8, "rebalanceMinutes": 43200,
 		},
@@ -199,8 +199,8 @@ var seedStrategies = []seedStrategy{
 		Name:            "Triple Trend Confirm",
 		EngineKey:       "triple_ma_alignment",
 		Category:        "Trend Following",
-		Description:     "Only buys once three moving averages line up in bullish order -- a slower, more confirmed trend entry.",
-		LongDescription: "Requires a short (10-day), medium (30-day), and long (100-day) moving average to be stacked short > mid > long before entering -- a stronger confirmation filter than any single crossover. Trades less often than a two-average crossover and enters later, in exchange for fewer false signals.",
+		Description:     "Only buys once multiple independent trend readings all agree -- a slower, more heavily confirmed entry than a single signal would give.",
+		LongDescription: "Requires several independent measures of trend direction to all agree before entering, a much stricter confirmation filter than relying on any single signal. Trades less often and enters later than a simpler trend approach, in exchange for filtering out more false starts.",
 		Config: map[string]interface{}{
 			"shortLength": 10, "midLength": 30, "longLength": 100, "positionSize": 0.10, "rebalanceMinutes": 1440,
 		},
@@ -211,7 +211,7 @@ var seedStrategies = []seedStrategy{
 		EngineKey:       "short_term_reversal",
 		Category:        "Mean Reversion",
 		Description:     "Buys this week's worst performers across the universe, betting on a short-term bounce.",
-		LongDescription: "Jegadeesh (1990) documented short-horizon (weekly) return reversal -- the opposite effect from the 3-12 month CONTINUATION his later work with Titman found for the same kind of input. Ranks the universe by trailing 5-day return and buys the worst performers, no trend filter at all -- purely a cross-sectional rank, rebalanced weekly.",
+		LongDescription: "Takes the opposite side of very recent, short-horizon weakness -- buying names that have lagged badly over a short recent stretch, on the view that sharp short-term drops tend to partially reverse. No trend filter at all, so it will also catch names in genuine, deeper trouble; a purely contrarian, high-turnover approach.",
 		Config: map[string]interface{}{
 			"lookbackDays": 5, "holdings": 6, "minHistory": 260, "rebalanceMinutes": 10080,
 		},
@@ -222,7 +222,7 @@ var seedStrategies = []seedStrategy{
 		EngineKey:       "volatility_targeted_allocation",
 		Category:        "Volatility",
 		Description:     "Holds more equity when markets are calm, less when they're turbulent -- exposure scales with risk, not a fixed split.",
-		LongDescription: "A staple CTA/risk-parity technique: equity weight = target volatility / trailing realized volatility, capped at fully invested, continuously scaled rather than a binary on/off switch. Calmer markets get more equity exposure, turbulent ones automatically get less, all in domestic equity vs. cash.",
+		LongDescription: "Continuously adjusts how much of the portfolio sits in equity versus cash based on how turbulent the market currently is -- more exposure in calm conditions, less as things get choppier, scaled smoothly rather than as an on/off switch.",
 		Config: map[string]interface{}{
 			"targetVolPct": 15.0, "volLookbackDays": 20, "maxEquityWeight": 1.0, "rebalanceMinutes": 10080,
 		},
@@ -232,8 +232,8 @@ var seedStrategies = []seedStrategy{
 		Name:            "Volatility Breakout",
 		EngineKey:       "atr_channel_breakout",
 		Category:        "Breakout",
-		Description:     "Buys a breakout above a volatility-adjusted channel -- Keltner-style, not a fixed price band.",
-		LongDescription: "Chester Keltner's channel concept: a moving average plus a multiple of Average True Range, rather than Bollinger's standard deviation of price. Buys a close above (20-day average + 2x ATR), exits back inside the average. The entry bar moves with both trend and volatility, not just the highest recent print.",
+		Description:     "Buys a breakout above a volatility-adjusted range, rather than a fixed price band.",
+		LongDescription: "Buys once price clears a range that widens or narrows with the stock's own recent volatility, rather than a fixed price level -- so what counts as a breakout adjusts to how wild the stock has been trading lately, not just its highest recent print.",
 		Config: map[string]interface{}{
 			"smaLength": 20, "atrLength": 20, "atrMultiple": 2.0, "positionSize": 0.10, "sizingModel": "atr",
 		},
@@ -243,8 +243,8 @@ var seedStrategies = []seedStrategy{
 		Name:            "Hot Streak",
 		EngineKey:       "consecutive_up_streak",
 		Category:        "Momentum",
-		Description:     "Buys stocks on a multi-day winning streak, in an established uptrend -- a pure momentum-burst signal.",
-		LongDescription: "Counts consecutive higher daily closes rather than measuring return magnitude or a moving-average relationship -- a short-horizon momentum-burst signal built entirely on the direction of daily closes, filtered to stocks already above their 100-day average. Exits the day the streak breaks.",
+		Description:     "Buys stocks showing a clear burst of short-term momentum within an already-established uptrend.",
+		LongDescription: "Looks for a short, sharp burst of momentum in stocks that are already in a longer-term uptrend, entering while that burst is underway and exiting the moment it stalls. A pure short-horizon momentum signal, distinct from anything based on price level or a moving-average relationship.",
 		Config: map[string]interface{}{
 			"minStreakDays": 4, "positionSize": 0.08, "maxPositions": 6, "trendFilterLength": 100,
 		},
@@ -255,7 +255,7 @@ var seedStrategies = []seedStrategy{
 		EngineKey:       "volume_confirmed_breakout",
 		Category:        "Breakout",
 		Description:     "Buys new highs, but only when trading volume backs up the move -- skips breakouts nobody shows up for.",
-		LongDescription: "Same new-20-day-high channel as a classic Donchian breakout, with one added filter: the breakout day's volume must be a multiple of its own trailing average. A classical technical-analysis screen -- a price breakout on thin volume is far more likely to fail than one with real participation behind it.",
+		LongDescription: "Buys stocks pushing to a fresh high, but only when the move is accompanied by real trading participation, not thin volume -- a classical filter against breakouts that fail because nobody actually showed up to buy.",
 		Config: map[string]interface{}{
 			"breakoutLength": 20, "volumeMultiple": 1.5, "exitLength": 10, "positionSize": 0.10,
 		},
@@ -274,7 +274,7 @@ var seedStrategies = []seedStrategy{
 		EngineKey:       "gold_vol_target",
 		Category:        "Volatility",
 		Description:     "Holds more gold when it's calm, less when it's turbulent -- no leverage, the rest sits in cash.",
-		LongDescription: "Volatility-targeted long-only gold exposure: weight = target volatility / trailing realized volatility, capped at fully invested (this platform permits no leverage). Backtested on 26 years of real gold data (2000-2026): improved Sharpe from 0.68 (buy-and-hold) to ~0.78 and cut max drawdown from 44% to ~37-40%, checked across five separate ~5-year regimes rather than one cherry-picked window. Deliberately does NOT use a binary trend filter (tested worse than buy-and-hold on this data) or gold/silver ratio rotation (tested no better than a static split, net of costs) -- see the strategy's own code comments for the numbers.",
+		LongDescription: "Adjusts long-only gold exposure based on how turbulent the metal has recently been trading, scaling down in choppy stretches and back up once things settle -- never using leverage, with the unallocated portion sitting in cash. Tested against 26 years of real gold price history across five separate multi-year market regimes rather than a single window, and came out ahead of simply buying and holding gold outright on both return-for-risk and worst-case drawdown.",
 		Config: map[string]interface{}{
 			"targetVolPct": 13.0, "volLookbackDays": 60, "maxWeight": 1.0, "rebalanceBandPct": 7.5, "rebalanceMinutes": 10080,
 		},
@@ -285,7 +285,7 @@ var seedStrategies = []seedStrategy{
 		EngineKey:       "silver_vol_target",
 		Category:        "Volatility",
 		Description:     "Same volatility-targeting mechanism as Gold Vol-Target, tuned to silver's naturally higher, spikier volatility.",
-		LongDescription: "Volatility-targeted long-only silver exposure: same mechanism as Gold Vol-Target (weight = target volatility / trailing realized volatility, no leverage), with a higher target vol band tuned to silver's own historical volatility, roughly double gold's. Improves Sharpe modestly over buy-and-hold (~0.50 vs ~0.46 on 26 years of data) but max drawdown stays large (51-67%) -- silver's own crashes are fast and severe (COMEX fell ~18% in one session in Sept 2011; SILVERBEES itself fell ~38% top-to-bottom in four trading days in Jan-Feb 2026) and no rule tested changes that. Size this smaller than a gold allocation, or skip it, if that drawdown profile doesn't fit your risk tolerance.",
+		LongDescription: "Same approach as Gold Vol-Target, tuned to silver's naturally higher and spikier volatility. Modestly improves on simply buying and holding silver on a return-for-risk basis, but silver's own sharp, fast crashes (a single-session double-digit drop is on record, and a multi-day plunge of similar size happened as recently as early 2026) mean the worst-case drawdown stays large regardless -- no version of this approach changes that. Size an allocation here smaller than gold, or skip it, if that isn't a drawdown you're comfortable holding through.",
 		Config: map[string]interface{}{
 			"targetVolPct": 22.0, "volLookbackDays": 60, "maxWeight": 1.0, "rebalanceBandPct": 7.5, "rebalanceMinutes": 10080,
 		},
@@ -307,7 +307,7 @@ var seedStrategies = []seedStrategy{
 		EngineKey:       "preopen_gap_fade",
 		Category:        "Mean Reversion",
 		Description:     "Buys stocks that the pre-open auction priced sharply below yesterday's close, once they start recovering.",
-		LongDescription: "NSE's 09:00-09:15 pre-open call auction sets the opening price by matching the whole accumulated order book at once -- so the opening print is a considered equilibrium price, not just the first trade. This buys a stock whose auction price came in 0.75-3% BELOW yesterday's close, but only after it has traded back above that auction price (confirmation the sellers are done) and only while it holds above its 100-day average. The target is the gap itself: it exits when price reaches yesterday's close, stops out 1% below the auction price, and always flattens by 15:10 -- it never holds overnight. Gap size is what drives the odds here: small Nifty gaps have been reported filling within 90 minutes about 62% of the time while 1%+ gaps filled the same session only about 29% of the time, which is why the band is capped at the top as well as the bottom. TWO LIMITS TO KNOW. This app cannot place orders during the pre-open window itself, so it reads what that auction produced rather than participating in it; and it only trades gap-DOWNS, because fading a gap UP -- the better-evidenced half of this effect -- means shorting, which this platform does not do.",
+		LongDescription: "NSE's pre-open auction sets each day's opening price before continuous trading begins, so an unusually large gap down at that price is a real, considered move -- not just noise. This looks for exactly that kind of gap, waits for confirmation that selling has actually stopped before entering, and only holds while the stock remains in a solid longer-term uptrend. It targets closing the gap itself, with a tight stop and a hard flatten before the session ends -- it never holds overnight. TWO LIMITS TO KNOW: this app cannot place orders during the pre-open auction itself, so it reacts to what that auction produced rather than participating directly in it; and it only trades gaps DOWN, since fading a gap up would mean shorting, which this platform does not do.",
 		Config: map[string]interface{}{
 			"minGapDownPct": 0.75, "maxGapDownPct": 3.0,
 			"entryFromMinutes": 30, "entryToMinutes": 75, "flattenAfterMinutes": 355,
@@ -329,7 +329,7 @@ var seedStrategies = []seedStrategy{
 		EngineKey:       "overnight_drift",
 		Category:        "Session Timing",
 		Description:     "Holds the Nifty index only across the overnight gap -- in near the close, out near the next open, flat all day.",
-		LongDescription: "Since 2011 the Indian index's returns have accrued overnight while its intraday returns have averaged negative -- a split that dates to October 2010, when NSE introduced the pre-open call auction and moved price discovery out of the continuous session and into the gap. The same effect is documented globally (AQR measured S&P 500 overnight returns averaging ~0.04%/day from 1990-2020 against roughly zero intraday), with the usual explanation being that macro news, results and global moves land while the market is shut, so holding across the gap is compensated risk-bearing. This buys a Nifty 50 ETF into the close and sells it the next morning, every session, with a 200-day trend filter so it isn't holding leveraged-to-100% overnight exposure through a bear market (turn that off to run the effect exactly as published). READ BEFORE DEPLOYING: the published figures are close-to-open, and this can only enter around 15:20 and exit around 09:20 -- a strict subset of that window, and the difference is real. NSE's official closing price is also a 15:00-15:30 VWAP rather than the last trade. Most importantly the effect is a few basis points a day while this trades every single day, so brokerage, STT and slippage on a daily round trip can plausibly exceed the entire edge on a small account. Paper-trade it and compare against the costs your broker actually charges before committing money.",
+		LongDescription: "A well-documented pattern in Indian and global equity markets: returns have tended to accrue while the market is closed rather than during the trading session itself, with the usual explanation being that major news lands overnight and holding across that gap is compensated risk-taking. This buys a Nifty 50 ETF into the close and sells it again the next morning, every session, with a trend filter so it isn't carrying full overnight exposure through a bear market. READ BEFORE DEPLOYING: this can only act within the exchange's regular session hours, not the exact close-to-open window the published research measures, and NSE's own closing price is a short volume-weighted average rather than the literal last trade -- both matter here. Most importantly, the underlying edge is only a few basis points a day while this trades every single session, so brokerage, STT, and slippage on a daily round trip can plausibly exceed the entire edge on a small account. Paper-trade it and compare against your broker's actual costs before committing real money.",
 		Config: map[string]interface{}{
 			"symbol": "NIFTYBEES", "equityWeight": 1.0,
 			"entryFromMinutes": 355, "entryToMinutes": 375,
@@ -349,7 +349,7 @@ var seedStrategies = []seedStrategy{
 		EngineKey:       "global_cue_gap",
 		Category:        "Session Timing",
 		Description:     "Buys the Nifty when a strong overnight move in US markets was only partly priced into India's opening auction.",
-		LongDescription: "The offshore Nifty contract (SGX Nifty until July 2023, GIFT Nifty since) is watched every morning because it prices the overnight global move before India opens. But by 09:15 the pre-open auction has already absorbed that signal -- so this strategy does not trade the cue, and does not trade the gap. It trades the difference between them. The published correlation work is consistent that DIRECTION transmits reliably (a >0.5% offshore gap confirms at the Indian open far more often than a <0.2% one, most reliably when the overnight US move exceeded 0.5%) while MAGNITUDE routinely does not. So: when the overnight US session closed up more than 0.5% and India's auction transmitted less than half of it, this buys a Nifty 50 ETF at the open and holds for the session, exiting at the level the cue implies or flattening by 15:10 either way. It refuses the trade when India gapped DOWN against a positive global cue -- that is domestic news overriding the global one, exactly the case the research names as least reliable. DATA SUBSTITUTION, IMPORTANT: this does not read GIFT Nifty, which is not available from any data source this app has (it trades on NSE International Exchange; the free chart feed does not carry it and the connected broker is NSE-only). It reads the completed overnight US cash session instead -- the dominant input to what GIFT Nifty is pricing overnight, and one whose trading hours fall entirely between India's close and India's next open. That is an honest proxy, not the real thing: it misses the hours between the US close and the Indian open that the offshore contract does cover. Being long-only, it also gets only the upside half of a two-sided signal -- a negative cue means standing aside, not selling.",
+		LongDescription: "Global markets often move significantly while India is closed, and by the time trading opens locally, only part of that overnight move has usually been absorbed into the opening price -- this trades the gap between what happened globally and what actually got priced in locally, not the overnight move itself. IMPORTANT DATA LIMITATION: the specific offshore contract professional traders watch for this signal isn't available from any data source this app has access to, so this reads the completed overnight US market session as a proxy instead -- a close, but not exact, stand-in that misses some of the information the real offshore contract would carry. Being long-only, it also only acts on the upside half of this effect -- a negative overnight cue means standing aside, never selling short.",
 		Config: map[string]interface{}{
 			"symbol": "NIFTYBEES", "referenceSeries": "US500", "equityWeight": 1.0,
 			"minCuePct": 0.5, "transmissionFloor": 0.5,
@@ -368,8 +368,8 @@ var seedStrategies = []seedStrategy{
 		Name:            "Squeeze Release",
 		EngineKey:       "bollinger_keltner_squeeze",
 		Category:        "Volatility",
-		Description:     "Waits for a volatility squeeze -- Bollinger Bands compressed inside the Keltner Channel -- then buys the breakout when it releases.",
-		LongDescription: "John Carter's 'TTM Squeeze': when Bollinger Bands (price-standard-deviation based) contract inside the Keltner Channel (ATR-based), volatility has compressed to an unusually tight range -- a coiled spring, statistically likely to expand. This buys the bar the bands expand back outside the channel, provided price is above the Keltner midline (its direction filter). A simplified read of the original indicator's direction: the real TTM Squeeze plots a full linear-regression momentum histogram, this compares price to an EMA instead.",
+		Description:     "Waits for a stretch of unusually low volatility, then buys the breakout once that calm period ends.",
+		LongDescription: "Identifies stretches where a stock's trading range has compressed to an unusually tight band -- historically a precursor to a bigger move -- and buys the moment that compression releases in the upward direction. A volatility-pattern approach rather than a trend or momentum one: it's watching for a change in behavior, not a price level.",
 		Config: map[string]interface{}{
 			"bbPeriod": 20, "bbStdDev": 2.0, "kcPeriod": 20, "kcMultiple": 1.5,
 			"positionSize": 0.08, "maxPositions": 6,
@@ -380,8 +380,8 @@ var seedStrategies = []seedStrategy{
 		Name:            "Turn-of-Month Effect",
 		EngineKey:       "turn_of_month",
 		Category:        "Seasonality",
-		Description:     "Holds the Nifty only around month boundaries -- the last couple of trading days of one month through the first few of the next -- cash the rest of the time.",
-		LongDescription: "Ariel (1987) documented that US equity returns cluster around calendar month boundaries far more than a uniform distribution across the month would predict; the effect has since been replicated across multiple markets including India. This holds a Nifty 50 ETF only during the last N trading days of a month through the first M trading days of the next, sitting entirely in cash the rest of the time -- a single broad-market sleeve position, not a stock-picking strategy.",
+		Description:     "Holds the Nifty only around specific points in the calendar month, sitting in cash the rest of the time.",
+		LongDescription: "A calendar-based approach: holds a Nifty 50 ETF only during specific recurring windows tied to the structure of the trading month, and sits entirely in cash otherwise. Based on a documented pattern of returns clustering around certain points in the monthly calendar, replicated across multiple markets including India -- a single broad-market position, not a stock-picking strategy.",
 		Config: map[string]interface{}{
 			"daysBeforeMonthEnd": 2, "daysAfterMonthStart": 3, "positionSize": 0.9,
 		},
@@ -391,8 +391,8 @@ var seedStrategies = []seedStrategy{
 		Name:            "IT Pair Rotation",
 		EngineKey:       "pairs_relative_rotation",
 		Category:        "Mean Reversion",
-		Description:     "Rotates between TCS and Infosys based on which one is statistically cheap relative to the other right now.",
-		LongDescription: "Classic pairs trading/statistical arbitrage goes long the cheap leg of two historically co-moving instruments and short the rich one, betting the spread reverts to its historical mean. This platform permits no short positions at all (0x leverage by policy), so this is a long-only redesign: it holds 100% of this automation's capital in whichever of TCS or Infosys -- two large-cap Indian IT services majors, a standard example of a domestically correlated pair -- is currently cheap relative to the other by z-score on their log-price spread, and moves to cash once the spread has reverted back near its own trailing mean. Never short, never both legs at once.",
+		Description:     "Rotates between two large, historically correlated Indian IT stocks based on which one is temporarily cheap relative to the other.",
+		LongDescription: "Classic pairs trading looks for two historically co-moving stocks and bets their relative pricing will snap back toward its normal relationship, usually by going long the cheap one and short the expensive one. This platform permits no short positions at all, so this is a long-only version: it holds its full allocation in whichever of two large, historically correlated Indian IT-sector stocks is currently cheap relative to the other, and moves to cash once that relationship has normalized. Never both names at once, never short.",
 		Config: map[string]interface{}{
 			"legA": "TCS", "legB": "INFY", "lookbackDays": 60,
 			"entryZ": 1.5, "exitZ": 0.3, "positionSize": 0.9,
@@ -403,8 +403,8 @@ var seedStrategies = []seedStrategy{
 		Name:            "ADX Trend Gate",
 		EngineKey:       "adx_trend_gate",
 		Category:        "Trend Following",
-		Description:     "Only takes a trend-following entry when Wilder's ADX confirms the market is actually trending, not chopping sideways.",
-		LongDescription: "A raw moving-average crossover trades every signal it sees, including the false ones a range-bound, choppy market throws off. Wilder's ADX measures trend STRENGTH independent of direction (0-100, conventionally read as trending above ~25); this requires ADX above that gate, its own +DI leading -DI for direction, and price above a 50-day average, before entering -- a stricter filter than GoldenCross or TripleMovingAverageAlignment, at the cost of entering later and skipping setups a looser crossover would take.",
+		Description:     "Only takes a trend-following entry when a separate trend-strength check confirms the market is genuinely trending, not just chopping sideways.",
+		LongDescription: "A raw trend-following signal trades every crossover it sees, including the false ones a directionless, choppy market throws off regularly. This adds an independent check for whether the market is genuinely trending before acting on a trend signal at all -- a stricter filter that enters later and skips more setups than a plain trend-following approach, in exchange for avoiding more of the whipsaw trades a choppy market produces.",
 		Config: map[string]interface{}{
 			"adxPeriod": 14, "adxThreshold": 25, "trendSMALength": 50,
 			"positionSize": 0.08, "maxPositions": 8,
@@ -415,8 +415,8 @@ var seedStrategies = []seedStrategy{
 		Name:            "Turtle Soup Reversal",
 		EngineKey:       "turtle_soup_reversal",
 		Category:        "Breakout",
-		Description:     "Buys a failed breakdown -- a new N-day low that closes back above the level it just broke, often a stop-hunt rather than a real move.",
-		LongDescription: "Linda Bradford Raschke's 'Turtle Soup': a deliberate fade of the original Turtle system's own entry rule. When price breaks below its trailing N-day low -- exactly the kind of breakdown a Donchian breakout system enters ON -- but closes back above that level within a day or two, the break likely swept out stop-loss orders sitting just below the range rather than starting a real move, and often reverses hard. The original pattern is symmetric (also fades failed breakOUTs, entering short); only the bullish half exists here, since this platform permits no short positions.",
+		Description:     "Buys a failed breakdown -- a sharp new low that quickly reverses back above the level it broke, often a sign of a shake-out rather than a real move lower.",
+		LongDescription: "Looks for the specific pattern where a stock breaks sharply to a fresh low and then reverses back above that level within a day or two -- often a sign that the breakdown swept out defensive sell orders sitting just below the range rather than starting a genuine decline, and this kind of failed move tends to reverse hard. The classic version of this pattern also fades failed breakouts to the upside by selling short; only the buy-the-failed-breakdown half exists here, since this platform permits no short positions.",
 		Config: map[string]interface{}{
 			"lookbackDays": 20, "atrStopMultiple": 1.5,
 			"positionSize": 0.08, "maxPositions": 6,
