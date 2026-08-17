@@ -33,13 +33,13 @@ func ValidateTimeframe(timeframe string, customDays int) error {
 	return nil
 }
 
-// resampleForTimeframe turns the raw daily candle set every automation's
+// ResampleForTimeframe turns the raw daily candle set every automation's
 // universe is loaded as (see buildUniverseCandles) into what a strategy
 // deployed on a coarser timeframe actually sees. "1day"/empty is the
 // identity -- returns daily straight through, so every automation that
 // never opted into a coarser timeframe is completely unaffected by this
 // existing at all, not just unaffected in practice.
-func resampleForTimeframe(daily map[string][]marketdata.Candle, timeframe string, customDays int) map[string][]marketdata.Candle {
+func ResampleForTimeframe(daily map[string][]marketdata.Candle, timeframe string, customDays int) map[string][]marketdata.Candle {
 	if timeframe == "" || timeframe == "1day" {
 		return daily
 	}

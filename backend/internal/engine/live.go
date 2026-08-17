@@ -255,7 +255,7 @@ func (s *LiveRuntime) evaluate(auto models.Automation, universeCandles map[strin
 	// daily data regardless: a real fill always executes at today's actual
 	// price, never a resampled weekly/monthly aggregate's close.
 	sctx := StrategyContext{
-		Universe: universe, Candles: resampleForTimeframe(universeCandles, auto.Timeframe, auto.CustomTimeframeDays),
+		Universe: universe, Candles: ResampleForTimeframe(universeCandles, auto.Timeframe, auto.CustomTimeframeDays),
 		CurrentPositions: posMap, Exitable: exitableSymbols(auto.ID, posMap),
 		Config: cfg, Capital: auto.Capital, Now: now,
 	}

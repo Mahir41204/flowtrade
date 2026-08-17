@@ -65,7 +65,7 @@ func TestSimulateOpensAndTracksAPosition(t *testing.T) {
 		// unchanged and equity is marked to the new close.
 	})
 
-	result := simulate(strat, nil, nil, fullCandles, days, 0, 3, 10000)
+	result := simulate(strat, nil, nil, fullCandles, days, 0, 3, 10000, tradingDaysPerYear)
 
 	if result.TotalTrades != 1 {
 		t.Fatalf("TotalTrades = %d, want 1 (a single opening buy)", result.TotalTrades)
@@ -102,7 +102,7 @@ func TestSimulateSellsBeforeBuysInTheSameTick(t *testing.T) {
 		1: {{Symbol: "A", TargetWeight: 0}, {Symbol: "B", TargetWeight: 1.0}},
 	})
 
-	result := simulate(strat, nil, nil, fullCandles, days, 0, 2, 10000)
+	result := simulate(strat, nil, nil, fullCandles, days, 0, 2, 10000, tradingDaysPerYear)
 
 	// Two trades on day 0 (the opening buy) + two on day 1 (sell A, buy B).
 	if result.TotalTrades != 3 {
@@ -128,7 +128,7 @@ func TestSimulateClosesAPositionAndRecordsPnL(t *testing.T) {
 		1: {{Symbol: "TESTCO", TargetWeight: 0}}, // sell everything
 	})
 
-	result := simulate(strat, nil, nil, fullCandles, days, 0, 2, 10000)
+	result := simulate(strat, nil, nil, fullCandles, days, 0, 2, 10000, tradingDaysPerYear)
 
 	if result.TotalTrades != 2 {
 		t.Fatalf("TotalTrades = %d, want 2 (open, close)", result.TotalTrades)
@@ -155,7 +155,7 @@ func TestSimulateSkipsARebalanceBelowMinNotional(t *testing.T) {
 		0: {{Symbol: "TESTCO", TargetWeight: 0.00001}}, // a few cents of notional on 10000 capital
 	})
 
-	result := simulate(strat, nil, nil, fullCandles, days, 0, 1, 10000)
+	result := simulate(strat, nil, nil, fullCandles, days, 0, 1, 10000, tradingDaysPerYear)
 
 	if result.TotalTrades != 0 {
 		t.Errorf("TotalTrades = %d, want 0 -- a sub-minNotional target should be skipped, not traded", result.TotalTrades)
@@ -177,7 +177,7 @@ func TestSummarizeComputesWinRateAndTotalTrades(t *testing.T) {
 		{Symbol: "B", Side: "sell", Qty: 5, Price: 190, PnL: -50, HoldDays: 2},
 	}
 
-	r := summarize(start, end, 10000, equity, trades)
+	r := summarize(start, end, 10000, equity, trades, tradingDaysPerYear)
 
 	if r.TotalTrades != 4 {
 		t.Errorf("TotalTrades = %d, want 4", r.TotalTrades)
@@ -201,7 +201,7 @@ func TestSummarizeMaxDrawdown(t *testing.T) {
 	// just the final state.
 	equity := []float64{10000, 12000, 9000, 10000, 11000}
 
-	r := summarize(start, end, 10000, equity, nil)
+	r := summarize(start, end, 10000, equity, nil, tradingDaysPerYear)
 
 	wantDD := (12000.0 - 9000.0) / 12000.0 * 100
 	if !almostEqual(r.MaxDrawdownPct, wantDD) {
@@ -210,7 +210,7 @@ func TestSummarizeMaxDrawdown(t *testing.T) {
 }
 
 func TestSummarizeHandlesEmptyEquity(t *testing.T) {
-	r := summarize(day(0), day(1), 10000, nil, nil)
+	r := summarize(day(0), day(1), 10000, nil, nil, tradingDaysPerYear)
 	if r.EndingEquity != 10000 {
 		t.Errorf("EndingEquity = %v, want the starting capital unchanged when there's no equity curve at all", r.EndingEquity)
 	}
@@ -224,7 +224,7 @@ func TestSummarizeFlatEquitySharpeIsZeroNotNaN(t *testing.T) {
 	// zero -- Sharpe should come back 0, not NaN, so a caller comparing it
 	// against a threshold doesn't get undefined behavior.
 	equity := []float64{10000, 10000, 10000, 10000}
-	r := summarize(day(0), day(10), 10000, equity, nil)
+	r := summarize(day(0), day(10), 10000, equity, nil, tradingDaysPerYear)
 	if math.IsNaN(r.Sharpe) {
 		t.Error("Sharpe is NaN on a flat equity curve, want 0")
 	}
@@ -248,7 +248,7 @@ func TestSummarizeSharpeSubtractsRiskFreeRate(t *testing.T) {
 		e *= dailyRate
 		equity[i] = e
 	}
-	r := summarize(start, end, 10000, equity, nil)
+	r := summarize(start, end, 10000, equity, nil, tradingDaysPerYear)
 	if r.Sharpe > 0.01 {
 		t.Errorf("Sharpe = %v for a strategy returning exactly the risk-free rate, want ~0 (excess return should be ~0)", r.Sharpe)
 	}
@@ -296,7 +296,7 @@ func TestSimulateWindowSeesFullHistoryBeforeItsOwnStart(t *testing.T) {
 	// the only way it can correctly see 3 bars (days 0,1,2) on its first
 	// tick is via the pre-startIdx cursor seed, since the day-by-day cursor
 	// advance inside the loop only runs from startIdx onward.
-	simulate(strat, nil, nil, fullCandles, days, 2, 4, 10000)
+	simulate(strat, nil, nil, fullCandles, days, 2, 4, 10000, tradingDaysPerYear)
 
 	if !seen {
 		t.Fatal("strategy was never invoked")

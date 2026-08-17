@@ -79,6 +79,15 @@ type Config struct {
 	// over 50 names while the live deployment ranks over the user's 6-stock
 	// watchlist is not a test of the thing they're about to run.
 	Universe []marketdata.Symbol
+	// Timeframe/CustomTimeframeDays resample the loaded daily bars before
+	// replay, via the exact same engine.ResampleForTimeframe a live/paper
+	// deployment on a coarser timeframe already uses (models.Automation.
+	// Timeframe) -- empty/"1day" is the identity, unchanged behavior for
+	// every existing caller. A strategy's "8-day" moving average becomes an
+	// 8-WEEK one on "1week", same as it would for a real deployment set to
+	// that timeframe; that's the whole point of asking for this.
+	Timeframe           string
+	CustomTimeframeDays int
 }
 
 type Trade struct {
@@ -149,10 +158,18 @@ func Run(cfg Config) (Result, error) {
 	}
 
 	fullCandles, barsAvailable := loadUniverse(cfg.Universe)
+	// Resampling BEFORE tradingDays/simulate ever see the candles is what
+	// makes this work with zero changes to either: both walk fullCandles by
+	// timestamp, never by daily-specific assumptions (see simulate's own
+	// doc comment on its cursor), so a strategy's "8-day" moving average
+	// genuinely becomes an 8-WEEK one against resampled weekly bars, same
+	// as a live deployment on that timeframe would see.
+	fullCandles = engine.ResampleForTimeframe(fullCandles, cfg.Timeframe, cfg.CustomTimeframeDays)
 	days := tradingDays(fullCandles)
 	if len(days) < 2 {
 		return Result{}, ErrNoUsableHistory
 	}
+	ppy := periodsPerYear(cfg.Timeframe)
 
 	// Bound the replay. DeepBackfill can leave decades of daily history for an
 	// old listing, and the cost here is O(days x universe x strategy work) per
@@ -165,22 +182,30 @@ func Run(cfg Config) (Result, error) {
 		days = days[truncated:]
 	}
 
+	timeframeLabel := cfg.Timeframe
+	if timeframeLabel == "" {
+		timeframeLabel = "1day"
+	}
+	assumptions := []string{
+		fmt.Sprintf("Fills at same-%s close, %.2f%% transaction cost per trade, no slippage model beyond that.", barWord(cfg.Timeframe), transactionCostBps/100),
+		"Position sizing is TargetWeight × capital directly -- the Risk Engine (position limits, correlation, drawdown caps) is not applied.",
+		"Quantities are not rounded to whole shares here, unlike live execution -- a real fill is floored to whole shares, so real position sizes are marginally smaller.",
+		fmt.Sprintf("Sharpe is excess return over a %.1f%% assumed annual risk-free rate.", engine.DefaultRiskFreeAnnualPct),
+		replayWindowAssumption(days, truncated, cfg.Timeframe),
+		fmt.Sprintf("Ranked over a %d-symbol universe -- the same pool a deployment for this user would get.", len(cfg.Universe)),
+	}
+	if timeframeLabel != "1day" {
+		assumptions = append(assumptions, fmt.Sprintf("Resampled to %s bars before replay -- every moving average/lookback a strategy computes is in %s units, not daily.", timeframeLabel, barWord(cfg.Timeframe)))
+	}
 	result := Result{
 		StrategyEngineKey: cfg.EngineKey,
 		BarsAvailable:     barsAvailable,
-		Assumptions: []string{
-			fmt.Sprintf("Fills at same-day close, %.2f%% transaction cost per trade, no slippage model beyond that.", transactionCostBps/100),
-			"Position sizing is TargetWeight × capital directly -- the Risk Engine (position limits, correlation, drawdown caps) is not applied.",
-			"Quantities are not rounded to whole shares here, unlike live execution -- a real fill is floored to whole shares, so real position sizes are marginally smaller.",
-			fmt.Sprintf("Sharpe is excess return over a %.1f%% assumed annual risk-free rate.", engine.DefaultRiskFreeAnnualPct),
-			replayWindowAssumption(days, truncated),
-			fmt.Sprintf("Ranked over a %d-symbol universe -- the same pool a deployment for this user would get.", len(cfg.Universe)),
-		},
+		Assumptions:       assumptions,
 	}
 
 	strategyCfg := engine.ParseStrategyConfig(cfg.StrategyConfigJSON)
 
-	result.Aggregate = simulate(stratFn, strategyCfg, cfg.Universe, fullCandles, days, 0, len(days), cfg.Capital)
+	result.Aggregate = simulate(stratFn, strategyCfg, cfg.Universe, fullCandles, days, 0, len(days), cfg.Capital, ppy)
 
 	if cfg.Windows > 1 {
 		windowSize := len(days) / cfg.Windows
@@ -195,7 +220,7 @@ func Run(cfg Config) (Result, error) {
 			if w == cfg.Windows-1 {
 				end = len(days) // last window absorbs any remainder
 			}
-			result.Windows = append(result.Windows, simulate(stratFn, strategyCfg, cfg.Universe, fullCandles, days, start, end, cfg.Capital))
+			result.Windows = append(result.Windows, simulate(stratFn, strategyCfg, cfg.Universe, fullCandles, days, start, end, cfg.Capital, ppy))
 		}
 	}
 
@@ -205,14 +230,61 @@ func Run(cfg Config) (Result, error) {
 // replayWindowAssumption describes the period actually stepped through, and
 // says so explicitly when older history was left out -- a silently truncated
 // window would read as "this is all the history there is".
-func replayWindowAssumption(days []time.Time, truncated int) string {
-	base := fmt.Sprintf("Replayed over %d trading days of stored daily bars (%s to %s).",
-		len(days), days[0].Format("2 Jan 2006"), days[len(days)-1].Format("2 Jan 2006"))
+func replayWindowAssumption(days []time.Time, truncated int, timeframe string) string {
+	unit := barWord(timeframe)
+	base := fmt.Sprintf("Replayed over %d %s bars (%s to %s).",
+		len(days), unit, days[0].Format("2 Jan 2006"), days[len(days)-1].Format("2 Jan 2006"))
 	if truncated > 0 {
-		base += fmt.Sprintf(" %d earlier trading days of available history were not replayed (capped at the most recent %d).",
-			truncated, maxReplayDays)
+		base += fmt.Sprintf(" %d earlier %s bars of available history were not replayed (capped at the most recent %d).",
+			truncated, unit, maxReplayDays)
 	}
 	return base
+}
+
+// barWord names the bar unit Assumptions text should use -- "trading day"
+// unchanged for every caller that never set Config.Timeframe (the default,
+// pre-existing wording), or the calendar bucket name for a resampled run.
+func barWord(timeframe string) string {
+	switch timeframe {
+	case "1week":
+		return "week"
+	case "1month":
+		return "month"
+	case "3month":
+		return "quarter"
+	case "6month":
+		return "half-year"
+	case "1year":
+		return "year"
+	case "custom":
+		return "custom-bucket"
+	default:
+		return "trading day"
+	}
+}
+
+// periodsPerYear returns how many bars of a given timeframe occur in a
+// calendar year, on average -- annualizes Sharpe's per-bar mean/stddev
+// (see simulate/summarize). 252 (the conventional NSE trading-day count)
+// is unchanged for every caller that never set Config.Timeframe. "custom"
+// keeps 252 too: its own bar length is user-chosen and genuinely variable,
+// and 252 is the closest still-sane default rather than guessing wrong in
+// a specific direction.
+func periodsPerYear(timeframe string) float64 {
+	switch timeframe {
+	case "1week":
+		return 365.25 / 7
+	case "1month":
+		return 12
+	case "3month":
+		return 4
+	case "6month":
+		return 2
+	case "1year":
+		return 1
+	default:
+		return tradingDaysPerYear
+	}
 }
 
 // loadUniverse loads full stored history for exactly the symbols this

@@ -488,7 +488,7 @@ func (s *SimulationRuntime) tick() {
 	// tick, and reused across every automation sharing that pair -- most
 	// ticks only ever see "1day" (the default), which resolves to
 	// universeCandles itself with no resampling work at all (see
-	// resampleForTimeframe). priceOf above deliberately stays on the raw
+	// ResampleForTimeframe). priceOf above deliberately stays on the raw
 	// daily universeCandles regardless: a fill always executes at today's
 	// real price, never a resampled weekly/monthly aggregate's close, the
 	// same way trading off a weekly chart on a real platform still fills at
@@ -499,7 +499,7 @@ func (s *SimulationRuntime) tick() {
 		if cached, ok := candlesByTimeframe[key]; ok {
 			return cached
 		}
-		resampled := resampleForTimeframe(universeCandles, timeframe, customDays)
+		resampled := ResampleForTimeframe(universeCandles, timeframe, customDays)
 		candlesByTimeframe[key] = resampled
 		return resampled
 	}

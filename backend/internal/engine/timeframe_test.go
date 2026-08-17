@@ -45,9 +45,9 @@ func TestResampleForTimeframeIsIdentityForDaily(t *testing.T) {
 		"A": {dailyCandle("2026-01-01", 100), dailyCandle("2026-01-02", 101)},
 	}
 	for _, tf := range []string{"", "1day"} {
-		got := resampleForTimeframe(daily, tf, 0)
+		got := ResampleForTimeframe(daily, tf, 0)
 		if len(got["A"]) != 2 {
-			t.Errorf("resampleForTimeframe(daily, %q, 0) returned %d bars for A, want 2 (unchanged)", tf, len(got["A"]))
+			t.Errorf("ResampleForTimeframe(daily, %q, 0) returned %d bars for A, want 2 (unchanged)", tf, len(got["A"]))
 		}
 	}
 }
@@ -65,7 +65,7 @@ func TestResampleForTimeframeWeeklyMergesSameISOWeek(t *testing.T) {
 			dailyCandle("2026-01-12", 110),
 		},
 	}
-	got := resampleForTimeframe(daily, "1week", 0)
+	got := ResampleForTimeframe(daily, "1week", 0)
 	weekly := got["A"]
 	if len(weekly) != 2 {
 		t.Fatalf("weekly bars = %d, want 2 (one for each ISO week)", len(weekly))
@@ -110,7 +110,7 @@ func TestResampleForTimeframeCustomUsesCustomTimeframeDays(t *testing.T) {
 			dailyCandle("2026-01-01", 10), dailyCandle("2026-01-02", 11), dailyCandle("2026-01-03", 12),
 		},
 	}
-	got := resampleForTimeframe(daily, "custom", 3)
+	got := ResampleForTimeframe(daily, "custom", 3)
 	if len(got["A"]) != 1 {
 		t.Fatalf("custom 3-day bucket over 3 bars = %d buckets, want 1", len(got["A"]))
 	}

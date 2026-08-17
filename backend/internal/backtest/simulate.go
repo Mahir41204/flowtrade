@@ -57,6 +57,7 @@ func simulate(
 	days []time.Time,
 	startIdx, endIdx int,
 	capital float64,
+	periodsPerYear float64,
 ) PeriodResult {
 	cash := capital
 	positions := map[string]models.Position{}
@@ -210,10 +211,10 @@ func simulate(
 		equityCurve = append(equityCurve, equity)
 	}
 
-	return summarize(days[startIdx], days[endIdx-1], capital, equityCurve, trades)
+	return summarize(days[startIdx], days[endIdx-1], capital, equityCurve, trades, periodsPerYear)
 }
 
-func summarize(start, end time.Time, startingEquity float64, equity []float64, trades []Trade) PeriodResult {
+func summarize(start, end time.Time, startingEquity float64, equity []float64, trades []Trade, periodsPerYear float64) PeriodResult {
 	r := PeriodResult{
 		Start: start, End: end, StartingEquity: startingEquity, TradingDays: len(equity),
 	}
@@ -243,8 +244,8 @@ func summarize(start, end time.Time, startingEquity float64, equity []float64, t
 	// strategy running at 15% vol that is +0.43 of pure arithmetic, on a
 	// number the marketplace displays as evidence of strategy quality.
 	if mean, stddev := meanStddev(returns); stddev > 0 {
-		annualizedReturn := mean * tradingDaysPerYear
-		annualizedStdDev := stddev * math.Sqrt(tradingDaysPerYear)
+		annualizedReturn := mean * periodsPerYear
+		annualizedStdDev := stddev * math.Sqrt(periodsPerYear)
 		r.Sharpe = (annualizedReturn - riskFreeAnnualRate) / annualizedStdDev
 	}
 
