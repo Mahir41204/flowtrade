@@ -70,10 +70,31 @@ func ResolveSizingModel(req EvalRequest) SizingModel {
 // position already at 8% moving to a 10% target only needs headroom for the
 // extra 2%, not for the full 10%. The pipeline (Validate) computes that
 // incremental delta and applies the headroom cap to it.
+//
+// equity is scoped to THIS AUTOMATION's own allocated capital
+// (req.Automation.Capital), not the user's whole-account portfolio value.
+// Every sizing model below used to size against
+// req.Portfolio.Cash+EquityValue -- the user's entire account across every
+// automation they run. For a user whose total account is large relative to
+// one automation's capital slice, that computed a risk/ATR/volatility
+// budget far bigger than the automation could actually spend: a strategy
+// configured for maxSingleWeight/max_position_pct=15% (meant to spread
+// ~6-7 positions across ITS OWN capital) could size a single position at
+// 50%+ of that automation's allocation, only trimmed down by CheckExposure's
+// account-wide headroom (also computed against the whole portfolio, and
+// deliberately so -- see pipeline.go's doc comment on Steps 6-10 being
+// correctly account-wide for cross-automation concentration limits) and by
+// CheckRiskBudget's coarse "don't exceed 100% of my own capital" ceiling,
+// neither of which enforces per-trade diversification within one
+// automation. Capital is the right substitute: it's the same "this
+// automation's own slice" figure CheckRiskBudget/DeployedCapital already
+// use, and CreditAutomationCapital already keeps it current with realized
+// P&L (a losing automation sizes smaller, a winning one sizes larger, same
+// as a trader managing their own sub-account would).
 func ComputeSize(req EvalRequest) (totalNotional float64, reason string, model SizingModel) {
 	model = ResolveSizingModel(req)
 	rs := req.RiskSettings
-	equity := req.Portfolio.Cash + req.Portfolio.EquityValue
+	equity := req.Automation.Capital
 	price := PriceFor(req)
 	if price <= 0 || equity <= 0 {
 		return 0, "No price or equity available to size against", model
