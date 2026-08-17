@@ -136,3 +136,36 @@ func (h *AdminHandler) RetireStrategies(c *gin.Context) {
 
 	c.JSON(http.StatusOK, gin.H{"results": results})
 }
+
+// ClosePendingPositionsForStrategy sells out whatever any automation on the
+// named strategy still holds, regardless of automation status --
+// closeAutomationPositions itself already no-ops on an automation with
+// nothing held, and already sends its own accurate "N position(s) closed"
+// (or "still open, market closed") notification per automation when it
+// runs. This is deliberately NOT a call to RunStrategyRetirement: it
+// doesn't touch Strategy.IsPublic (already set), doesn't stop an
+// automation that isn't already stopped, and sends no notification of its
+// own -- it exists for finishing a close that a prior RunStrategyRetirement
+// call already attempted but couldn't complete (e.g. the market was closed
+// at the time), without re-sending the "this strategy has been retired"
+// notice a second time.
+func ClosePendingPositionsForStrategy(strategyName string) (positionsClosed, automationsTouched int, err error) {
+	var strat models.Strategy
+	if err := database.DB.Where("name = ?", strategyName).First(&strat).Error; err != nil {
+		return 0, 0, err
+	}
+
+	var automations []models.Automation
+	if err := database.DB.Preload("Strategy").Where("strategy_id = ?", strat.ID).Find(&automations).Error; err != nil {
+		return 0, 0, err
+	}
+
+	for _, auto := range automations {
+		closed, _ := closeAutomationPositions(nil, auto)
+		positionsClosed += closed
+		if closed > 0 {
+			automationsTouched++
+		}
+	}
+	return positionsClosed, automationsTouched, nil
+}
