@@ -1,4 +1,5 @@
 import { createFileRoute } from "@tanstack/react-router";
+import { useEffect, useRef } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { notificationsApi, reportsApi } from "@/lib/api/resources";
 import { ApiError } from "@/lib/api/http";
@@ -30,6 +31,21 @@ function Notifications() {
     await notificationsApi.markAllRead();
     qc.invalidateQueries();
   }
+
+  // Visiting this page IS "reading" the notifications -- the sidebar/mobile
+  // header badge (portal-shell.tsx's `unread`, shared by all three of its
+  // render sites) should clear the moment the user actually looks at the
+  // list, not stay stuck until they separately hit "Mark all read". Fired
+  // once per mount (a fresh visit), guarded by a ref rather than an empty
+  // dependency array's own closure so a fast-refreshing `user` during
+  // hydration can't fire it twice.
+  const markedRef = useRef(false);
+  useEffect(() => {
+    if (!user || markedRef.current) return;
+    markedRef.current = true;
+    markAllRead();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user]);
 
   async function downloadReport(reportId: string, cadence: string) {
     try {
@@ -68,22 +84,21 @@ function Notifications() {
                     <p className="mt-1 text-[10px] text-muted-foreground">
                       {relTime(n.created_at)} · {n.kind.replace(/_/g, " ")}
                     </p>
-                    {n.kind === "trade_report" &&
-                      typeof n.meta?.report_id === "string" && (
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          className="mt-2"
-                          onClick={() =>
-                            downloadReport(
-                              n.meta!.report_id as string,
-                              typeof n.meta?.cadence === "string" ? n.meta.cadence : "trade",
-                            )
-                          }
-                        >
-                          <Download className="mr-1 h-3.5 w-3.5" /> Download report
-                        </Button>
-                      )}
+                    {n.kind === "trade_report" && typeof n.meta?.report_id === "string" && (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        className="mt-2"
+                        onClick={() =>
+                          downloadReport(
+                            n.meta!.report_id as string,
+                            typeof n.meta?.cadence === "string" ? n.meta.cadence : "trade",
+                          )
+                        }
+                      >
+                        <Download className="mr-1 h-3.5 w-3.5" /> Download report
+                      </Button>
+                    )}
                   </div>
                 </li>
               ))}
