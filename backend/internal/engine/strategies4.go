@@ -1,0 +1,420 @@
+package engine
+
+import (
+	"flowtrade/internal/marketdata"
+	"fmt"
+)
+
+// -----------------------------------------------------------------------------
+// STRATEGIES 31-33 -- three variants of the same 8/34/50-day moving-average
+// stack idea, described directly by the platform owner (an 8/34/50 stack was
+// observed lining up on BATA INDIA on 2026-08-05). Held back from the
+// marketplace for a full backtest-and-review pass (daily AND weekly bars,
+// both real, both against production data) before shipping -- now wired in
+// (seed.go entries, universeScopedEngineKeys) per that review.
+//
+// Trade secret: per the platform owner's explicit instruction, the exact
+// periods (8/34/50), the volume-confirmation multiple, the ATR stop
+// multiple, and the range/lookback windows never appear in any
+// customer-facing Name/Description/LongDescription -- see seed.go's entries
+// for these three, which describe the shape of each rule without the
+// numbers behind it, same treatment every other strategy's description
+// already got this session.
+//
+// "Buy at the close price of the day, 2-3 minutes before the market shuts"
+// is modeled as a same-day close fill, same as every other daily-bar
+// strategy in this file -- this platform's backtest harness (and its
+// collected market data) has no intraday tick feed to model a literal
+// last-minutes-of-session price with, and the daily Close IS the honest
+// stand-in every other strategy here already uses.
+//
+// Strategy 28 describes a short-and-reverse system ("sell them without
+// actually buying them... then buy the sold stocks"). FlowTrade permits no
+// short positions anywhere (risk.RoundSellQty/risk.ValidateManual: "does not
+// permit short positions", 0x leverage by policy) -- see its own doc comment
+// for the long-only redesign, the same substitution PairsRelativeRotation
+// and TurtleSoupReversal (strategies3.go) already needed.
+//
+// Tuned a second time (still pre-marketplace) after reviewing the first
+// backtest: all three left more than half of allocated capital in cash at
+// every tick (positionSize 0.08 x maxPositions 6 = 48% max deployed) despite
+// their trades being net profitable, exited only on the FULL bearish stack
+// (late, on a 50-day average) with no earlier trigger, and had no stop-loss
+// at all. See stackExitSignal's own doc comment for the exit change; entry
+// position sizing raised to 0.12/8 (96% max deployed, more exposure to a
+// strategy that already works, at the cost of proportionally larger
+// drawdowns); every entry now attaches an ATR-based StopLossPrice.
+// -----------------------------------------------------------------------------
+
+func init() {
+	StrategyRegistry["ma_stack_range_breakout"] = MAStackRangeBreakout
+	StrategyRegistry["ma_stack_direct_entry"] = MAStackDirectEntry
+	StrategyRegistry["ma_stack_reversal_longonly"] = MAStackReversalLongOnly
+}
+
+// maStack reports whether the fast/mid/slow SMAs (named 8/34/50 after the
+// platform owner's own setup, but configurable) are stacked bullish
+// (fast > mid > slow) or bearish (fast < mid < slow) as of the LAST close in
+// `closes`.
+func maStack(closes []float64, fastLen, midLen, slowLen int) (bullish, bearish bool) {
+	if len(closes) < slowLen {
+		return false, false
+	}
+	fast := marketdata.SMA(closes, fastLen)
+	mid := marketdata.SMA(closes, midLen)
+	slow := marketdata.SMA(closes, slowLen)
+	return fast > mid && mid > slow, fast < mid && mid < slow
+}
+
+// mostRecentBullishStackTrigger scans backward from the end of `closes`, up
+// to `withinDays` trading days, for the most recent day the stack FIRST
+// became bullish-aligned -- a transition, not merely "is aligned today"
+// (alignment can persist for weeks; these strategies anchor their setup to
+// when it started, the same way GoldenCross/MACDCrossover key off a
+// crossover EVENT rather than a persisting state). Returns how many days
+// ago that was (0 = today) and whether one was found at all within the
+// window.
+func mostRecentBullishStackTrigger(closes []float64, fastLen, midLen, slowLen, withinDays int) (daysAgo int, found bool) {
+	n := len(closes)
+	for back := 0; back <= withinDays; back++ {
+		idx := n - 1 - back
+		if idx < 1 || idx < slowLen {
+			break
+		}
+		bullishToday, _ := maStack(closes[:idx+1], fastLen, midLen, slowLen)
+		bullishYest, _ := maStack(closes[:idx], fastLen, midLen, slowLen)
+		if bullishToday && !bullishYest {
+			return back, true
+		}
+	}
+	return 0, false
+}
+
+// volumeConfirms reports today's (the last candle in c) volume as a
+// multiple of its own trailing `lookback`-day average, and whether that
+// multiple clears `multiple` -- the "accumulated volume more than 2x"
+// filter all three strategies share, modeled as a standard breakout-volume
+// confirmation (see engine.VolumeConfirmedBreakout for the same shape at a
+// default 1.5x).
+func volumeConfirms(c []marketdata.Candle, lookback int, multiple float64) (ratio float64, ok bool) {
+	if len(c) < 2 {
+		return 0, false
+	}
+	avgVol := marketdata.VolumeSMA(c[:len(c)-1], lookback)
+	if avgVol <= 0 {
+		return 0, false
+	}
+	ratio = float64(c[len(c)-1].Volume) / avgVol
+	return ratio, ratio >= multiple
+}
+
+// rangeBreakoutHigh returns the highest High in the rangeDays STRICTLY
+// before triggerIdx (fully knowable at trigger time -- no lookahead into
+// days after the trigger), and whether today (the last candle in c) is the
+// FIRST day since triggerIdx that its High has reached or crossed that
+// level. "Previous 5 days" sets the level; "next 5 days" (withinDays in the
+// caller's mostRecentBullishStackTrigger call) is the window watched for
+// the cross, not a revision of the level itself -- the only reading of the
+// platform owner's description that doesn't require seeing future candles
+// to compute a level in the first place.
+func rangeBreakoutHigh(c []marketdata.Candle, triggerIdx, rangeDays int) (level float64, firstBreakToday bool) {
+	rangeStart := triggerIdx - rangeDays
+	if rangeStart < 0 || triggerIdx >= len(c) {
+		return 0, false
+	}
+	for i := rangeStart; i < triggerIdx; i++ {
+		if c[i].High > level {
+			level = c[i].High
+		}
+	}
+	if level <= 0 {
+		return level, false
+	}
+	today := c[len(c)-1]
+	if today.High < level {
+		return level, false
+	}
+	for i := triggerIdx; i < len(c)-1; i++ {
+		if c[i].High >= level {
+			return level, false // already broke out on an earlier day in the window
+		}
+	}
+	return level, true
+}
+
+// atrStopPeriod is the ATR lookback all three strategies' stop-loss uses --
+// 14 days, the conventional Wilder default already used elsewhere in this
+// codebase (DonchianBreakout, TurtleSoupReversal).
+const atrStopPeriod = 14
+
+// stackExitSignal reports whether a currently-held position should exit,
+// and why. Originally these three only exited when the FULL bearish stack
+// formed (fast < mid < slow) -- on the slow 50-day average that's a late
+// signal, and by the time it fires a meaningful chunk of an open profit has
+// typically already been given back. Tightened to three checks, first one
+// to trip wins:
+//
+//  1. Price closes back below the MID-length average -- the earlier,
+//     more responsive trigger this was missing. Will fire well before the
+//     full bearish stack in most real cases, since a full bearish stack
+//     requires an even deeper decline than a mid-cross already implies.
+//  2. The full bearish stack forms anyway -- kept as a backstop for
+//     whatever the mid-cross check doesn't catch, not the primary trigger
+//     anymore.
+//  3. Price falls through an ATR-based stop measured from the entry price
+//     (avgCost) -- these three previously had no stop-loss at all, unlike
+//     DonchianBreakout/TurtleSoupReversal's own ATR stops.
+func stackExitSignal(closes []float64, c []marketdata.Candle, avgCost float64, fastLen, midLen, slowLen int, atrStopMult float64) (exit bool, reason, rule string) {
+	price := closes[len(closes)-1]
+	mid := marketdata.SMA(closes, midLen)
+	_, bearish := maStack(closes, fastLen, midLen, slowLen)
+	atr := marketdata.ATR(c, atrStopPeriod)
+	stopPrice := avgCost - atrStopMult*atr
+
+	switch {
+	case price < mid:
+		return true, fmt.Sprintf("closed at %.2f, back below its %d-day mid average (%.2f) -- exiting ahead of the full bearish stack", price, midLen, mid), "mid_cross_exit"
+	case bearish:
+		return true, fmt.Sprintf("%d/%d/%d-day averages flipped fully bearish", fastLen, midLen, slowLen), "bearish_stack_exit"
+	case atr > 0 && price < stopPrice:
+		return true, fmt.Sprintf("closed at %.2f, below its %.1fxATR stop (%.2f)", price, atrStopMult, stopPrice), "atr_stop_exit"
+	}
+	return false, "", ""
+}
+
+// -----------------------------------------------------------------------------
+// STRATEGY 26 -- MA Stack + Range Breakout (8/34/50, prior-5-day high, 2x volume)
+// -----------------------------------------------------------------------------
+// The 8/34/50-day SMAs stack bullish (8 highest, 50 lowest, 34 between) --
+// trend context, not the trigger itself. The trigger is price reaching the
+// highest high of the 5 trading days BEFORE that alignment first appeared,
+// within the following 5 trading days, on at least 2x average volume.
+func MAStackRangeBreakout(ctx StrategyContext) StrategyResult {
+	fastLen := ctx.Config.Int("fastLength", 8)
+	midLen := ctx.Config.Int("midLength", 34)
+	slowLen := ctx.Config.Int("slowLength", 50)
+	rangeDays := ctx.Config.Int("rangeDays", 5)
+	entryWindowDays := ctx.Config.Int("entryWindowDays", 5)
+	volMultiple := ctx.Config.Float("volumeMultiple", 2.0)
+	volLookback := ctx.Config.Int("volumeLookback", 20)
+	atrStopMult := ctx.Config.Float("atrStopMultiple", 2.0)
+	// positionSize/maxPositions raised from 0.08/6 (48% max deployed) to
+	// 0.12/8 (96% max deployed) -- more than half of allocated capital sat
+	// in cash at every tick under the old defaults despite the underlying
+	// trades being net profitable. Drawdown scales up with this too; it is
+	// not a free improvement, just a deliberate trade of more idle-cash
+	// drag for more exposure to a strategy that already works.
+	posSize := ctx.Config.Float("positionSize", 0.12)
+	maxPositions := ctx.Config.Int("maxPositions", 8)
+
+	heldCount := 0
+	for sym := range ctx.CurrentPositions {
+		if ctx.CanExit(sym) {
+			heldCount++
+		}
+	}
+
+	var targets []TargetPosition
+	for _, s := range ctx.Universe {
+		c := ctx.Candles[s.Ticker]
+		if len(c) < slowLen+rangeDays+entryWindowDays+volLookback+2 {
+			continue
+		}
+		closes := marketdata.Closes(c)
+
+		if pos, isHeld := ctx.CurrentPositions[s.Ticker]; isHeld {
+			if exit, reason, rule := stackExitSignal(closes, c, pos.AvgCost, fastLen, midLen, slowLen, atrStopMult); exit {
+				targets = append(targets, TargetPosition{Symbol: s.Ticker, TargetWeight: 0,
+					Reason: fmt.Sprintf("%s %s", s.Ticker, reason), TriggeredRule: "ma_stack_breakout_" + rule})
+			}
+			continue
+		}
+		if heldCount >= maxPositions {
+			continue
+		}
+
+		triggerDaysAgo, found := mostRecentBullishStackTrigger(closes, fastLen, midLen, slowLen, entryWindowDays)
+		if !found {
+			continue
+		}
+		triggerIdx := len(c) - 1 - triggerDaysAgo
+		level, brokeToday := rangeBreakoutHigh(c, triggerIdx, rangeDays)
+		if !brokeToday {
+			continue
+		}
+		ratio, volOK := volumeConfirms(c, volLookback, volMultiple)
+		if !volOK {
+			continue
+		}
+
+		today := c[len(c)-1]
+		atr := marketdata.ATR(c, atrStopPeriod)
+		stopPrice := today.Close - atrStopMult*atr
+		targets = append(targets, TargetPosition{Symbol: s.Ticker, TargetWeight: posSize, StopLossPrice: &stopPrice,
+			Reason:        fmt.Sprintf("%s's %d/%d/%d-day averages aligned bullish %d day(s) ago; today's high (%.2f) crossed the %d-day range high set beforehand (%.2f) on %.1fx average volume", s.Ticker, fastLen, midLen, slowLen, triggerDaysAgo, today.High, rangeDays, level, ratio),
+			TriggeredRule: "ma_stack_breakout_entry",
+			Features:      map[string]float64{"reference_high": level, "volume_ratio": ratio, "trigger_days_ago": float64(triggerDaysAgo)}})
+		heldCount++
+	}
+	return StrategyResult{Targets: targets, RebalanceIntervalMinutes: 0}
+}
+
+// -----------------------------------------------------------------------------
+// STRATEGY 27 -- MA Stack Direct Entry (8/34/50, no breakout wait, 2x volume)
+// -----------------------------------------------------------------------------
+// Same trend condition and volume filter as Strategy 26, minus the
+// range-breakout wait: buys the day the stack first aligns bullish, full
+// stop. Enters earlier and more often; no confirmation that the move has
+// actually started moving through the prior range.
+func MAStackDirectEntry(ctx StrategyContext) StrategyResult {
+	fastLen := ctx.Config.Int("fastLength", 8)
+	midLen := ctx.Config.Int("midLength", 34)
+	slowLen := ctx.Config.Int("slowLength", 50)
+	volMultiple := ctx.Config.Float("volumeMultiple", 2.0)
+	volLookback := ctx.Config.Int("volumeLookback", 20)
+	atrStopMult := ctx.Config.Float("atrStopMultiple", 2.0)
+	posSize := ctx.Config.Float("positionSize", 0.12) // see MAStackRangeBreakout's own comment on this change
+	maxPositions := ctx.Config.Int("maxPositions", 8)
+
+	heldCount := 0
+	for sym := range ctx.CurrentPositions {
+		if ctx.CanExit(sym) {
+			heldCount++
+		}
+	}
+
+	var targets []TargetPosition
+	for _, s := range ctx.Universe {
+		c := ctx.Candles[s.Ticker]
+		if len(c) < slowLen+volLookback+2 {
+			continue
+		}
+		closes := marketdata.Closes(c)
+		bullish, _ := maStack(closes, fastLen, midLen, slowLen)
+
+		if pos, isHeld := ctx.CurrentPositions[s.Ticker]; isHeld {
+			if exit, reason, rule := stackExitSignal(closes, c, pos.AvgCost, fastLen, midLen, slowLen, atrStopMult); exit {
+				targets = append(targets, TargetPosition{Symbol: s.Ticker, TargetWeight: 0,
+					Reason: fmt.Sprintf("%s %s", s.Ticker, reason), TriggeredRule: "ma_stack_direct_" + rule})
+			}
+			continue
+		}
+		if heldCount >= maxPositions || !bullish {
+			continue
+		}
+		bullishYest, _ := maStack(closes[:len(closes)-1], fastLen, midLen, slowLen)
+		if bullishYest {
+			continue // only the day it FIRST aligns, not every day it stays aligned
+		}
+		ratio, volOK := volumeConfirms(c, volLookback, volMultiple)
+		if !volOK {
+			continue
+		}
+
+		today := c[len(c)-1]
+		atr := marketdata.ATR(c, atrStopPeriod)
+		stopPrice := today.Close - atrStopMult*atr
+		targets = append(targets, TargetPosition{Symbol: s.Ticker, TargetWeight: posSize, StopLossPrice: &stopPrice,
+			Reason:        fmt.Sprintf("%s's %d/%d/%d-day averages just aligned bullish on %.1fx average volume -- entering directly, no range-breakout wait", s.Ticker, fastLen, midLen, slowLen, ratio),
+			TriggeredRule: "ma_stack_direct_entry",
+			Features:      map[string]float64{"volume_ratio": ratio}})
+		heldCount++
+	}
+	return StrategyResult{Targets: targets, RebalanceIntervalMinutes: 0}
+}
+
+// -----------------------------------------------------------------------------
+// STRATEGY 28 -- MA Stack Reversal (long-only redesign)
+// -----------------------------------------------------------------------------
+// Described as: bearish stack (8 lowest, 50 highest) is a sell/short signal;
+// cover and flip long when a later signal fires. FlowTrade permits no short
+// positions at all (0x leverage by policy, enforced in risk.ValidateManual
+// and risk.RoundSellQty) -- there is no "sell without owning it" here, so
+// the bearish leg is simply skipped, same substitution as every other
+// long-only redesign this session.
+//
+// Per the platform owner's own correction, Strategy 27 (MAStackDirectEntry)
+// and this one are each other's exit signal: Strategy 27 sells on a bearish
+// stack (this strategy's own entry condition); this strategy's "buy back"
+// leg fires on Strategy 27's OWN entry condition (bullish stack + volume,
+// no breakout wait) -- not Strategy 26's range-breakout condition, which an
+// earlier version of this function used before that correction. The one
+// thing that still keeps this a distinct strategy from plain Strategy 27,
+// rather than a duplicate of it long-only: this only takes the entry as a
+// REVERSAL, gated on a genuine bearish episode having preceded it within
+// bearishLookback days. Without that gate every trade Strategy 27 takes
+// would also be a trade this strategy takes, since both would fire off the
+// identical bullish trigger.
+func MAStackReversalLongOnly(ctx StrategyContext) StrategyResult {
+	fastLen := ctx.Config.Int("fastLength", 8)
+	midLen := ctx.Config.Int("midLength", 34)
+	slowLen := ctx.Config.Int("slowLength", 50)
+	bearishLookback := ctx.Config.Int("bearishLookbackDays", 60)
+	volMultiple := ctx.Config.Float("volumeMultiple", 2.0)
+	volLookback := ctx.Config.Int("volumeLookback", 20)
+	atrStopMult := ctx.Config.Float("atrStopMultiple", 2.0)
+	posSize := ctx.Config.Float("positionSize", 0.12) // see MAStackRangeBreakout's own comment on this change
+	maxPositions := ctx.Config.Int("maxPositions", 8)
+
+	heldCount := 0
+	for sym := range ctx.CurrentPositions {
+		if ctx.CanExit(sym) {
+			heldCount++
+		}
+	}
+
+	var targets []TargetPosition
+	for _, s := range ctx.Universe {
+		c := ctx.Candles[s.Ticker]
+		if len(c) < slowLen+bearishLookback+volLookback+2 {
+			continue
+		}
+		closes := marketdata.Closes(c)
+		bullishToday, _ := maStack(closes, fastLen, midLen, slowLen)
+
+		if pos, isHeld := ctx.CurrentPositions[s.Ticker]; isHeld {
+			if exit, reason, rule := stackExitSignal(closes, c, pos.AvgCost, fastLen, midLen, slowLen, atrStopMult); exit {
+				targets = append(targets, TargetPosition{Symbol: s.Ticker, TargetWeight: 0,
+					Reason: fmt.Sprintf("%s %s (this platform can't short the bearish leg)", s.Ticker, reason), TriggeredRule: "ma_stack_reversal_" + rule})
+			}
+			continue
+		}
+		if heldCount >= maxPositions || !bullishToday {
+			continue
+		}
+		bullishYest, _ := maStack(closes[:len(closes)-1], fastLen, midLen, slowLen)
+		if bullishYest {
+			continue // only the day the bullish stack FIRST forms, same timing as Strategy 27
+		}
+
+		hadPriorBearish := false
+		lookStart := len(closes) - 1 - bearishLookback
+		if lookStart < slowLen {
+			lookStart = slowLen
+		}
+		for i := lookStart; i < len(closes)-1; i++ {
+			if _, bear := maStack(closes[:i+1], fastLen, midLen, slowLen); bear {
+				hadPriorBearish = true
+				break
+			}
+		}
+		if !hadPriorBearish {
+			continue // an ordinary bullish flip, not a reversal FROM a bearish stack
+		}
+
+		ratio, volOK := volumeConfirms(c, volLookback, volMultiple)
+		if !volOK {
+			continue
+		}
+
+		today := c[len(c)-1]
+		atr := marketdata.ATR(c, atrStopPeriod)
+		stopPrice := today.Close - atrStopMult*atr
+		targets = append(targets, TargetPosition{Symbol: s.Ticker, TargetWeight: posSize, StopLossPrice: &stopPrice,
+			Reason:        fmt.Sprintf("%s had a bearish %d/%d/%d-day stack within the prior %d days, and its averages just flipped back to bullish on %.1fx average volume -- the buy-back leg of a reversal, entered the same way Strategy 27 would (no breakout wait)", s.Ticker, fastLen, midLen, slowLen, bearishLookback, ratio),
+			TriggeredRule: "ma_stack_reversal_entry",
+			Features:      map[string]float64{"volume_ratio": ratio}})
+		heldCount++
+	}
+	return StrategyResult{Targets: targets, RebalanceIntervalMinutes: 0}
+}

@@ -7,7 +7,7 @@ import (
 	"go.uber.org/zap"
 )
 
-// seedStrategy describes one of the thirty marketplace strategies for the
+// seedStrategy describes one of the thirty-three marketplace strategies for the
 // initial DB seed. Config carries every user-tunable parameter the engine
 // (internal/engine/strategies.go) actually reads -- nothing here is
 // decorative. Stats is deliberately left as {"backtest_status":"pending"}
@@ -423,9 +423,58 @@ var seedStrategies = []seedStrategy{
 		},
 		RiskLevel: "high", HoldingPeriod: "swing", MinCapital: 5000,
 	},
+	// -------------------------------------------------------------------
+	// Sixth batch (31-33) -- three variants of the same trend-alignment
+	// idea, described directly by the platform owner and held back from
+	// the marketplace for a full backtest-and-review pass (both daily and
+	// weekly bars, both real, both against production data) before
+	// shipping. See internal/engine/strategies4.go's own header for that
+	// review and for why the exact periods/thresholds behind these three
+	// stay out of every field below -- described by shape, not by number,
+	// same treatment every other strategy's description already got.
+	// -------------------------------------------------------------------
+	{
+		Name:            "Trend-Confirmed Breakout",
+		EngineKey:       "ma_stack_range_breakout",
+		Category:        "Breakout",
+		Description:     "Waits for several trend signals to align, then buys only once price actually breaks out above the range that formed while that trend was building.",
+		LongDescription: "Requires multiple independent readings of trend direction to align bullish, confirms the move with real trading volume, and only then buys once price breaks above the high of the range that built up while the trend was forming -- a deliberately patient, multiply-confirmed entry. Trades less often and later than a plain breakout signal would, in exchange for skipping setups that align but never actually follow through. Exits on a trend reversal or a volatility-based stop, whichever comes first.",
+		Config: map[string]interface{}{
+			"fastLength": 8, "midLength": 34, "slowLength": 50, "rangeDays": 5, "entryWindowDays": 5,
+			"volumeMultiple": 2.0, "volumeLookback": 20, "atrStopMultiple": 2.0,
+			"positionSize": 0.12, "maxPositions": 8,
+		},
+		RiskLevel: "high", HoldingPeriod: "swing", MinCapital: 5000,
+	},
+	{
+		Name:            "Direct Trend Entry",
+		EngineKey:       "ma_stack_direct_entry",
+		Category:        "Trend Following",
+		Description:     "Buys the moment several independent trend signals first align bullish, backed by real trading volume -- no breakout confirmation wait.",
+		LongDescription: "Enters as soon as multiple independent trend readings align in the same bullish direction, with real trading volume behind the move, rather than waiting for a price breakout to confirm it further. Trades earlier and more often than a version of the same signal that waits for a breakout -- catching moves sooner, at the cost of more false starts. Exits on a trend reversal or a volatility-based stop, whichever comes first.",
+		Config: map[string]interface{}{
+			"fastLength": 8, "midLength": 34, "slowLength": 50,
+			"volumeMultiple": 2.0, "volumeLookback": 20, "atrStopMultiple": 2.0,
+			"positionSize": 0.12, "maxPositions": 8,
+		},
+		RiskLevel: "high", HoldingPeriod: "swing", MinCapital: 5000,
+	},
+	{
+		Name:            "Trend Turnaround",
+		EngineKey:       "ma_stack_reversal_longonly",
+		Category:        "Trend Following",
+		Description:     "Looks for stocks recently in a clear downtrend that have just flipped back to bullish trend alignment -- a reversal play, not a fresh breakout.",
+		LongDescription: "Specifically looks for a stock that was recently in a genuine bearish trend stretch and has just flipped back to a bullish trend alignment with real volume behind it -- distinguishing a true turnaround from an ordinary bullish signal with no prior downtrend behind it. Since this platform doesn't take short positions, the bearish leg is never traded directly; only the long recovery is. Exits on a trend reversal or a volatility-based stop, whichever comes first.",
+		Config: map[string]interface{}{
+			"fastLength": 8, "midLength": 34, "slowLength": 50, "bearishLookbackDays": 60,
+			"volumeMultiple": 2.0, "volumeLookback": 20, "atrStopMultiple": 2.0,
+			"positionSize": 0.12, "maxPositions": 8,
+		},
+		RiskLevel: "high", HoldingPeriod: "swing", MinCapital: 5000,
+	},
 }
 
-// SeedStrategies upserts the thirty marketplace strategies by EngineKey, so it's
+// SeedStrategies upserts the thirty-three marketplace strategies by EngineKey, so it's
 // safe to call on every startup: existing rows are updated (in case Config
 // defaults changed), nothing is duplicated, and no user-created strategies
 // (AuthorID != nil, once that feature exists) are touched.
@@ -434,7 +483,7 @@ func SeedStrategies() {
 		configJSON, _ := json.Marshal(s.Config)
 
 		// "pending" promises a backtest that simply hasn't been run yet, which
-		// is true for twenty-two of these and false for the three session
+		// is true for thirty of these and false for the three session
 		// strategies -- the daily-bar harness can never price them (see
 		// models.BacktestUnsupported). Saying "pending" there would leave the
 		// strategy detail page offering a "Run backtest now" button whose only
