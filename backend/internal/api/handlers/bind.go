@@ -95,6 +95,34 @@ func bindJSON(c *gin.Context, req any) bool {
 	return false
 }
 
+// requirePhase2AdminGate blocks any non-admin caller from a Phase 2 feature
+// that hasn't been opened to customers yet -- every new Phase 2 handler
+// should call this first, and the call is deleted (not toggled) once the
+// product owner explicitly says to open that specific feature up. Mirrors
+// the identical inline rollout-gate pattern already used for live trading
+// (manual_trade.go, automation.go's Create: "if role != admin { 403 }"),
+// factored into one place since Phase 2 will add several of these over
+// time. role comes from the JWT claim (middleware.JWTAuth), the same
+// source middleware.RequireRole uses, so it can't be spoofed by a stale
+// client-side check.
+//
+// Returns true (having already written the 403) when the caller should
+// stop; callers:
+//
+//	if requirePhase2AdminGate(c) {
+//		return
+//	}
+func requirePhase2AdminGate(c *gin.Context) bool {
+	if role, _ := c.Get("role"); role == "admin" {
+		return false
+	}
+	c.JSON(http.StatusForbidden, gin.H{
+		"code":  "phase2_admin_only",
+		"error": "this feature is still being tested internally and isn't open to all users yet",
+	})
+	return true
+}
+
 // ledgerErrorMessage returns a client-safe message for an error returned by
 // ledger.ApplyFill/ledger.Deposit. The package's four sentinel errors
 // (ErrInsufficientCash, ErrInsufficientPosition, ErrPortfolioMissing,

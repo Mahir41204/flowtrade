@@ -339,6 +339,10 @@ type CreateCustomStrategyRequest struct {
 // engine.ValidateCustomRuleDefinition, which is the sole gate on what rule
 // tree shape is allowed to reach the shared engine tick loop.
 func (h *StrategyHandler) CreateCustomStrategy(c *gin.Context) {
+	if requirePhase2AdminGate(c) {
+		return
+	}
+
 	userIDVal, _ := c.Get("user_id")
 	userID := userIDVal.(uuid.UUID)
 

@@ -2,6 +2,7 @@ import { createFileRoute, useNavigate, Link } from "@tanstack/react-router";
 import { useMemo, useState } from "react";
 import { strategiesApi } from "@/lib/api/resources";
 import { ApiError } from "@/lib/api/http";
+import { useIsAdmin } from "@/lib/use-auth";
 import {
   describeCustomRule,
   type CustomRuleDefinition,
@@ -290,6 +291,7 @@ function RuleGroupEditor({
 
 function BuildStrategy() {
   const navigate = useNavigate();
+  const isAdmin = useIsAdmin();
 
   const [entry, setEntry] = useState<RuleGroup>({
     operator: "AND",
@@ -350,6 +352,23 @@ function BuildStrategy() {
     } finally {
       setCreating(false);
     }
+  }
+
+  if (!isAdmin) {
+    return (
+      <div className="mx-auto max-w-md p-10 text-center">
+        <p className="text-lg font-medium">Not open yet</p>
+        <p className="mt-2 text-sm text-muted-foreground">
+          The strategy builder is still being tested internally and isn't available to all users
+          yet.
+        </p>
+        <div className="mt-6 flex justify-center gap-2">
+          <Link to="/app/marketplace">
+            <Button variant="outline">Back to marketplace</Button>
+          </Link>
+        </div>
+      </div>
+    );
   }
 
   return (

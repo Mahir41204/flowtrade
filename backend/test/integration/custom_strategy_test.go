@@ -44,7 +44,7 @@ func validRuleDefinition() map[string]any {
 func TestCreateCustomStrategyHappyPath(t *testing.T) {
 	testutil.RequireDB(t)
 	r := testutil.NewRouter()
-	token, _ := testutil.RegisterAndLogin(t, r, "builder-"+uuid.NewString()[:8]+"@example.com", "correct-horse-battery-staple")
+	token, _ := adminTokenFor(t, r, "builder-"+uuid.NewString()[:8]+"@example.com")
 
 	var strat struct {
 		ID         string  `json:"id"`
@@ -102,7 +102,7 @@ func TestCreateCustomStrategyHappyPath(t *testing.T) {
 func TestCreateCustomStrategyIsPublicHonored(t *testing.T) {
 	testutil.RequireDB(t)
 	r := testutil.NewRouter()
-	token, _ := testutil.RegisterAndLogin(t, r, "builder-pub-"+uuid.NewString()[:8]+"@example.com", "correct-horse-battery-staple")
+	token, _ := adminTokenFor(t, r, "builder-pub-"+uuid.NewString()[:8]+"@example.com")
 
 	cases := []struct {
 		name     string
@@ -137,7 +137,7 @@ func TestCreateCustomStrategyIsPublicHonored(t *testing.T) {
 func TestCreateCustomStrategyValidation(t *testing.T) {
 	testutil.RequireDB(t)
 	r := testutil.NewRouter()
-	token, _ := testutil.RegisterAndLogin(t, r, "builder-val-"+uuid.NewString()[:8]+"@example.com", "correct-horse-battery-staple")
+	token, _ := adminTokenFor(t, r, "builder-val-"+uuid.NewString()[:8]+"@example.com")
 
 	t.Run("empty entry conditions", func(t *testing.T) {
 		w := testutil.DoJSON(t, r, http.MethodPost, "/api/strategies/custom", map[string]any{
@@ -200,7 +200,7 @@ func TestCreateCustomStrategyValidation(t *testing.T) {
 func TestCreateCustomStrategyPerUserCap(t *testing.T) {
 	testutil.RequireDB(t)
 	r := testutil.NewRouter()
-	token, _ := testutil.RegisterAndLogin(t, r, "builder-cap-"+uuid.NewString()[:8]+"@example.com", "correct-horse-battery-staple")
+	token, _ := adminTokenFor(t, r, "builder-cap-"+uuid.NewString()[:8]+"@example.com")
 
 	const cap = 20
 	for i := 0; i < cap; i++ {
@@ -219,5 +219,40 @@ func TestCreateCustomStrategyPerUserCap(t *testing.T) {
 	}, token, nil)
 	if w.Code != http.StatusTooManyRequests {
 		t.Errorf("create #%d: status = %d, want 429, body: %s", cap+1, w.Code, w.Body.String())
+	}
+}
+
+// TestCreateCustomStrategyRequiresAdmin confirms the Phase 2 rollout gate
+// (requirePhase2AdminGate, handlers/bind.go) actually blocks a regular
+// customer -- this feature isn't open to all users yet, per the product
+// owner's standing instruction for everything shipped from Phase 2 on. A
+// plain registered user must be refused; an admin must still succeed.
+func TestCreateCustomStrategyRequiresAdmin(t *testing.T) {
+	testutil.RequireDB(t)
+	r := testutil.NewRouter()
+
+	customerToken, _ := testutil.RegisterAndLogin(t, r, "builder-customer-"+uuid.NewString()[:8]+"@example.com", "correct-horse-battery-staple")
+	var errResp struct {
+		Code  string `json:"code"`
+		Error string `json:"error"`
+	}
+	w := testutil.DoJSON(t, r, http.MethodPost, "/api/strategies/custom", map[string]any{
+		"name":  "Should Be Blocked",
+		"rules": validRuleDefinition(),
+	}, customerToken, &errResp)
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("customer create: status = %d, want 403, body: %s", w.Code, w.Body.String())
+	}
+	if errResp.Code != "phase2_admin_only" {
+		t.Errorf("error code = %q, want phase2_admin_only", errResp.Code)
+	}
+
+	adminToken, _ := adminTokenFor(t, r, "builder-admin-"+uuid.NewString()[:8]+"@example.com")
+	wAdmin := testutil.DoJSON(t, r, http.MethodPost, "/api/strategies/custom", map[string]any{
+		"name":  "Admin Can Still Create",
+		"rules": validRuleDefinition(),
+	}, adminToken, nil)
+	if wAdmin.Code != http.StatusCreated {
+		t.Fatalf("admin create: status = %d, want 201, body: %s", wAdmin.Code, wAdmin.Body.String())
 	}
 }

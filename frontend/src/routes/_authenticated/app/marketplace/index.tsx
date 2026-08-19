@@ -2,7 +2,7 @@ import { createFileRoute, Link } from "@tanstack/react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
 import { strategiesApi } from "@/lib/api/resources";
-import { useAuthUser } from "@/lib/use-auth";
+import { useAuthUser, useIsAdmin } from "@/lib/use-auth";
 import { PageBody, PageHeader, Section } from "@/components/rf/primitives";
 import { StrategyDetailBody } from "@/components/rf/strategy-detail";
 import { pct, inr } from "@/lib/format";
@@ -83,6 +83,11 @@ type SortMode = (typeof SORTS)[number]["value"];
 
 function Marketplace() {
   const { user } = useAuthUser();
+  // Phase 2 feature, admin-only until the product owner opens it up to
+  // customers -- see requirePhase2AdminGate (backend/internal/api/
+  // handlers/bind.go), which is the actual enforcement; this just avoids
+  // offering a button that can only 403.
+  const isAdmin = useIsAdmin();
   const qc = useQueryClient();
   const [q, setQ] = useState("");
   const [cat, setCat] = useState("All");
@@ -161,11 +166,13 @@ function Marketplace() {
         subtitle="These are our recommended strategies, grouped by how each one reads the market -- each running on real market data."
         actions={
           <>
-            <Link to="/app/marketplace/build">
-              <Button variant="outline" size="sm">
-                <Wrench className="mr-1.5 h-3.5 w-3.5" /> Build your own
-              </Button>
-            </Link>
+            {isAdmin && (
+              <Link to="/app/marketplace/build">
+                <Button variant="outline" size="sm">
+                  <Wrench className="mr-1.5 h-3.5 w-3.5" /> Build your own
+                </Button>
+              </Link>
+            )}
             <Link to="/app/marketplace/combine">
               <Button variant="outline" size="sm">
                 <Blend className="mr-1.5 h-3.5 w-3.5" /> Combine strategies
