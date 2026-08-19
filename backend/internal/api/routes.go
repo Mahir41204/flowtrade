@@ -150,6 +150,11 @@ func SetupRoutes(r *gin.Engine) {
 			protected.GET("/strategies", strategyHandler.GetPublic)
 			protected.GET("/strategies/mine", strategyHandler.GetMine)
 			protected.POST("/strategies/blend", strategyHandler.CreateBlend)
+			// custom_rule_v1 -- the rule-based tier of the Phase 2 Custom
+			// Strategy Builder (see engine/custom_rule.go). A literal
+			// "/custom" segment ahead of ":id" is safe in Gin -- see the
+			// "/strategies/pnl" note further down for why that matters.
+			protected.POST("/strategies/custom", strategyHandler.CreateCustomStrategy)
 			protected.GET("/strategies/:id", strategyHandler.GetById)
 			protected.GET("/strategies/:id/shadow-status", strategyHandler.GetShadowStatus)
 

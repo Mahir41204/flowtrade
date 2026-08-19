@@ -5,17 +5,15 @@ import { ApiError } from "@/lib/api/http";
 import type { BacktestRunWithWindows } from "@/lib/api/types";
 import { Section, Empty } from "@/components/rf/primitives";
 import { inr, pct, relTime, IST_TIME_ZONE } from "@/lib/format";
+import { describeCustomRule, isCustomRuleConfig } from "@/lib/rule-format";
 import { Button } from "@/components/ui/button";
 import { ShieldCheck, Clock, Target, AlertTriangle, PlayCircle } from "lucide-react";
 import { toast } from "sonner";
 
 /**
  * The full strategy-detail content -- stat tiles, walk-forward breakdown,
- * rule set, at-a-glance panel -- with no page chrome (title/back/deploy
- * buttons) of its own, so it can be dropped into either a full page
- * (routes/_authenticated/app/marketplace/$id.tsx) or a modal (the
- * marketplace list's "Details" button) without duplicating ~200 lines of
- * JSX between them.
+ * rule set, at-a-glance panel -- with no page chrome of its own, dropped
+ * into the marketplace list's "Details" modal (marketplace/index.tsx).
  */
 export function StrategyDetailBody({ strategyId }: { strategyId: string }) {
   const qc = useQueryClient();
@@ -51,6 +49,13 @@ export function StrategyDetailBody({ strategyId }: { strategyId: string }) {
 
   const stats = strategy.stats;
   const rules = strategy.config.rules ?? [];
+  // custom_rule_v1 strategies (the Phase 2 rule-based builder) store a real
+  // entry/exit tree in config, not the legacy flat `rules` array -- render
+  // it in plain English via the same formatter the builder's own preview
+  // uses (lib/rule-format.ts), instead of the JSON.stringify dump below.
+  const customRuleLines = isCustomRuleConfig(strategy.config)
+    ? describeCustomRule(strategy.config)
+    : null;
   // Every strategy is seeded with stats = {"backtest_status":"pending"} --
   // no cagr/sharpe/max_dd/win_rate keys at all -- so treat their absence as
   // "not backtested", not as real zeros (a 0.00 Sharpe reads as a verified
@@ -131,12 +136,19 @@ export function StrategyDetailBody({ strategyId }: { strategyId: string }) {
             <div>
               <p className="mb-2 text-xs uppercase tracking-widest text-foreground">Rule set</p>
               <ul className="space-y-1">
-                {rules.map((r, i) => (
-                  <li key={i} className="flex items-start gap-2">
-                    <div className="mt-1 h-1.5 w-1.5 shrink-0 rounded-full bg-primary" />
-                    <code className="num text-xs text-foreground/80">{JSON.stringify(r)}</code>
-                  </li>
-                ))}
+                {customRuleLines
+                  ? customRuleLines.map((line, i) => (
+                      <li key={i} className="flex items-start gap-2">
+                        <div className="mt-1 h-1.5 w-1.5 shrink-0 rounded-full bg-primary" />
+                        <span className="text-xs text-foreground/80">{line}</span>
+                      </li>
+                    ))
+                  : rules.map((r, i) => (
+                      <li key={i} className="flex items-start gap-2">
+                        <div className="mt-1 h-1.5 w-1.5 shrink-0 rounded-full bg-primary" />
+                        <code className="num text-xs text-foreground/80">{JSON.stringify(r)}</code>
+                      </li>
+                    ))}
               </ul>
             </div>
           </div>
@@ -229,8 +241,13 @@ function BacktestDetail({
                 {run.windows.map((w) => (
                   <tr key={w.id}>
                     <td className="p-2">
-                      {new Date(w.window_start).toLocaleDateString("en-IN", { timeZone: IST_TIME_ZONE })} –{" "}
-                      {new Date(w.window_end).toLocaleDateString("en-IN", { timeZone: IST_TIME_ZONE })}
+                      {new Date(w.window_start).toLocaleDateString("en-IN", {
+                        timeZone: IST_TIME_ZONE,
+                      })}{" "}
+                      –{" "}
+                      {new Date(w.window_end).toLocaleDateString("en-IN", {
+                        timeZone: IST_TIME_ZONE,
+                      })}
                     </td>
                     <td
                       className={`num p-2 text-right ${w.cagr_pct >= 0 ? "text-success" : "text-destructive"}`}
@@ -250,8 +267,8 @@ function BacktestDetail({
           </div>
         ) : (
           <p className="text-xs text-muted-foreground">
-            Not enough history to split into walk-forward windows -- only the full-period
-            aggregate above is available.
+            Not enough history to split into walk-forward windows -- only the full-period aggregate
+            above is available.
           </p>
         )}
 

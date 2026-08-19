@@ -170,6 +170,7 @@ var universeScopedEngineKeys = map[string]bool{
 	"ma_stack_range_breakout":    true,
 	"ma_stack_direct_entry":      true,
 	"ma_stack_reversal_longonly": true,
+	"custom_rule_v1":             true,
 }
 
 // SymbolScoped reports whether a strategy with this EngineKey would honor a

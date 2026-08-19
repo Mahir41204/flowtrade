@@ -1,4 +1,5 @@
 import { apiRequest, tokenStore, getApiBaseUrl, ApiError } from "./http";
+import type { CustomRuleDefinition } from "@/lib/rule-format";
 import type {
   User,
   Portfolio,
@@ -428,6 +429,15 @@ export const strategiesApi = {
     is_public: boolean;
   }) =>
     apiRequest<Strategy>("/api/strategies/blend", { method: "POST", body: input }).then(
+      mapStrategy,
+    ),
+  createCustom: (input: {
+    name: string;
+    description?: string;
+    rules: CustomRuleDefinition;
+    is_public: boolean;
+  }) =>
+    apiRequest<Strategy>("/api/strategies/custom", { method: "POST", body: input }).then(
       mapStrategy,
     ),
   shadowStatus: (id: string) => apiRequest<ShadowStatus>(`/api/strategies/${id}/shadow-status`),

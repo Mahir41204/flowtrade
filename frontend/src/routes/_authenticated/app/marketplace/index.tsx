@@ -7,7 +7,7 @@ import { PageBody, PageHeader, Section } from "@/components/rf/primitives";
 import { StrategyDetailBody } from "@/components/rf/strategy-detail";
 import { pct, inr } from "@/lib/format";
 import { Input } from "@/components/ui/input";
-import { Search, Heart, ArrowRight, Filter, Blend, GraduationCap } from "lucide-react";
+import { Search, Heart, ArrowRight, Filter, Blend, GraduationCap, Wrench } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -160,11 +160,18 @@ function Marketplace() {
         title="Strategy Marketplace"
         subtitle="These are our recommended strategies, grouped by how each one reads the market -- each running on real market data."
         actions={
-          <Link to="/app/marketplace/combine">
-            <Button variant="outline" size="sm">
-              <Blend className="mr-1.5 h-3.5 w-3.5" /> Combine strategies
-            </Button>
-          </Link>
+          <>
+            <Link to="/app/marketplace/build">
+              <Button variant="outline" size="sm">
+                <Wrench className="mr-1.5 h-3.5 w-3.5" /> Build your own
+              </Button>
+            </Link>
+            <Link to="/app/marketplace/combine">
+              <Button variant="outline" size="sm">
+                <Blend className="mr-1.5 h-3.5 w-3.5" /> Combine strategies
+              </Button>
+            </Link>
+          </>
         }
       />
       <PageBody>
@@ -443,14 +450,14 @@ function Marketplace() {
                   </DialogHeader>
                 );
               })()}
-              <StrategyDetailBody strategyId={detailId} />
-              <div className="flex justify-end gap-2 border-t border-border pt-4">
+              <div className="flex justify-end gap-2 border-b border-border pb-4">
                 <Link to="/app/deploy/$id" params={{ id: detailId }}>
                   <Button className="gradient-primary text-primary-foreground">
                     Deploy this strategy <ArrowRight className="ml-1 h-4 w-4" />
                   </Button>
                 </Link>
               </div>
+              <StrategyDetailBody strategyId={detailId} />
             </>
           )}
         </DialogContent>

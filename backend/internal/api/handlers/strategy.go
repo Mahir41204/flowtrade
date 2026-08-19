@@ -313,6 +313,102 @@ func (h *StrategyHandler) CreateBlend(c *gin.Context) {
 	c.JSON(http.StatusCreated, blend)
 }
 
+// maxCustomStrategiesPerUser bounds how many rule-based strategies one user
+// can author -- there's no existing per-user creation-count pattern in this
+// codebase to imitate (CreateBlend has none either), so this is a new,
+// deliberately generous cap purely against runaway/scripted creation, not a
+// product limit anyone is expected to bump into.
+const maxCustomStrategiesPerUser = 20
+
+type CreateCustomStrategyRequest struct {
+	Name        string                      `json:"name" binding:"required"`
+	Description string                      `json:"description"`
+	Rules       engine.CustomRuleDefinition `json:"rules"`
+	// IsPublic defaults false, same reasoning as CreateBlend's own field: a
+	// user-authored strategy is private to its creator unless they
+	// explicitly choose to list it.
+	IsPublic bool `json:"is_public"`
+}
+
+// CreateCustomStrategy persists a user-built rule tree (see
+// engine.CustomRuleDefinition) as a new models.Strategy row with EngineKey
+// "custom_rule_v1" -- the rule-based tier of the Phase 2 Custom Strategy
+// Builder. Structurally identical to CreateBlend just above: a new
+// deployable/backtestable Strategy row, private by default, authored by the
+// caller. The one thing actually specific to this endpoint is
+// engine.ValidateCustomRuleDefinition, which is the sole gate on what rule
+// tree shape is allowed to reach the shared engine tick loop.
+func (h *StrategyHandler) CreateCustomStrategy(c *gin.Context) {
+	userIDVal, _ := c.Get("user_id")
+	userID := userIDVal.(uuid.UUID)
+
+	var req CreateCustomStrategyRequest
+	if !bindJSON(c, &req) {
+		return
+	}
+	if strings.TrimSpace(req.Name) == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "name is required"})
+		return
+	}
+	if err := engine.ValidateCustomRuleDefinition(req.Rules); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+
+	var existing int64
+	if err := database.DB.Model(&models.Strategy{}).
+		Where("author_id = ? AND engine_key = ?", userID, "custom_rule_v1").
+		Count(&existing).Error; err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to check strategy count"})
+		return
+	}
+	if existing >= maxCustomStrategiesPerUser {
+		c.JSON(http.StatusTooManyRequests, gin.H{"error": fmt.Sprintf("you've reached the limit of %d custom strategies", maxCustomStrategiesPerUser)})
+		return
+	}
+
+	configJSON, err := json.Marshal(req.Rules)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to encode rule definition"})
+		return
+	}
+
+	description := req.Description
+	if description == "" {
+		description = "A custom rule-based strategy."
+	}
+
+	// No stop-loss configured at all is a materially riskier strategy than
+	// one that always has a way to cap a loss -- ValidateCustomRuleDefinition
+	// already requires an exit rule OR a stop-loss, so "no stop" here means
+	// the only exit path is the (possibly slower) condition-based exit rule.
+	riskLevel := "medium"
+	if req.Rules.StopLossType == "" {
+		riskLevel = "high"
+	}
+
+	strat := models.Strategy{
+		Name: strings.TrimSpace(req.Name), EngineKey: "custom_rule_v1", Category: "Custom",
+		Description: description, Config: string(configJSON),
+		RiskLevel: riskLevel, HoldingPeriod: "swing",
+		DataQuality: models.DataQualityReal,
+		IsPublic:    req.IsPublic, AuthorID: &userID,
+	}
+	if err := database.DB.Create(&strat).Error; err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to create strategy"})
+		return
+	}
+	// See CreateBlend's own comment just above on why IsPublic needs this
+	// follow-up UPDATE -- GORM's Create() omits an explicit `false` for a
+	// column with `gorm:"default:true"` since false is bool's zero value.
+	if req.IsPublic != strat.IsPublic {
+		database.DB.Model(&strat).Update("is_public", req.IsPublic)
+		strat.IsPublic = req.IsPublic
+	}
+
+	c.JSON(http.StatusCreated, strat)
+}
+
 func (h *StrategyHandler) GetUserFavorites(c *gin.Context) {
 	userID, _ := c.Get("user_id")
 	var favorites []models.UserStrategy
