@@ -2,20 +2,13 @@
 // StrategyRegistry, unchanged) against the real daily bars this app has
 // actually collected (internal/marketfeed) -- answering "does this
 // strategy's ruleset have historically produced a positive return", which
-// none of the 10 marketplace strategies had any evidence for before this.
+// none of the marketplace strategies had any evidence for before this
+// package existed.
 //
-// Two deliberate scope limits, both because building past them is a
-// separate, larger project rather than because they were missed:
+// One deliberate scope limit, because building past it is a separate,
+// larger project rather than because it was missed:
 //
-//  1. History depth. marketfeed.Collector keeps ~300 daily bars per symbol
-//     (see its collectOnce, "300, not a rounder 250"), roughly the trailing
-//     14 months -- there's no separate historical-backfill mechanism, this
-//     package reads whatever's already in models.MarketBar. A strategy with
-//     a long lookback (Momentum12_1 needs 260 days just to produce its
-//     first signal) will show few or no trades in that short a window --
-//     that's an honest reflection of the available data, not a bug to work
-//     around by fabricating history.
-//  2. No Risk Engine. A live/live-sim automation's actual fill differs from
+//  1. No Risk Engine. A live/live-sim automation's actual fill differs from
 //     a strategy's raw TargetPosition because internal/risk resizes,
 //     rejects, or caps it. Running that full pipeline here would need a
 //     real Automation/RiskSetting/Portfolio (or faithful stand-ins) and is
