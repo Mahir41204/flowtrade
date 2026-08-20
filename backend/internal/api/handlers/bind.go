@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"errors"
+	"flowtrade/internal/featureflags"
 	"flowtrade/internal/ledger"
 	"net/http"
 	"regexp"
@@ -95,29 +96,39 @@ func bindJSON(c *gin.Context, req any) bool {
 	return false
 }
 
-// requirePhase2AdminGate blocks any non-admin caller from a Phase 2 feature
-// that hasn't been opened to customers yet -- every new Phase 2 handler
-// should call this first, and the call is deleted (not toggled) once the
-// product owner explicitly says to open that specific feature up. Mirrors
-// the identical inline rollout-gate pattern already used for live trading
-// (manual_trade.go, automation.go's Create: "if role != admin { 403 }"),
-// factored into one place since Phase 2 will add several of these over
-// time. role comes from the JWT claim (middleware.JWTAuth), the same
-// source middleware.RequireRole uses, so it can't be spoofed by a stale
+// requirePhase2Gate blocks any non-admin caller from a Phase 2 feature
+// unless flagKey is turned on -- every new Phase 2 handler should call this
+// first with a stable, feature-specific key (see internal/featureflags and
+// cmd/api/main.go's EnsureDefined calls, which register each key's
+// description so it shows up in the admin panel before anyone's touched
+// it). An admin always passes regardless of the flag, so testing an
+// in-progress feature never depends on remembering to flip its own switch
+// first.
+//
+// Supersedes the older requirePhase2AdminGate, which hardcoded admin-only
+// with no way to open a feature up short of a code change + redeploy --
+// this is that same rollout-gate shape (mirrors manual_trade.go/
+// automation.go's identical inline "if role != admin { 403 }" pattern for
+// live trading), but backed by a flag an admin can flip live instead.
+// role comes from the JWT claim (middleware.JWTAuth), the same source
+// middleware.RequireRole uses, so it can't be spoofed by a stale
 // client-side check.
 //
 // Returns true (having already written the 403) when the caller should
 // stop; callers:
 //
-//	if requirePhase2AdminGate(c) {
+//	if requirePhase2Gate(c, "phase2.some_feature") {
 //		return
 //	}
-func requirePhase2AdminGate(c *gin.Context) bool {
+func requirePhase2Gate(c *gin.Context, flagKey string) bool {
 	if role, _ := c.Get("role"); role == "admin" {
 		return false
 	}
+	if featureflags.Enabled(flagKey) {
+		return false
+	}
 	c.JSON(http.StatusForbidden, gin.H{
-		"code":  "phase2_admin_only",
+		"code":  "phase2_gated",
 		"error": "this feature is still being tested internally and isn't open to all users yet",
 	})
 	return true

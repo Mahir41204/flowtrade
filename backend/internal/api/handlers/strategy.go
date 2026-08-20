@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"flowtrade/internal/database"
 	"flowtrade/internal/engine"
+	"flowtrade/internal/featureflags"
 	"flowtrade/internal/models"
 	"fmt"
 	"net/http"
@@ -339,7 +340,7 @@ type CreateCustomStrategyRequest struct {
 // engine.ValidateCustomRuleDefinition, which is the sole gate on what rule
 // tree shape is allowed to reach the shared engine tick loop.
 func (h *StrategyHandler) CreateCustomStrategy(c *gin.Context) {
-	if requirePhase2AdminGate(c) {
+	if requirePhase2Gate(c, featureflags.FlagCustomStrategyBuilder) {
 		return
 	}
 

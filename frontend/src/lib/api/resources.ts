@@ -26,6 +26,7 @@ import type {
   ManualTradeResult,
   AdminDashboard,
   AdminSystemStats,
+  FeatureFlag,
   AlertPreferences,
   ReportPreferences,
   ReportFile,
@@ -631,6 +632,14 @@ export const adminApi = {
       body: { confirm },
     }),
   systemStats: () => apiRequest<AdminSystemStats>("/api/admin/system-stats"),
+  /** Every Phase 2 rollout flag -- see backend internal/featureflags. */
+  featureFlags: () => apiRequest<FeatureFlag[]>("/api/admin/feature-flags"),
+  /** platform_admin only -- see handlers.AdminHandler.SetFeatureFlag. */
+  setFeatureFlag: (key: string, enabled: boolean) =>
+    apiRequest<{ key: string; enabled: boolean }>(`/api/admin/feature-flags/${key}`, {
+      method: "PATCH",
+      body: { enabled },
+    }),
   kycSubmissions: (status: string = "submitted") =>
     apiRequest<KYCSubmission[]>("/api/admin/kyc", { query: { status } }),
   reviewKYC: (userId: string, decision: "approve" | "reject", notes?: string) =>

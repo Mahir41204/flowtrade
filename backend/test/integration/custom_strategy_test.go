@@ -223,10 +223,12 @@ func TestCreateCustomStrategyPerUserCap(t *testing.T) {
 }
 
 // TestCreateCustomStrategyRequiresAdmin confirms the Phase 2 rollout gate
-// (requirePhase2AdminGate, handlers/bind.go) actually blocks a regular
-// customer -- this feature isn't open to all users yet, per the product
-// owner's standing instruction for everything shipped from Phase 2 on. A
-// plain registered user must be refused; an admin must still succeed.
+// (requirePhase2Gate, handlers/bind.go) actually blocks a regular customer
+// while its flag is off -- this feature isn't open to all users yet, per
+// the product owner's standing instruction for everything shipped from
+// Phase 2 on. A plain registered user must be refused; an admin must still
+// succeed regardless of the flag (see feature_flag_test.go for the
+// flag-enabled-opens-it-for-everyone case).
 func TestCreateCustomStrategyRequiresAdmin(t *testing.T) {
 	testutil.RequireDB(t)
 	r := testutil.NewRouter()
@@ -243,8 +245,8 @@ func TestCreateCustomStrategyRequiresAdmin(t *testing.T) {
 	if w.Code != http.StatusForbidden {
 		t.Fatalf("customer create: status = %d, want 403, body: %s", w.Code, w.Body.String())
 	}
-	if errResp.Code != "phase2_admin_only" {
-		t.Errorf("error code = %q, want phase2_admin_only", errResp.Code)
+	if errResp.Code != "phase2_gated" {
+		t.Errorf("error code = %q, want phase2_gated", errResp.Code)
 	}
 
 	adminToken, _ := adminTokenFor(t, r, "builder-admin-"+uuid.NewString()[:8]+"@example.com")

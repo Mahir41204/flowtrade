@@ -1,10 +1,12 @@
 package handlers
 
 import (
+	"errors"
 	"flowtrade/internal/audit"
 	"flowtrade/internal/backtest"
 	"flowtrade/internal/config"
 	"flowtrade/internal/database"
+	"flowtrade/internal/featureflags"
 	"flowtrade/internal/livemarket"
 	"flowtrade/internal/marketdata"
 	"flowtrade/internal/models"
@@ -18,6 +20,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
+	"gorm.io/gorm"
 )
 
 type AdminHandler struct{}
@@ -997,6 +1000,56 @@ func (h *AdminHandler) UpdateMinCapital(c *gin.Context) {
 	})
 
 	c.JSON(http.StatusOK, strategy)
+}
+
+// ListFeatureFlags returns every known flag (see internal/featureflags),
+// alphabetical by key -- read-only, so any admin scope can see the current
+// rollout state of every Phase 2 feature.
+func (h *AdminHandler) ListFeatureFlags(c *gin.Context) {
+	flags, err := featureflags.List()
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to fetch feature flags"})
+		return
+	}
+	c.JSON(http.StatusOK, flags)
+}
+
+type SetFeatureFlagRequest struct {
+	Enabled bool `json:"enabled"`
+}
+
+// SetFeatureFlag flips a flag on or off -- platform_admin only (matches
+// UpdateMinCapital's tier just above: this changes what every ordinary
+// customer can reach, the same blast radius as a min-capital change).
+// Takes effect on the next request anywhere in this process (see
+// featureflags.SetEnabled's cache invalidation) and is audit-logged like
+// every other admin action that changes customer-facing behavior.
+func (h *AdminHandler) SetFeatureFlag(c *gin.Context) {
+	key := c.Param("key")
+	userIDVal, _ := c.Get("user_id")
+	userID := userIDVal.(uuid.UUID)
+
+	var req SetFeatureFlagRequest
+	if !bindJSON(c, &req) {
+		return
+	}
+
+	if err := featureflags.SetEnabled(key, req.Enabled, userID); err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			c.JSON(http.StatusNotFound, gin.H{"error": "unknown feature flag key"})
+			return
+		}
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to update feature flag"})
+		return
+	}
+
+	audit.Record(c, audit.Entry{
+		Action: audit.ActionAdminFeatureFlagSet, TargetType: "feature_flag", TargetID: key,
+		Summary: fmt.Sprintf("feature flag %q set to %v", key, req.Enabled),
+		After:   map[string]any{"enabled": req.Enabled},
+	})
+
+	c.JSON(http.StatusOK, gin.H{"key": key, "enabled": req.Enabled})
 }
 
 // AdminScopeSummary is one row of ListAdminScopes -- a user holding the

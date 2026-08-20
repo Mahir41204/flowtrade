@@ -19,6 +19,7 @@ import (
 	"flowtrade/internal/testdb"
 
 	"github.com/google/uuid"
+	"golang.org/x/crypto/bcrypt"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -49,6 +50,16 @@ func RequireDB(t *testing.T) *gorm.DB {
 	}
 	if config.AppConfig.CORSAllowedOrigins == "" {
 		config.AppConfig.CORSAllowedOrigins = "http://localhost:8080"
+	}
+	if config.AppConfig.BcryptCost == 0 {
+		// Production cost (12) applied to every RegisterAndLogin/adminTokenFor
+		// call -- a password hash plus 8 MFA backup-code hashes per admin
+		// fixture -- made this package's total runtime creep toward (and, once,
+		// past) go test's default 10-minute package timeout as more tests
+		// accumulated. bcrypt.MinCost is fine for tests: nothing here depends
+		// on the hash actually resisting a real brute-force attempt, only on
+		// CheckPassword/consumeBackupCode round-tripping correctly.
+		config.AppConfig.BcryptCost = bcrypt.MinCost
 	}
 	if livemarket.Svc == nil {
 		// No API key -- internal/livemarket/twelvedata.go's get() returns

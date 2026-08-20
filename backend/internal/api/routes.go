@@ -332,6 +332,11 @@ func SetupRoutes(r *gin.Engine) {
 				adminGroup.POST("/strategies/:id/sebi-registration", tradingOrHigher, adminHandler.FileSEBIRegistration)
 				adminGroup.POST("/sebi-registrations/:id/revoke", tradingOrHigher, adminHandler.RevokeSEBIRegistration)
 				adminGroup.PATCH("/strategies/:id/min-capital", platformAdminOnly, adminHandler.UpdateMinCapital)
+				// Feature flags -- viewing is read-only-safe (anyAdminScope);
+				// toggling changes what every customer can reach, the same
+				// blast radius as a min-capital change (platformAdminOnly).
+				adminGroup.GET("/feature-flags", anyAdminScope, adminHandler.ListFeatureFlags)
+				adminGroup.PATCH("/feature-flags/:key", platformAdminOnly, adminHandler.SetFeatureFlag)
 				// Pulls named strategies off the marketplace and stops/sells
 				// out every automation that ran one -- see
 				// handlers.RunStrategyRetirement's own doc comment.

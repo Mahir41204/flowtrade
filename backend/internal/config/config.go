@@ -257,6 +257,16 @@ type Config struct {
 	// beta testing ends.
 	BetaMode bool `mapstructure:"BETA_MODE"`
 
+	// BcryptCost is the work factor auth.HashPassword and MFA backup-code
+	// hashing use. 12 is a real, expensive-on-purpose production cost --
+	// test/testutil.RequireDB lowers this to bcrypt.MinCost for test-only
+	// database connections, since a single admin-token fixture
+	// (RegisterAndLogin + MFA enrollment) hashes a password AND 8 backup
+	// codes at this cost, and the test suite creates many of these. Never
+	// touched by anything reachable in production -- LoadConfig's own
+	// default keeps it at 12 unless a test explicitly overrides it.
+	BcryptCost int `mapstructure:"BCRYPT_COST"`
+
 	// RiskUnlimitedOpenPositions makes risk.CheckExposure's max-open-positions
 	// gate a no-op for every user, regardless of their risk profile or
 	// individually saved RiskSetting.MaxOpenPositions value -- see that
@@ -311,6 +321,7 @@ func LoadConfig() {
 	viper.SetDefault("EARLY_ACCESS_MODE", false)
 	viper.SetDefault("BETA_MODE", true)
 	viper.SetDefault("RISK_UNLIMITED_OPEN_POSITIONS", true)
+	viper.SetDefault("BCRYPT_COST", 12)
 
 	// Every key below has no meaningful default, so unlike the SetDefault
 	// keys above, AutomaticEnv alone won't make Unmarshal see them -- viper

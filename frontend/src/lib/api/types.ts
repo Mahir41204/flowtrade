@@ -546,6 +546,18 @@ export interface AdminSystemStats {
   static_ip_confirmed: boolean;
 }
 
+/** A Phase 2 rollout switch -- see backend internal/featureflags and
+ * handlers.requirePhase2Gate. Enabled=false means admin-only; an admin
+ * always passes regardless of this value. */
+export interface FeatureFlag {
+  id: string;
+  key: string;
+  enabled: boolean;
+  description: string;
+  updated_at: string;
+  updated_by: string | null;
+}
+
 /** Static metadata from GET /api/market/symbols -- no price, just ticker/name/sector for lookups. */
 export interface SymbolMeta {
   ticker: string;

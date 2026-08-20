@@ -47,6 +47,7 @@ const (
 	ActionAdminBacktestRecompute = "admin.backtest.recompute"
 	ActionAdminScopeGrant        = "admin.scope.grant"
 	ActionAdminScopeRevoke       = "admin.scope.revoke"
+	ActionAdminFeatureFlagSet    = "admin.feature_flag.set"
 	ActionAdminRetireStrategy    = "admin.strategy.retire"
 	ActionRiskSettingsUpdate     = "risk.settings.update"
 	ActionAutomationCapital      = "automation.capital.update"

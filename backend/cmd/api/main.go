@@ -17,6 +17,7 @@ import (
 	"flowtrade/internal/config"
 	"flowtrade/internal/database"
 	"flowtrade/internal/engine"
+	"flowtrade/internal/featureflags"
 	"flowtrade/internal/kyc/cashfree"
 	"flowtrade/internal/livemarket"
 	"flowtrade/internal/marketdata"
@@ -60,6 +61,15 @@ func main() {
 
 	// 4. Seed the marketplace strategies (idempotent -- safe on every boot).
 	database.SeedStrategies()
+
+	// Register every known Phase 2 feature flag so it shows up in the admin
+	// panel immediately, even before anyone's touched it -- idempotent,
+	// never overwrites an admin's existing Enabled choice (see
+	// featureflags.EnsureDefined's own doc comment).
+	if err := featureflags.EnsureDefined(featureflags.FlagCustomStrategyBuilder,
+		"Rule-based custom strategy builder (marketplace/build.tsx) -- lets a user compose entry/exit rules from indicators instead of picking a seeded strategy."); err != nil {
+		zap.L().Warn("failed to register feature flag", zap.String("key", featureflags.FlagCustomStrategyBuilder), zap.Error(err))
+	}
 
 	// The NSE trading-holiday calendar is maintained by hand and will lapse
 	// (see internal/risk/holidays.go). Warn while there's still time to add

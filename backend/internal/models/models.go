@@ -963,6 +963,24 @@ const (
 	AlertSourceSuspiciousActivity = "suspicious_activity"
 )
 
+// FeatureFlag is a named on/off switch an admin can flip without a code
+// deploy -- see internal/featureflags. Introduced specifically to replace
+// the pattern of a hardcoded "if role != admin" rollout gate per Phase 2
+// feature (manual_trade.go/automation.go's live-trading gate predates this
+// and is left as-is; every Phase 2 feature going forward uses a flag
+// instead, see handlers.requirePhase2Gate). Key is the stable identifier
+// code references (e.g. "phase2.custom_strategy_builder"); Enabled defaults
+// false, matching CLAUDE.md's "the safe default for a not-yet-launched
+// product is closed, not open" reasoning already applied to BETA_MODE.
+type FeatureFlag struct {
+	ID          uuid.UUID  `gorm:"type:uuid;primaryKey;default:gen_random_uuid()" json:"id"`
+	Key         string     `gorm:"type:text;uniqueIndex;not null" json:"key"`
+	Enabled     bool       `gorm:"not null;default:false" json:"enabled"`
+	Description string     `gorm:"type:text;not null;default:''" json:"description"`
+	UpdatedAt   time.Time  `gorm:"not null;default:now()" json:"updated_at"`
+	UpdatedBy   *uuid.UUID `gorm:"type:uuid" json:"updated_by"`
+}
+
 // UserRestriction is an admin-imposed limit on one user's account, narrower
 // than pausing their automations (see AdminHandler.HaltUserAutomations):
 // each Kind maps to exactly one enforcement point, so what a restriction
@@ -1113,5 +1131,6 @@ func Migrate(db *gorm.DB) error {
 		&WaitlistSignup{},
 		&RateLimitBucket{},
 		&RateLimitTokenBucket{},
+		&FeatureFlag{},
 	)
 }

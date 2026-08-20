@@ -5,6 +5,7 @@ import { ApiError } from "@/lib/api/http";
 import type { SEBIRegistration } from "@/lib/api/types";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Switch } from "@/components/ui/switch";
 import {
   Dialog,
   DialogContent,
@@ -15,6 +16,7 @@ import {
 } from "@/components/ui/dialog";
 import { relTime } from "@/lib/format";
 import { toast } from "sonner";
+import { RefreshCw } from "lucide-react";
 import type { OpenPromptDialog } from "@/components/rf/admin/prompt-dialog";
 
 function formatUptime(seconds: number): string {
@@ -49,6 +51,37 @@ export function SystemTab({
     queryFn: () => strategiesApi.listPublic(),
     enabled: isAdmin,
   });
+  const { data: featureFlags } = useQuery({
+    queryKey: ["adm-feature-flags"],
+    queryFn: () => adminApi.featureFlags(),
+    enabled: isAdmin,
+  });
+  const [togglingFlag, setTogglingFlag] = useState<string | null>(null);
+  async function toggleFlag(key: string, enabled: boolean) {
+    setTogglingFlag(key);
+    try {
+      await adminApi.setFeatureFlag(key, enabled);
+      qc.invalidateQueries({ queryKey: ["adm-feature-flags"] });
+      toast.success(`${key} ${enabled ? "enabled" : "disabled"}`);
+    } catch (err) {
+      toast.error(err instanceof ApiError ? err.message : "Failed to update feature flag");
+    } finally {
+      setTogglingFlag(null);
+    }
+  }
+
+  const [recomputingBacktests, setRecomputingBacktests] = useState(false);
+  async function recomputeBacktests() {
+    setRecomputingBacktests(true);
+    try {
+      const res = await adminApi.recomputeBacktests();
+      toast.success(res.message);
+    } catch (err) {
+      toast.error(err instanceof ApiError ? err.message : "Failed to start backtest sweep");
+    } finally {
+      setRecomputingBacktests(false);
+    }
+  }
 
   async function setMinCapital(strategyId: string, minCapital: number) {
     if (!(minCapital > 0)) {
@@ -131,7 +164,18 @@ export function SystemTab({
 
   return (
     <>
-      <div className="grid gap-4 md:grid-cols-3">
+      <div className="flex justify-end">
+        <Button
+          size="sm"
+          variant="outline"
+          disabled={recomputingBacktests || !canTradingOps}
+          onClick={recomputeBacktests}
+        >
+          <RefreshCw className="mr-1 h-3.5 w-3.5" /> Recompute all backtests
+        </Button>
+      </div>
+
+      <div className="mt-4 grid gap-4 md:grid-cols-3">
         {[
           { k: "Backend uptime", v: sysStats ? formatUptime(sysStats.uptime_seconds) : "…" },
           {
@@ -175,65 +219,105 @@ export function SystemTab({
 
       <div className="mt-6 rounded-xl border border-border bg-card">
         <div className="border-b border-border p-4">
+          <p className="text-sm font-medium">Phase 2 feature flags</p>
+          <p className="mt-1 text-xs text-muted-foreground">
+            Off means admin-only -- an admin always sees the feature regardless of this switch. Flip
+            on to open a feature to every customer.
+            {!canPlatformAdmin && " Requires platform-admin access to change."}
+          </p>
+        </div>
+        <ul className="divide-y divide-border">
+          {(featureFlags ?? []).map((f) => (
+            <li key={f.key} className="flex items-center justify-between gap-4 p-4">
+              <div className="min-w-0">
+                <p className="num text-sm font-medium">{f.key}</p>
+                <p className="mt-0.5 text-xs text-muted-foreground">{f.description}</p>
+                {f.updated_by && (
+                  <p className="mt-1 text-xs text-muted-foreground">
+                    last changed {relTime(f.updated_at)}
+                  </p>
+                )}
+              </div>
+              <Switch
+                checked={f.enabled}
+                disabled={!canPlatformAdmin || togglingFlag === f.key}
+                onCheckedChange={(checked) => toggleFlag(f.key, checked)}
+              />
+            </li>
+          ))}
+          {featureFlags?.length === 0 && (
+            <li className="p-4 text-xs text-muted-foreground">No feature flags registered yet.</li>
+          )}
+        </ul>
+      </div>
+
+      <div className="mt-6 rounded-xl border border-border bg-card">
+        <div className="border-b border-border p-4">
           <p className="text-sm font-medium">SEBI algo-registration status by strategy</p>
           <p className="mt-1 text-xs text-muted-foreground">
             An operator attestation, not a verified fact -- but a real gate: a strategy can't be
             deployed in "live" mode (real broker orders) until it's marked "registered" here.
           </p>
         </div>
-        <table className="w-full text-sm">
-          <thead className="text-xs uppercase text-muted-foreground">
-            <tr>
-              <th className="p-4 text-left">Strategy</th>
-              <th className="p-4 text-left">Status</th>
-              <th className="p-4 text-right">Change</th>
-              <th className="p-4 text-right">Min capital (Rs.)</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-border">
-            {(strategies ?? []).map((s) => (
-              <tr key={s.id}>
-                <td className="p-4 font-medium">{s.name}</td>
-                <td className="p-4">
-                  <span
-                    className={`rounded-full px-2 py-1 text-[10px] uppercase ${
-                      s.sebi_registration_status === "registered"
-                        ? "bg-success/10 text-success"
-                        : s.sebi_registration_status === "pending"
-                          ? "bg-warning/10 text-warning"
-                          : s.sebi_registration_status === "revoked"
-                            ? "bg-destructive/10 text-destructive"
-                            : "bg-muted text-muted-foreground"
-                    }`}
-                  >
-                    {s.sebi_registration_status}
-                  </span>
-                </td>
-                <td className="p-4 text-right">
-                  <Button size="sm" variant="outline" onClick={() => openSebiManage(s.id, s.name)}>
-                    Manage
-                  </Button>
-                </td>
-                <td className="p-4 text-right">
-                  <input
-                    key={`${s.id}-${s.min_capital}`}
-                    type="number"
-                    min={1}
-                    step={1000}
-                    defaultValue={s.min_capital}
-                    disabled={!canPlatformAdmin}
-                    title={canPlatformAdmin ? undefined : "Requires platform-admin access"}
-                    onBlur={(e) => {
-                      const next = Number(e.target.value);
-                      if (next !== s.min_capital) setMinCapital(s.id, next);
-                    }}
-                    className="w-28 rounded-md border border-border bg-surface px-2 py-1 text-right text-xs"
-                  />
-                </td>
+        <div className="overflow-x-auto">
+          <table className="w-full text-sm">
+            <thead className="text-xs uppercase text-muted-foreground">
+              <tr>
+                <th className="p-4 text-left">Strategy</th>
+                <th className="p-4 text-left">Status</th>
+                <th className="p-4 text-right">Change</th>
+                <th className="p-4 text-right">Min capital (Rs.)</th>
               </tr>
-            ))}
-          </tbody>
-        </table>
+            </thead>
+            <tbody className="divide-y divide-border">
+              {(strategies ?? []).map((s) => (
+                <tr key={s.id}>
+                  <td className="p-4 font-medium">{s.name}</td>
+                  <td className="p-4">
+                    <span
+                      className={`rounded-full px-2 py-1 text-[10px] uppercase ${
+                        s.sebi_registration_status === "registered"
+                          ? "bg-success/10 text-success"
+                          : s.sebi_registration_status === "pending"
+                            ? "bg-warning/10 text-warning"
+                            : s.sebi_registration_status === "revoked"
+                              ? "bg-destructive/10 text-destructive"
+                              : "bg-muted text-muted-foreground"
+                      }`}
+                    >
+                      {s.sebi_registration_status}
+                    </span>
+                  </td>
+                  <td className="p-4 text-right">
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => openSebiManage(s.id, s.name)}
+                    >
+                      Manage
+                    </Button>
+                  </td>
+                  <td className="p-4 text-right">
+                    <input
+                      key={`${s.id}-${s.min_capital}`}
+                      type="number"
+                      min={1}
+                      step={1000}
+                      defaultValue={s.min_capital}
+                      disabled={!canPlatformAdmin}
+                      title={canPlatformAdmin ? undefined : "Requires platform-admin access"}
+                      onBlur={(e) => {
+                        const next = Number(e.target.value);
+                        if (next !== s.min_capital) setMinCapital(s.id, next);
+                      }}
+                      className="w-28 rounded-md border border-border bg-surface px-2 py-1 text-right text-xs"
+                    />
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
       </div>
 
       <Dialog open={!!sebiManage} onOpenChange={(open) => !open && setSebiManage(null)}>
