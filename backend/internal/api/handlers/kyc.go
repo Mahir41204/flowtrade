@@ -7,10 +7,13 @@ import (
 	"flowtrade/internal/config"
 	"flowtrade/internal/crypto"
 	"flowtrade/internal/database"
+	"flowtrade/internal/featureflags"
 	"flowtrade/internal/kyc/cashfree"
+	"flowtrade/internal/kyc/persona"
 	"flowtrade/internal/models"
 	"flowtrade/internal/notify"
 	"fmt"
+	"io"
 	"net/http"
 	"regexp"
 	"time"
@@ -318,4 +321,110 @@ func (h *KYCHandler) ReviewKYC(c *gin.Context) {
 
 	notify.Create(profile.ID, "kyc_decision", title, body, "")
 	c.JSON(http.StatusOK, decorateProfile(profile))
+}
+
+type CreatePersonaInquiryResponse struct {
+	InquiryID string `json:"inquiry_id"`
+	VerifyURL string `json:"verify_url"`
+}
+
+// CreatePersonaInquiry starts a full identity-verification inquiry (real
+// government-ID + selfie/liveness match, see internal/kyc/persona) for the
+// calling user and returns the URL to send them to complete it. A Phase 2
+// feature, gated the standard way (admin always sees it; everyone else
+// needs featureflags.FlagIdentityVerification on). Like SubmitKYC's
+// Cashfree check, this only ever adds evidence for the human reviewer in
+// ReviewKYC -- it doesn't replace the existing self-attested form, and
+// completing it doesn't auto-verify the account.
+func (h *KYCHandler) CreatePersonaInquiry(c *gin.Context) {
+	if requirePhase2Gate(c, featureflags.FlagIdentityVerification) {
+		return
+	}
+	userIDVal, _ := c.Get("user_id")
+	userID := userIDVal.(uuid.UUID)
+
+	if persona.Svc == nil || !persona.Svc.Configured() {
+		c.JSON(http.StatusServiceUnavailable, gin.H{
+			"error": "Full identity verification isn't available yet -- use the standard KYC form instead.",
+		})
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 10*time.Second)
+	defer cancel()
+	inquiry, err := persona.Svc.CreateInquiry(ctx, userID.String())
+	if err != nil {
+		zap.L().Error("kyc: failed to create Persona inquiry", zap.Error(err))
+		c.JSON(http.StatusBadGateway, gin.H{"error": "failed to start identity verification -- please try again"})
+		return
+	}
+
+	if err := database.DB.Model(&models.Profile{}).Where("id = ?", userID).
+		Updates(map[string]any{"persona_inquiry_id": inquiry.ID, "persona_status": inquiry.Status}).Error; err != nil {
+		zap.L().Warn("kyc: failed to record new Persona inquiry on profile", zap.Error(err))
+	}
+
+	c.JSON(http.StatusOK, CreatePersonaInquiryResponse{InquiryID: inquiry.ID, VerifyURL: inquiry.VerifyURL})
+}
+
+// PersonaWebhook receives inquiry status updates from Persona -- a public
+// route (see routes.go, registered outside the JWT-authenticated group,
+// same top-level shape as Metrics) authenticated by HMAC signature instead
+// of a session token, since the caller is Persona's own server, not a
+// logged-in user. Records evidence on the matching profile only -- see
+// models.Profile's Persona* doc comment: this never changes KYCStatus on
+// its own, ReviewKYC's human decision still does.
+func PersonaWebhook(c *gin.Context) {
+	if persona.Svc == nil || !persona.Svc.Configured() {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "not configured"})
+		return
+	}
+
+	rawBody, err := io.ReadAll(c.Request.Body)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "failed to read request body"})
+		return
+	}
+
+	sig := c.GetHeader("Persona-Signature")
+	if sig == "" || !persona.Svc.VerifyWebhookSignature(sig, rawBody) {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "invalid signature"})
+		return
+	}
+
+	event, err := persona.ParseWebhookEvent(rawBody)
+	if err != nil {
+		zap.L().Warn("kyc: failed to parse Persona webhook payload", zap.Error(err))
+		c.JSON(http.StatusBadRequest, gin.H{"error": "failed to parse webhook payload"})
+		return
+	}
+	if event.InquiryID == "" {
+		// Nothing to record (e.g. an account-level event this app doesn't
+		// act on) -- ack with 200 anyway so Persona doesn't keep retrying a
+		// delivery that will never look different.
+		c.JSON(http.StatusOK, gin.H{"ok": true})
+		return
+	}
+
+	now := time.Now()
+	q := database.DB.Model(&models.Profile{})
+	if event.ReferenceID != "" {
+		q = q.Where("id = ?", event.ReferenceID)
+	} else {
+		// Fall back to matching on the inquiry ID CreatePersonaInquiry
+		// already stored -- covers the case where a webhook payload's
+		// inquiry attributes don't carry reference-id (unconfirmed against
+		// a live account either way, see this package's own doc comment).
+		q = q.Where("persona_inquiry_id = ?", event.InquiryID)
+	}
+	if err := q.Updates(map[string]any{
+		"persona_inquiry_id": event.InquiryID,
+		"persona_status":     event.Status,
+		"persona_checked_at": now,
+	}).Error; err != nil {
+		zap.L().Error("kyc: failed to record Persona webhook result",
+			zap.String("inquiry_id", event.InquiryID), zap.Error(err))
+	}
+
+	c.JSON(http.StatusOK, gin.H{"ok": true})
 }

@@ -1,6 +1,8 @@
 package handlers
 
 import (
+	"bytes"
+	"encoding/csv"
 	"errors"
 	"flowtrade/internal/audit"
 	"flowtrade/internal/backtest"
@@ -1085,6 +1087,106 @@ func (h *AdminHandler) ResolveStrategyReport(c *gin.Context) {
 	})
 
 	c.JSON(http.StatusOK, report)
+}
+
+// auditLogListLimit/auditLogExportLimit bound how many rows one request can
+// pull -- ListAuditLog is a paginated screen (a real admin reads maybe a
+// couple hundred rows at a time), ExportAuditLog is a bulk "hand this to a
+// regulator" action that still shouldn't be able to run away against a
+// table that only ever grows (see CLAUDE.md's append-only rule -- nothing
+// ever prunes AuditLog).
+const (
+	auditLogListLimit   = 200
+	auditLogExportLimit = 50000
+)
+
+// auditLogFilters applies the query params ListAuditLog/ExportAuditLog
+// share -- kept in one place so the two can never drift on what "the same
+// filter" means between the screen an admin reads and the file they
+// download from it. since/until are RFC3339; an unparsable or empty value
+// for any filter is simply not applied (not an error) -- an admin browsing
+// with no filters yet is not a malformed request.
+func auditLogFilters(c *gin.Context) *gorm.DB {
+	q := database.DB.Model(&models.AuditLog{}).Order("created_at desc")
+	if v := c.Query("actor_user_id"); v != "" {
+		q = q.Where("actor_user_id = ?", v)
+	}
+	if v := c.Query("action"); v != "" {
+		q = q.Where("action = ?", v)
+	}
+	if v := c.Query("target_type"); v != "" {
+		q = q.Where("target_type = ?", v)
+	}
+	if v := c.Query("target_id"); v != "" {
+		q = q.Where("target_id = ?", v)
+	}
+	if v := c.Query("since"); v != "" {
+		if t, err := time.Parse(time.RFC3339, v); err == nil {
+			q = q.Where("created_at >= ?", t)
+		}
+	}
+	if v := c.Query("until"); v != "" {
+		if t, err := time.Parse(time.RFC3339, v); err == nil {
+			q = q.Where("created_at <= ?", t)
+		}
+	}
+	return q
+}
+
+// ListAuditLog is the Audit Center's paginated admin view -- SPEC.md's own
+// `SVC-AO-11 Audit Center` item, never actually built until now: before
+// this, audit.Record's rows accumulated with no way for an admin to read
+// any of them back through the app at all. anyAdminScope, matching
+// ListKYCSubmissions/ListUserRestrictions' tier -- read-only history, no
+// ability to change anything.
+func (h *AdminHandler) ListAuditLog(c *gin.Context) {
+	var rows []models.AuditLog
+	if err := auditLogFilters(c).Limit(auditLogListLimit).Find(&rows).Error; err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to fetch audit log"})
+		return
+	}
+	c.JSON(http.StatusOK, rows)
+}
+
+// ExportAuditLog streams the same filtered rows as a CSV download -- the
+// "a regulator asked for our audit trail for this period" path
+// ListAuditLog's paginated screen can't serve. platformAdminOnly, not
+// anyAdminScope: a bulk extract of every actor's IP address and every
+// action's before/after state is materially more sensitive than paging
+// through 200 rows at a time on screen, the same reasoning that already
+// splits KYC's masked list view from anything closer to a raw export. The
+// export itself is audit-logged -- "who pulled the audit trail and when"
+// matters for the same reason everything else in this table does.
+func (h *AdminHandler) ExportAuditLog(c *gin.Context) {
+	var rows []models.AuditLog
+	if err := auditLogFilters(c).Limit(auditLogExportLimit).Find(&rows).Error; err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to fetch audit log"})
+		return
+	}
+
+	var buf bytes.Buffer
+	w := csv.NewWriter(&buf)
+	_ = w.Write([]string{"id", "created_at", "actor_user_id", "actor_role", "action", "target_type", "target_id", "summary", "ip_address", "user_agent", "before", "after"})
+	for _, r := range rows {
+		actorID := ""
+		if r.ActorUserID != nil {
+			actorID = r.ActorUserID.String()
+		}
+		_ = w.Write([]string{
+			r.ID.String(), r.CreatedAt.Format(time.RFC3339), actorID, r.ActorRole, r.Action,
+			r.TargetType, r.TargetID, r.Summary, r.IPAddress, r.UserAgent, r.Before, r.After,
+		})
+	}
+	w.Flush()
+
+	audit.Record(c, audit.Entry{
+		Action: audit.ActionAdminAuditLogExport, TargetType: "audit_log", TargetID: "",
+		Summary: fmt.Sprintf("audit log exported: %d rows", len(rows)),
+	})
+
+	filename := fmt.Sprintf("flowtrade-audit-log-%s.csv", time.Now().Format("2006-01-02"))
+	c.Header("Content-Disposition", `attachment; filename="`+filename+`"`)
+	c.Data(http.StatusOK, "text/csv", buf.Bytes())
 }
 
 // ListFeatureFlags returns every known flag (see internal/featureflags),

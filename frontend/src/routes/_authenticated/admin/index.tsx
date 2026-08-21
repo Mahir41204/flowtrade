@@ -16,6 +16,7 @@ import { KycTab } from "@/components/rf/admin/kyc-tab";
 import { AlertsTab } from "@/components/rf/admin/alerts-tab";
 import { CustomersTab } from "@/components/rf/admin/customers-tab";
 import { SystemTab } from "@/components/rf/admin/system-tab";
+import { AuditLogTab } from "@/components/rf/admin/audit-log-tab";
 import { ArrowLeft, ShieldOff, ShieldCheck } from "lucide-react";
 import { toast } from "sonner";
 
@@ -183,6 +184,7 @@ function Admin() {
               <TabsTrigger value="trades">Trades</TabsTrigger>
               <TabsTrigger value="brokers">Broker health</TabsTrigger>
               <TabsTrigger value="risk">Risk events</TabsTrigger>
+              <TabsTrigger value="audit">Audit</TabsTrigger>
               <TabsTrigger value="system">System</TabsTrigger>
             </TabsList>
           </div>
@@ -217,6 +219,9 @@ function Admin() {
           </TabsContent>
           <TabsContent value="risk" className="mt-4 rounded-xl border border-border bg-card">
             <RiskEventsTab risk={risk} />
+          </TabsContent>
+          <TabsContent value="audit" className="mt-4 rounded-xl border border-border bg-card">
+            <AuditLogTab canPlatformAdmin={canPlatformAdmin} />
           </TabsContent>
           <TabsContent value="system" className="mt-4">
             <SystemTab

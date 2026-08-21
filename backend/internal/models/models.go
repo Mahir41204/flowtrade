@@ -138,6 +138,21 @@ type Profile struct {
 	PANVerificationStatus    string     `gorm:"type:text;default:''" json:"pan_verification_status"`
 	PANVerificationNameMatch string     `gorm:"type:text;default:''" json:"pan_verification_name_match"`
 	PANVerificationCheckedAt *time.Time `gorm:"type:timestamptz" json:"pan_verification_checked_at"`
+
+	// Persona* records the state of a full identity-verification inquiry
+	// (government ID + selfie/liveness match) against internal/kyc/persona --
+	// PANVerification*'s single-endpoint-check shape doesn't fit this: a
+	// Persona inquiry is a multi-step flow the user completes on Persona's
+	// own hosted page, and the result arrives asynchronously via
+	// handlers.PersonaWebhook, not inline in the request that started it.
+	// Same governing rule as PANVerification*: evidence for the human
+	// reviewer in ReviewKYC, never an auto-approve/auto-reject gate on its
+	// own. PersonaInquiryID is the most recent inquiry created for this
+	// profile -- a resubmission (see SubmitKYC) starts a fresh one rather
+	// than reusing a stale in-progress inquiry.
+	PersonaInquiryID string     `gorm:"type:text;default:''" json:"persona_inquiry_id"`
+	PersonaStatus    string     `gorm:"type:text;default:''" json:"persona_status"`
+	PersonaCheckedAt *time.Time `gorm:"type:timestamptz" json:"persona_checked_at"`
 }
 
 // MaskPAN renders a PAN for display without revealing it: India's format is
@@ -949,6 +964,48 @@ type AuditLog struct {
 	CreatedAt time.Time `gorm:"default:now();not null;index" json:"created_at"`
 }
 
+// AgreementAcceptance is an append-only compliance record of when a user
+// accepted a legal document (Terms of Service, Privacy Policy) -- the
+// `customer.agreement_acceptances` table SPEC.md's own schema map (§5)
+// describes but never had a real model behind it. Same immutable-record
+// posture as AuditLog: no UpdatedAt, no UPDATE/DELETE anywhere. Recorded
+// automatically at registration (see handlers.AuthHandler.Register) since
+// the registration form's own "by creating an account you agree to..."
+// copy is the acceptance event -- there's no separate checkbox to capture
+// a distinct moment from.
+type AgreementAcceptance struct {
+	ID uuid.UUID `gorm:"type:uuid;primaryKey;default:gen_random_uuid()" json:"id"`
+	// UserID has no unique constraint with AgreementType -- re-accepting the
+	// same agreement type (e.g. after a document version change) is a NEW
+	// row, not an update to the old one, so the history of what a user
+	// agreed to and when is never lost.
+	UserID uuid.UUID `gorm:"type:uuid;not null;index:idx_agreement_user_type" json:"user_id"`
+	// AgreementType: "terms_of_service" | "privacy_policy" -- see the
+	// Agreement* constants below.
+	AgreementType string `gorm:"type:text;not null;index:idx_agreement_user_type" json:"agreement_type"`
+	// Version is a stable identifier for which revision of the document was
+	// in effect at acceptance time -- not the document text itself, which
+	// lives in docs/legal/ and is out of this app's scope to store or serve
+	// as structured data. See AgreementCurrentVersion.
+	Version    string    `gorm:"type:text;not null" json:"version"`
+	IPAddress  string    `gorm:"type:text" json:"ip_address"`
+	AcceptedAt time.Time `gorm:"default:now();not null;index" json:"accepted_at"`
+}
+
+const (
+	AgreementTermsOfService = "terms_of_service"
+	AgreementPrivacyPolicy  = "privacy_policy"
+	// AgreementCurrentVersion is the version tag stamped on every
+	// acceptance recorded today. A real version scheme (tied to actual
+	// docs/legal/ revisions once those documents get a real legal review)
+	// is a legal/product decision, not something to invent here -- this
+	// placeholder is a plain "which month" marker so a future real version
+	// number can still be cross-referenced against approximately when an
+	// acceptance happened, rather than every row recorded before that
+	// change having no version marker at all.
+	AgreementCurrentVersion = "2026-08"
+)
+
 type RiskEvent struct {
 	ID            uuid.UUID  `gorm:"type:uuid;primaryKey;default:gen_random_uuid()" json:"id"`
 	UserID        uuid.UUID  `gorm:"type:uuid;not null;index:idx_riskevent_user_created" json:"user_id"`
@@ -1182,5 +1239,6 @@ func Migrate(db *gorm.DB) error {
 		&FeatureFlag{},
 		&StrategyRating{},
 		&StrategyReport{},
+		&AgreementAcceptance{},
 	)
 }

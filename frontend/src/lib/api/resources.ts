@@ -47,6 +47,7 @@ import type {
   StrategyPnL,
   Recommendation,
   StrategyReport,
+  AuditLogEntry,
 } from "./types";
 
 /** Safely parse a field the Go API sends as a raw JSON string (jsonb columns are typed `string` in Go). */
@@ -257,6 +258,16 @@ export const userApi = {
 
   submitKYC(input: { full_name: string; pan: string; dob: string }) {
     return apiRequest<User>("/api/user/kyc", { method: "POST", body: input });
+  },
+
+  /** Starts a full Persona identity-verification inquiry (government ID +
+   * selfie/liveness match) -- see handlers.CreatePersonaInquiry. Returns a
+   * URL to send the user to; the result arrives later via a webhook, not
+   * inline in this response. */
+  createPersonaInquiry() {
+    return apiRequest<{ inquiry_id: string; verify_url: string }>("/api/user/kyc/persona-inquiry", {
+      method: "POST",
+    });
   },
 
   submitSupportMessage(message: string) {
@@ -640,6 +651,44 @@ export const adminApi = {
     (await apiRequest<RiskEvent[]>("/api/admin/risk-events", { query: { user_id: userId } })).map(
       mapRiskEvent,
     ),
+  /** Audit Center (SPEC.md's SVC-AO-11) -- filters map directly to
+   * AdminHandler.auditLogFilters' query params; omit a key to not filter
+   * on it. Capped server-side at 200 rows -- use exportAuditLog for a
+   * bulk pull. */
+  auditLog: (filters: {
+    actor_user_id?: string;
+    action?: string;
+    target_type?: string;
+    target_id?: string;
+    since?: string;
+    until?: string;
+  }) => apiRequest<AuditLogEntry[]>("/api/admin/audit-log", { query: filters }),
+  /** Same filters as auditLog, but streams a CSV download (platform_admin
+   * only) -- same token-attached-fetch-then-Blob-URL pattern reportsApi.download
+   * already uses, since a plain <a href> can't carry the bearer token. */
+  async exportAuditLog(filters: {
+    actor_user_id?: string;
+    action?: string;
+    target_type?: string;
+    target_id?: string;
+    since?: string;
+    until?: string;
+  }) {
+    const params = new URLSearchParams(
+      Object.entries(filters).filter(([, v]) => v) as [string, string][],
+    );
+    const res = await fetch(`${getApiBaseUrl()}/api/admin/audit-log/export?${params}`, {
+      headers: { Authorization: `Bearer ${tokenStore.getAccess() ?? ""}` },
+    });
+    if (!res.ok) throw new ApiError(res.status, "Failed to export audit log");
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `flowtrade-audit-log-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  },
   /** Customer lookup -- email substring, at least 3 characters (enforced
    * server-side too). See AdminHandler.SearchUsers. */
   searchUsers: (q: string) => apiRequest<AdminUserSummary[]>("/api/admin/users", { query: { q } }),

@@ -3,7 +3,8 @@ import { useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { userApi, reportsApi, mfaApi } from "@/lib/api/resources";
 import { ApiError } from "@/lib/api/http";
-import { useAuthUser, useIsAdmin } from "@/lib/use-auth";
+import { useAuthUser, useIsAdmin, useFeatureFlag } from "@/lib/use-auth";
+import { FLAG_IDENTITY_VERIFICATION } from "@/lib/feature-flags";
 import { PageBody, PageHeader, Section } from "@/components/rf/primitives";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -222,6 +223,8 @@ function Settings() {
   const [pan, setPan] = useState("");
   const [dob, setDob] = useState("");
   const [submittingKyc, setSubmittingKyc] = useState(false);
+  const [startingIdentityVerification, setStartingIdentityVerification] = useState(false);
+  const canUseIdentityVerification = useFeatureFlag(FLAG_IDENTITY_VERIFICATION);
 
   const { data: alertPrefs } = useQuery({
     queryKey: ["alert-preferences"],
@@ -371,6 +374,19 @@ function Settings() {
       toast.error(err instanceof ApiError ? err.message : "Failed to submit KYC");
     } finally {
       setSubmittingKyc(false);
+    }
+  }
+
+  async function startIdentityVerification() {
+    setStartingIdentityVerification(true);
+    try {
+      const { verify_url } = await userApi.createPersonaInquiry();
+      window.open(verify_url, "_blank", "noopener,noreferrer");
+      toast.success("Verification opened in a new tab — come back here once you're done");
+    } catch (err) {
+      toast.error(err instanceof ApiError ? err.message : "Failed to start identity verification");
+    } finally {
+      setStartingIdentityVerification(false);
     }
   }
 
@@ -531,6 +547,24 @@ function Settings() {
                   >
                     {kycStatus === "rejected" ? "Resubmit KYC" : "Submit KYC"}
                   </Button>
+                  {canUseIdentityVerification && (
+                    <div className="border-t border-border pt-3">
+                      <p className="mb-2 text-xs text-muted-foreground">
+                        Or complete full identity verification (government ID + a live selfie
+                        check) for stronger evidence on your review.
+                        {user?.persona_status && (
+                          <span className="ml-1">Last status: {user.persona_status}.</span>
+                        )}
+                      </p>
+                      <Button
+                        variant="outline"
+                        onClick={startIdentityVerification}
+                        disabled={startingIdentityVerification}
+                      >
+                        {startingIdentityVerification ? "Starting…" : "Verify with Persona"}
+                      </Button>
+                    </div>
+                  )}
                 </div>
               ) : (
                 <p className="text-xs text-success">

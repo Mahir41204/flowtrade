@@ -375,6 +375,22 @@ func (h *AuthHandler) Register(c *gin.Context) {
 		return
 	}
 
+	// The registration form's own "by creating an account you agree to the
+	// Terms of Service and Privacy Policy" copy IS the acceptance event --
+	// see models.AgreementAcceptance's doc comment for why this is where
+	// it's recorded rather than a separate checkbox/endpoint.
+	agreements := []models.AgreementAcceptance{
+		{ID: uuid.New(), UserID: user.ID, AgreementType: models.AgreementTermsOfService,
+			Version: models.AgreementCurrentVersion, IPAddress: c.ClientIP()},
+		{ID: uuid.New(), UserID: user.ID, AgreementType: models.AgreementPrivacyPolicy,
+			Version: models.AgreementCurrentVersion, IPAddress: c.ClientIP()},
+	}
+	if err := tx.Create(&agreements).Error; err != nil {
+		tx.Rollback()
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to record agreement acceptance"})
+		return
+	}
+
 	tx.Commit()
 
 	link := fmt.Sprintf("%s/auth/verify-email?token=%s", config.AppConfig.PublicAppURL, rawVerifyToken)

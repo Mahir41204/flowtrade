@@ -28,6 +28,7 @@ const (
 	FlagCustomStrategyBuilder = "phase2.custom_strategy_builder"
 	FlagAIRecommendations     = "phase2.ai_recommendations"
 	FlagCommunityStrategies   = "phase2.community_strategies"
+	FlagIdentityVerification  = "phase2.identity_verification"
 )
 
 // cacheTTL bounds how stale a read can be after an admin flips a flag

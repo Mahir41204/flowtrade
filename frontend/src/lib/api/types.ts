@@ -21,6 +21,12 @@ export interface User {
   kyc_reviewer_notes?: string;
   /** Whether TOTP MFA is enabled -- mandatory for admin, opt-in for everyone else. See mfaApi. */
   mfa_enabled?: boolean;
+  /** Full-identity-verification (Persona) state -- see models.Profile's
+   * Persona* doc comment. Empty/undefined means no inquiry has been
+   * started yet. */
+  persona_status?: string;
+  persona_inquiry_id?: string;
+  persona_checked_at?: string | null;
 }
 
 /** GET /api/strategies/:id/shadow-status -- shadow-mode probation readiness for this user+strategy. */
@@ -142,6 +148,12 @@ export interface KYCSubmission {
   pan_verification_valid: boolean;
   pan_verification_status: string;
   pan_verification_name_match: string;
+  /** Full-identity-verification (Persona) state -- see
+   * models.Profile's Persona* doc comment. Empty persona_status means no
+   * inquiry has been started or completed yet. */
+  persona_inquiry_id: string;
+  persona_status: string;
+  persona_checked_at: string | null;
 }
 
 export interface Portfolio {
@@ -630,6 +642,24 @@ export interface OpsAlert {
   acknowledged_by: string | null;
   acknowledged_at: string | null;
   acknowledged_note: string;
+}
+
+/** One row from the Audit Center -- see models.AuditLog. Append-only: no
+ * row is ever updated or deleted, so what's fetched here is a permanent
+ * record. actor_user_id is null only for a system/scheduled-job action. */
+export interface AuditLogEntry {
+  id: string;
+  actor_user_id: string | null;
+  actor_role: string;
+  action: string;
+  target_type: string;
+  target_id: string;
+  summary: string;
+  before: string;
+  after: string;
+  ip_address: string;
+  user_agent: string;
+  created_at: string;
 }
 
 /** An admin-imposed restriction on one user's account. See

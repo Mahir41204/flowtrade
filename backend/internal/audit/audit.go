@@ -50,6 +50,7 @@ const (
 	ActionAdminFeatureFlagSet        = "admin.feature_flag.set"
 	ActionAdminRetireStrategy        = "admin.strategy.retire"
 	ActionAdminStrategyReportResolve = "admin.strategy.report_resolved"
+	ActionAdminAuditLogExport        = "admin.audit_log.export"
 	ActionRiskSettingsUpdate         = "risk.settings.update"
 	ActionAutomationCapital          = "automation.capital.update"
 	ActionPortfolioDeposit           = "portfolio.deposit"

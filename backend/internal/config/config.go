@@ -131,6 +131,16 @@ type Config struct {
 	// can't silently touch a paying merchant account.
 	CashfreeEnvironment string `mapstructure:"CASHFREE_ENVIRONMENT"`
 
+	// Persona full identity verification (see internal/kyc/persona) --
+	// government ID + selfie/liveness match, a stronger check than
+	// Cashfree's PAN-only lookup above. Same "ready but not activated"
+	// pattern: unset in every environment today, which keeps Configured()
+	// false and the existing self-attested/human-reviewed KYC flow the only
+	// path a submission goes through until a real Persona account exists.
+	PersonaAPIKey            string `mapstructure:"PERSONA_API_KEY"`
+	PersonaWebhookSecret     string `mapstructure:"PERSONA_WEBHOOK_SECRET"`
+	PersonaInquiryTemplateID string `mapstructure:"PERSONA_INQUIRY_TEMPLATE_ID"`
+
 	// MarketFeedEnabled turns the background bar collector on/off (see
 	// internal/marketfeed). Defaults on -- charts read from the bars it
 	// stores, so with it off they only show whatever is already in the table.
@@ -442,6 +452,15 @@ func LoadConfig() {
 	if AppConfig.CashfreeClientID != "" && AppConfig.CashfreeClientSecret == "" {
 		zap.L().Warn("CASHFREE_CLIENT_ID is set but CASHFREE_CLIENT_SECRET is not -- every PAN " +
 			"verification call will fail authentication until both are set together.")
+	}
+	if AppConfig.PersonaAPIKey != "" && AppConfig.PersonaInquiryTemplateID == "" {
+		zap.L().Warn("PERSONA_API_KEY is set but PERSONA_INQUIRY_TEMPLATE_ID is not -- every " +
+			"inquiry-creation call will fail until both are set together.")
+	}
+	if AppConfig.PersonaAPIKey != "" && AppConfig.PersonaWebhookSecret == "" {
+		zap.L().Warn("PERSONA_API_KEY is set but PERSONA_WEBHOOK_SECRET is not -- inquiry " +
+			"results from Persona will never be recorded, since every webhook call will fail " +
+			"signature verification and be rejected.")
 	}
 
 	if AppConfig.PublicAppURL == "" {

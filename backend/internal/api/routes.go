@@ -16,6 +16,11 @@ func SetupRoutes(r *gin.Engine) {
 	// Prometheus scrape endpoint -- see handlers.Metrics's doc comment for
 	// how it's gated (a static bearer token, not this app's session JWTs).
 	r.GET("/metrics", handlers.Metrics)
+	// Persona identity-verification result callback -- see
+	// handlers.PersonaWebhook's doc comment for how it's gated (an HMAC
+	// signature, not this app's session JWTs -- the caller is Persona's
+	// own server).
+	r.POST("/webhooks/persona", handlers.PersonaWebhook)
 
 	apiGroup := r.Group("/api")
 	{
@@ -49,6 +54,8 @@ func SetupRoutes(r *gin.Engine) {
 
 			kycHandler := &handlers.KYCHandler{}
 			protected.POST("/user/kyc", kycHandler.SubmitKYC)
+			// Phase 2 -- full identity verification (see internal/kyc/persona).
+			protected.POST("/user/kyc/persona-inquiry", kycHandler.CreatePersonaInquiry)
 
 			// Support -- previously a Settings-page form that called nothing
 			// and just showed a fake "sent" toast (see handlers.SupportHandler's
@@ -351,6 +358,12 @@ func SetupRoutes(r *gin.Engine) {
 				// moderation-decision tier as user restrictions.
 				adminGroup.GET("/strategy-reports", anyAdminScope, adminHandler.ListStrategyReports)
 				adminGroup.POST("/strategy-reports/:id/resolve", tradingOrHigher, adminHandler.ResolveStrategyReport)
+				// Audit Center (SPEC.md's SVC-AO-11) -- viewing is
+				// read-only-safe (anyAdminScope); bulk CSV export is
+				// platformAdminOnly, same split KYC's masked list view vs.
+				// nothing-closer-to-a-raw-export already uses.
+				adminGroup.GET("/audit-log", anyAdminScope, adminHandler.ListAuditLog)
+				adminGroup.GET("/audit-log/export", platformAdminOnly, adminHandler.ExportAuditLog)
 				// Feature flags -- viewing is read-only-safe (anyAdminScope);
 				// toggling changes what every customer can reach, the same
 				// blast radius as a min-capital change (platformAdminOnly).

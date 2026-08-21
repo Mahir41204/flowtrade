@@ -8,3 +8,4 @@
 export const FLAG_CUSTOM_STRATEGY_BUILDER = "phase2.custom_strategy_builder";
 export const FLAG_AI_RECOMMENDATIONS = "phase2.ai_recommendations";
 export const FLAG_COMMUNITY_STRATEGIES = "phase2.community_strategies";
+export const FLAG_IDENTITY_VERIFICATION = "phase2.identity_verification";

@@ -19,6 +19,7 @@ import (
 	"flowtrade/internal/engine"
 	"flowtrade/internal/featureflags"
 	"flowtrade/internal/kyc/cashfree"
+	"flowtrade/internal/kyc/persona"
 	"flowtrade/internal/livemarket"
 	"flowtrade/internal/marketdata"
 	"flowtrade/internal/marketfeed"
@@ -77,6 +78,10 @@ func main() {
 	if err := featureflags.EnsureDefined(featureflags.FlagCommunityStrategies,
 		"Community strategies at scale -- creator attribution, star ratings, and user reporting/admin moderation for public user-authored strategies."); err != nil {
 		zap.L().Warn("failed to register feature flag", zap.String("key", featureflags.FlagCommunityStrategies), zap.Error(err))
+	}
+	if err := featureflags.EnsureDefined(featureflags.FlagIdentityVerification,
+		"Full identity verification via Persona (internal/kyc/persona) -- government ID + selfie/liveness match, evidence for the human KYC reviewer, on top of the existing Cashfree PAN check."); err != nil {
+		zap.L().Warn("failed to register feature flag", zap.String("key", featureflags.FlagIdentityVerification), zap.Error(err))
 	}
 
 	// The NSE trading-holiday calendar is maintained by hand and will lapse
@@ -143,6 +148,13 @@ func main() {
 		ClientID:     config.AppConfig.CashfreeClientID,
 		ClientSecret: config.AppConfig.CashfreeClientSecret,
 		Environment:  config.AppConfig.CashfreeEnvironment,
+	})
+	// Full identity verification (see internal/kyc/persona) -- same
+	// "ready but not activated" shape as Cashfree just above.
+	persona.Svc = persona.New(persona.Config{
+		APIKey:            config.AppConfig.PersonaAPIKey,
+		WebhookSecret:     config.AppConfig.PersonaWebhookSecret,
+		InquiryTemplateID: config.AppConfig.PersonaInquiryTemplateID,
 	})
 
 	// 5. Start the simulation engine now that the database is ready.
