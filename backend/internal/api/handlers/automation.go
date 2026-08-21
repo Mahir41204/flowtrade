@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"flowtrade/internal/audit"
+	"flowtrade/internal/billing"
 	"flowtrade/internal/broker"
 	"flowtrade/internal/database"
 	"flowtrade/internal/engine"
@@ -152,6 +153,14 @@ func (h *AutomationHandler) Create(c *gin.Context) {
 
 	if !validAutomationModes[req.Mode] {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "mode must be \"paper\" or \"live\""})
+		return
+	}
+
+	// Trial caps (see internal/billing) -- a no-op unless an admin has
+	// turned featureflags.FlagPaidTrial on, and only ever checked for
+	// paper deployments (the free trial's whole product).
+	if blocked, reason := billing.CheckAutomationLimit(userID.(uuid.UUID), strategyUUID, req.Mode); blocked {
+		c.JSON(http.StatusForbidden, gin.H{"error": reason})
 		return
 	}
 

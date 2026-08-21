@@ -11,6 +11,7 @@ import (
 	"flowtrade/internal/api"
 	"flowtrade/internal/api/middleware"
 	"flowtrade/internal/backtest"
+	"flowtrade/internal/billing/razorpay"
 	"flowtrade/internal/broker"
 	"flowtrade/internal/broker/motilaloswal"
 	"flowtrade/internal/broker/upstox"
@@ -82,6 +83,10 @@ func main() {
 	if err := featureflags.EnsureDefined(featureflags.FlagIdentityVerification,
 		"Full identity verification via Persona (internal/kyc/persona) -- government ID + selfie/liveness match, evidence for the human KYC reviewer, on top of the existing Cashfree PAN check."); err != nil {
 		zap.L().Warn("failed to register feature flag", zap.String("key", featureflags.FlagIdentityVerification), zap.Error(err))
+	}
+	if err := featureflags.EnsureDefined(featureflags.FlagPaidTrial,
+		"Paid trial gating (internal/billing) -- 7-day/strategy-count/trade-count paper-trial caps + Razorpay subscription checkout. No admin bypass on purpose -- flip on to test the caps themselves."); err != nil {
+		zap.L().Warn("failed to register feature flag", zap.String("key", featureflags.FlagPaidTrial), zap.Error(err))
 	}
 
 	// The NSE trading-holiday calendar is maintained by hand and will lapse
@@ -155,6 +160,14 @@ func main() {
 		APIKey:            config.AppConfig.PersonaAPIKey,
 		WebhookSecret:     config.AppConfig.PersonaWebhookSecret,
 		InquiryTemplateID: config.AppConfig.PersonaInquiryTemplateID,
+	})
+	// Recurring billing (see internal/billing/razorpay) -- same "ready but
+	// not activated" shape as Cashfree/Persona above.
+	razorpay.Svc = razorpay.New(razorpay.Config{
+		KeyID:         config.AppConfig.RazorpayKeyID,
+		KeySecret:     config.AppConfig.RazorpayKeySecret,
+		WebhookSecret: config.AppConfig.RazorpayWebhookSecret,
+		PlanID:        config.AppConfig.RazorpayPlanID,
 	})
 
 	// 5. Start the simulation engine now that the database is ready.

@@ -21,6 +21,9 @@ func SetupRoutes(r *gin.Engine) {
 	// signature, not this app's session JWTs -- the caller is Persona's
 	// own server).
 	r.POST("/webhooks/persona", handlers.PersonaWebhook)
+	// Razorpay subscription lifecycle callback -- same HMAC-signature
+	// gating shape as the Persona webhook above.
+	r.POST("/webhooks/razorpay", handlers.RazorpaySubscriptionWebhook)
 
 	apiGroup := r.Group("/api")
 	{
@@ -56,6 +59,11 @@ func SetupRoutes(r *gin.Engine) {
 			protected.POST("/user/kyc", kycHandler.SubmitKYC)
 			// Phase 2 -- full identity verification (see internal/kyc/persona).
 			protected.POST("/user/kyc/persona-inquiry", kycHandler.CreatePersonaInquiry)
+
+			// Phase 2 -- recurring billing / trial gating (see internal/billing).
+			billingHandler := &handlers.BillingHandler{}
+			protected.POST("/user/billing/subscribe", billingHandler.CreateSubscription)
+			protected.GET("/user/billing/status", billingHandler.GetBillingStatus)
 
 			// Support -- previously a Settings-page form that called nothing
 			// and just showed a fake "sent" toast (see handlers.SupportHandler's

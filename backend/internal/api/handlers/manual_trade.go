@@ -3,6 +3,7 @@ package handlers
 import (
 	"encoding/json"
 	"errors"
+	"flowtrade/internal/billing"
 	"flowtrade/internal/broker"
 	"flowtrade/internal/database"
 	"flowtrade/internal/engine"
@@ -193,6 +194,18 @@ func (h *ManualTradeHandler) Place(c *gin.Context) {
 // placePaper executes (or rests) a manual order against the paper portfolio.
 func placePaper(c *gin.Context, userID uuid.UUID, req PlaceManualTradeRequest, idemKey string) {
 	const mode = "paper"
+
+	// Trial trade-count cap (see internal/billing) -- a no-op unless an
+	// admin has turned featureflags.FlagPaidTrial on. Buy-side only, same
+	// "reducing risk is never blocked" reasoning as activeRestriction/
+	// phoneNotVerified just above: hitting the cap must never trap an
+	// existing paper position open.
+	if req.Side == "buy" {
+		if blocked, reason := billing.CheckTradeLimit(userID); blocked {
+			c.JSON(http.StatusForbidden, gin.H{"error": reason})
+			return
+		}
+	}
 
 	marketPrice, hasPrice := executionPrice(req.Symbol)
 	if !hasPrice {

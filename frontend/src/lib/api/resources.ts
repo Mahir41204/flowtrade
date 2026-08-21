@@ -277,6 +277,26 @@ export const userApi = {
     });
   },
 
+  /** Starts a Razorpay subscription checkout -- see
+   * handlers.BillingHandler.CreateSubscription. Returns a URL to send the
+   * user to; the result arrives later via a webhook. */
+  createSubscription() {
+    return apiRequest<{ subscription_id: string; checkout_url: string }>(
+      "/api/user/billing/subscribe",
+      { method: "POST" },
+    );
+  },
+  /** The caller's own trial/subscription state -- see
+   * handlers.BillingHandler.GetBillingStatus. */
+  billingStatus() {
+    return apiRequest<{
+      subscription_status: string;
+      trial_days_used: number;
+      trial_days_total: number;
+      trial_expired: boolean;
+    }>("/api/user/billing/status");
+  },
+
   alertPreferences: () => apiRequest<AlertPreferences>("/api/user/alert-preferences"),
   updateAlertPreferences: (input: {
     email_enabled: boolean;

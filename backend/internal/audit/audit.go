@@ -51,6 +51,7 @@ const (
 	ActionAdminRetireStrategy        = "admin.strategy.retire"
 	ActionAdminStrategyReportResolve = "admin.strategy.report_resolved"
 	ActionAdminAuditLogExport        = "admin.audit_log.export"
+	ActionBillingSubscriptionEvent   = "billing.subscription.event"
 	ActionRiskSettingsUpdate         = "risk.settings.update"
 	ActionAutomationCapital          = "automation.capital.update"
 	ActionPortfolioDeposit           = "portfolio.deposit"

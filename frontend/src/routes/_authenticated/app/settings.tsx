@@ -4,7 +4,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { userApi, reportsApi, mfaApi } from "@/lib/api/resources";
 import { ApiError } from "@/lib/api/http";
 import { useAuthUser, useIsAdmin, useFeatureFlag } from "@/lib/use-auth";
-import { FLAG_IDENTITY_VERIFICATION } from "@/lib/feature-flags";
+import { FLAG_IDENTITY_VERIFICATION, FLAG_PAID_TRIAL } from "@/lib/feature-flags";
 import { PageBody, PageHeader, Section } from "@/components/rf/primitives";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -226,6 +226,14 @@ function Settings() {
   const [startingIdentityVerification, setStartingIdentityVerification] = useState(false);
   const canUseIdentityVerification = useFeatureFlag(FLAG_IDENTITY_VERIFICATION);
 
+  const canSeeBilling = useFeatureFlag(FLAG_PAID_TRIAL);
+  const [subscribing, setSubscribing] = useState(false);
+  const { data: billingStatus } = useQuery({
+    queryKey: ["billing-status", user?.id],
+    queryFn: () => userApi.billingStatus(),
+    enabled: !!user && canSeeBilling,
+  });
+
   const { data: alertPrefs } = useQuery({
     queryKey: ["alert-preferences"],
     queryFn: () => userApi.alertPreferences(),
@@ -387,6 +395,19 @@ function Settings() {
       toast.error(err instanceof ApiError ? err.message : "Failed to start identity verification");
     } finally {
       setStartingIdentityVerification(false);
+    }
+  }
+
+  async function subscribe() {
+    setSubscribing(true);
+    try {
+      const { checkout_url } = await userApi.createSubscription();
+      window.open(checkout_url, "_blank", "noopener,noreferrer");
+      toast.success("Checkout opened in a new tab — come back here once you're done");
+    } catch (err) {
+      toast.error(err instanceof ApiError ? err.message : "Failed to start checkout");
+    } finally {
+      setSubscribing(false);
     }
   }
 
@@ -573,6 +594,37 @@ function Settings() {
               )}
             </div>
           </Section>
+          {canSeeBilling && (
+            <Section title="Billing">
+              <div className="space-y-4 p-5 text-sm">
+                {billingStatus && (
+                  <>
+                    <p className="text-muted-foreground">
+                      Subscription:{" "}
+                      <span
+                        className={`rounded-full px-2 py-0.5 text-xs ${
+                          billingStatus.subscription_status === "active" ||
+                          billingStatus.subscription_status === "authenticated"
+                            ? "bg-success/15 text-success"
+                            : "bg-warning/15 text-warning"
+                        }`}
+                      >
+                        {billingStatus.subscription_status || "None"}
+                      </span>
+                    </p>
+                    <p className="text-xs text-muted-foreground">
+                      Free trial: day {billingStatus.trial_days_used} of{" "}
+                      {billingStatus.trial_days_total}
+                      {billingStatus.trial_expired && " -- ended"}.
+                    </p>
+                  </>
+                )}
+                <Button variant="outline" onClick={subscribe} disabled={subscribing}>
+                  {subscribing ? "Starting…" : "Subscribe"}
+                </Button>
+              </div>
+            </Section>
+          )}
           <MFASection enabled={!!user?.mfa_enabled} isAdmin={isAdmin} />
           <Section title="Alerts" className="lg:col-span-2">
             <div className="grid gap-6 p-5 sm:grid-cols-2">

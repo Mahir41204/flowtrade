@@ -29,6 +29,13 @@ const (
 	FlagAIRecommendations     = "phase2.ai_recommendations"
 	FlagCommunityStrategies   = "phase2.community_strategies"
 	FlagIdentityVerification  = "phase2.identity_verification"
+	// FlagPaidTrial deliberately has NO admin-bypass anywhere it's checked
+	// (internal/billing's CheckAutomationLimit/CheckTradeLimit read it
+	// directly, not through requirePhase2Gate) -- an admin flips it on
+	// specifically to verify the trial caps trigger correctly, which an
+	// automatic admin exemption would make impossible to test as this
+	// account. See internal/billing's own package doc comment.
+	FlagPaidTrial = "phase2.paid_trial"
 )
 
 // cacheTTL bounds how stale a read can be after an admin flips a flag

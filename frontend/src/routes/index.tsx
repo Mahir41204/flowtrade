@@ -131,9 +131,9 @@ function Landing() {
             transition={{ duration: 0.7, delay: 0.05 }}
             className="mx-auto max-w-4xl text-5xl font-semibold leading-[1.05] tracking-tight md:text-7xl"
           >
-            Rules-based investing,
+            Stop panic-selling.
             <br />
-            <span className="text-gradient">on autopilot.</span>
+            <span className="text-gradient">Let a rule decide.</span>
           </motion.h1>
           <motion.p
             initial={{ opacity: 0 }}
@@ -141,8 +141,8 @@ function Landing() {
             transition={{ delay: 0.2 }}
             className="mx-auto mt-6 max-w-2xl text-lg text-muted-foreground"
           >
-            Deploy institutional-grade strategies on Indian equities. Zero emotion. Transparent
-            rules. Full risk controls. Every trade explained.
+            A rules-based engine trades Indian equities exactly as written -- no fear, no
+            hesitation, no second-guessing at the worst possible moment. Every decision explained.
           </motion.p>
           <motion.div
             initial={{ opacity: 0, y: 8 }}

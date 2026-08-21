@@ -141,6 +141,19 @@ type Config struct {
 	PersonaWebhookSecret     string `mapstructure:"PERSONA_WEBHOOK_SECRET"`
 	PersonaInquiryTemplateID string `mapstructure:"PERSONA_INQUIRY_TEMPLATE_ID"`
 
+	// Razorpay recurring billing (see internal/billing/razorpay) -- gates
+	// continued paper-trial access once the trial caps hit
+	// (internal/billing.CheckAutomationLimit/CheckTradeLimit). Same
+	// "ready but not activated" pattern: unset in every environment
+	// today, which keeps Configured() false and every trial-cap check a
+	// no-op regardless of featureflags.FlagPaidTrial (see that flag's own
+	// doc comment) until a real Razorpay account AND a Plan created by
+	// hand in its dashboard both exist.
+	RazorpayKeyID         string `mapstructure:"RAZORPAY_KEY_ID"`
+	RazorpayKeySecret     string `mapstructure:"RAZORPAY_KEY_SECRET"`
+	RazorpayWebhookSecret string `mapstructure:"RAZORPAY_WEBHOOK_SECRET"`
+	RazorpayPlanID        string `mapstructure:"RAZORPAY_PLAN_ID"`
+
 	// MarketFeedEnabled turns the background bar collector on/off (see
 	// internal/marketfeed). Defaults on -- charts read from the bars it
 	// stores, so with it off they only show whatever is already in the table.
@@ -461,6 +474,15 @@ func LoadConfig() {
 		zap.L().Warn("PERSONA_API_KEY is set but PERSONA_WEBHOOK_SECRET is not -- inquiry " +
 			"results from Persona will never be recorded, since every webhook call will fail " +
 			"signature verification and be rejected.")
+	}
+	if AppConfig.RazorpayKeyID != "" && (AppConfig.RazorpayKeySecret == "" || AppConfig.RazorpayPlanID == "") {
+		zap.L().Warn("RAZORPAY_KEY_ID is set but RAZORPAY_KEY_SECRET/RAZORPAY_PLAN_ID are not -- " +
+			"every subscription-creation call will fail until all three are set together.")
+	}
+	if AppConfig.RazorpayKeyID != "" && AppConfig.RazorpayWebhookSecret == "" {
+		zap.L().Warn("RAZORPAY_KEY_ID is set but RAZORPAY_WEBHOOK_SECRET is not -- subscription " +
+			"status changes from Razorpay will never be recorded, since every webhook call will " +
+			"fail signature verification and be rejected.")
 	}
 
 	if AppConfig.PublicAppURL == "" {

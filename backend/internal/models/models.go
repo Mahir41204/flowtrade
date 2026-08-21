@@ -1006,6 +1006,25 @@ const (
 	AgreementCurrentVersion = "2026-08"
 )
 
+// Subscription is one user's Razorpay recurring-billing state -- see
+// internal/billing/razorpay. One row per user (UserID unique): a fresh
+// CreateSubscription call upserts this row rather than growing a new one,
+// since only the CURRENT subscription state matters for gating (unlike
+// AuditLog/AgreementAcceptance, this isn't a history log -- Razorpay
+// itself is the system of record for what happened, this is just a local
+// cache of "are they currently paying"). Status mirrors Razorpay's own
+// subscription states verbatim (created, authenticated, active, halted,
+// cancelled, completed) rather than being collapsed into a bool, so the
+// admin panel can show the real state rather than a lossy "paid/not paid".
+type Subscription struct {
+	ID                     uuid.UUID `gorm:"type:uuid;primaryKey;default:gen_random_uuid()" json:"id"`
+	UserID                 uuid.UUID `gorm:"type:uuid;not null;uniqueIndex" json:"user_id"`
+	RazorpaySubscriptionID string    `gorm:"type:text;not null" json:"razorpay_subscription_id"`
+	Status                 string    `gorm:"type:text;not null" json:"status"`
+	CreatedAt              time.Time `gorm:"default:now();not null" json:"created_at"`
+	UpdatedAt              time.Time `gorm:"default:now();not null" json:"updated_at"`
+}
+
 type RiskEvent struct {
 	ID            uuid.UUID  `gorm:"type:uuid;primaryKey;default:gen_random_uuid()" json:"id"`
 	UserID        uuid.UUID  `gorm:"type:uuid;not null;index:idx_riskevent_user_created" json:"user_id"`
@@ -1240,5 +1259,6 @@ func Migrate(db *gorm.DB) error {
 		&StrategyRating{},
 		&StrategyReport{},
 		&AgreementAcceptance{},
+		&Subscription{},
 	)
 }
