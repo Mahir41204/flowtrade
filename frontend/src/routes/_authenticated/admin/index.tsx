@@ -1,4 +1,5 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
+import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useAuthUser, useIsAdmin, useAdminScopes } from "@/lib/use-auth";
 import { adminApi } from "@/lib/api/resources";
@@ -38,6 +39,7 @@ function Admin() {
   // window.prompt() -- see prompt-dialog.tsx's doc comment. Passed down as
   // `promptDialog.open` to whichever tab needs to trigger it.
   const promptDialog = usePromptDialog();
+  const [confirmHaltAll, setConfirmHaltAll] = useState(false);
 
   // Fetched here (rather than inside each tab) because these same numbers
   // also drive the summary tiles and tab-trigger badges above/around the
@@ -81,6 +83,8 @@ function Admin() {
       toast.success("All running automations halted, across every user");
     } catch (err) {
       toast.error(err instanceof ApiError ? err.message : "Failed to halt automations");
+    } finally {
+      setConfirmHaltAll(false);
     }
   }
 
@@ -127,7 +131,12 @@ function Admin() {
             <Button variant="outline" size="sm" disabled={!canTradingOps} onClick={resumeAll}>
               <ShieldCheck className="mr-1 h-3.5 w-3.5" /> Resume all (from halt)
             </Button>
-            <Button variant="destructive" size="sm" disabled={!canTradingOps} onClick={haltAll}>
+            <Button
+              variant="destructive"
+              size="sm"
+              disabled={!canTradingOps}
+              onClick={() => setConfirmHaltAll(true)}
+            >
               <ShieldOff className="mr-1 h-3.5 w-3.5" /> Emergency halt (all users)
             </Button>
             <Link to="/app">
@@ -157,29 +166,48 @@ function Admin() {
         </div>
 
         <Tabs defaultValue="automations" className="w-full">
-          <TabsList>
-            <TabsTrigger value="automations">Automations</TabsTrigger>
-            <TabsTrigger value="strategies">Strategies</TabsTrigger>
-            <TabsTrigger value="trades">Trades</TabsTrigger>
-            <TabsTrigger value="brokers">Broker health</TabsTrigger>
-            <TabsTrigger value="risk">Risk events</TabsTrigger>
-            <TabsTrigger value="kyc">
-              KYC{kycQueue && kycQueue.length > 0 ? ` (${kycQueue.length})` : ""}
-            </TabsTrigger>
-            <TabsTrigger value="alerts">
-              Alerts
-              {unacknowledgedAlerts && unacknowledgedAlerts.length > 0
-                ? ` (${unacknowledgedAlerts.length})`
-                : ""}
-            </TabsTrigger>
-            <TabsTrigger value="customers">Customers</TabsTrigger>
-            <TabsTrigger value="system">System</TabsTrigger>
-          </TabsList>
+          <div className="overflow-x-auto">
+            <TabsList>
+              <TabsTrigger value="automations">Automations</TabsTrigger>
+              <TabsTrigger value="alerts">
+                Alerts
+                {unacknowledgedAlerts && unacknowledgedAlerts.length > 0
+                  ? ` (${unacknowledgedAlerts.length})`
+                  : ""}
+              </TabsTrigger>
+              <TabsTrigger value="kyc">
+                KYC{kycQueue && kycQueue.length > 0 ? ` (${kycQueue.length})` : ""}
+              </TabsTrigger>
+              <TabsTrigger value="customers">Customers</TabsTrigger>
+              <TabsTrigger value="strategies">Strategies</TabsTrigger>
+              <TabsTrigger value="trades">Trades</TabsTrigger>
+              <TabsTrigger value="brokers">Broker health</TabsTrigger>
+              <TabsTrigger value="risk">Risk events</TabsTrigger>
+              <TabsTrigger value="system">System</TabsTrigger>
+            </TabsList>
+          </div>
           <TabsContent value="automations" className="mt-4 rounded-xl border border-border bg-card">
             <AutomationsTab automations={automations} />
           </TabsContent>
-          <TabsContent value="strategies" className="mt-4 rounded-xl border border-border bg-card">
-            <StrategiesTab />
+          <TabsContent value="alerts" className="mt-4 space-y-4">
+            <AlertsTab
+              isAdmin={isAdmin}
+              canTradingOps={canTradingOps}
+              openPromptDialog={promptDialog.open}
+            />
+          </TabsContent>
+          <TabsContent value="kyc" className="mt-4 rounded-xl border border-border bg-card">
+            <KycTab kycQueue={kycQueue} openPromptDialog={promptDialog.open} />
+          </TabsContent>
+          <TabsContent value="customers" className="mt-4 space-y-4">
+            <CustomersTab
+              isAdmin={isAdmin}
+              canTradingOps={canTradingOps}
+              canPlatformAdmin={canPlatformAdmin}
+            />
+          </TabsContent>
+          <TabsContent value="strategies" className="mt-4 space-y-4">
+            <StrategiesTab canTradingOps={canTradingOps} openPromptDialog={promptDialog.open} />
           </TabsContent>
           <TabsContent value="trades" className="mt-4 rounded-xl border border-border bg-card">
             <TradesTab trades={trades} />
@@ -189,23 +217,6 @@ function Admin() {
           </TabsContent>
           <TabsContent value="risk" className="mt-4 rounded-xl border border-border bg-card">
             <RiskEventsTab risk={risk} />
-          </TabsContent>
-          <TabsContent value="kyc" className="mt-4 rounded-xl border border-border bg-card">
-            <KycTab kycQueue={kycQueue} openPromptDialog={promptDialog.open} />
-          </TabsContent>
-          <TabsContent value="alerts" className="mt-4 space-y-4">
-            <AlertsTab
-              isAdmin={isAdmin}
-              canTradingOps={canTradingOps}
-              openPromptDialog={promptDialog.open}
-            />
-          </TabsContent>
-          <TabsContent value="customers" className="mt-4 space-y-4">
-            <CustomersTab
-              isAdmin={isAdmin}
-              canTradingOps={canTradingOps}
-              canPlatformAdmin={canPlatformAdmin}
-            />
           </TabsContent>
           <TabsContent value="system" className="mt-4">
             <SystemTab
@@ -217,6 +228,29 @@ function Admin() {
           </TabsContent>
         </Tabs>
       </main>
+
+      {confirmHaltAll && (
+        <div className="fixed inset-0 z-50 grid place-items-center bg-black/60 p-4">
+          <div className="w-full max-w-md rounded-xl border border-destructive/40 bg-card p-6">
+            <div className="flex items-center gap-2 text-destructive">
+              <ShieldOff className="h-5 w-5" />
+              <h2 className="text-lg font-medium">Halt every running automation?</h2>
+            </div>
+            <p className="mt-2 text-sm text-muted-foreground">
+              Stops every running automation for every user on the platform, immediately. This isn't
+              scoped to one account -- everyone's engine stops until you resume it.
+            </p>
+            <div className="mt-5 flex justify-end gap-2">
+              <Button variant="ghost" size="sm" onClick={() => setConfirmHaltAll(false)}>
+                Cancel
+              </Button>
+              <Button size="sm" variant="destructive" disabled={!canTradingOps} onClick={haltAll}>
+                <ShieldOff className="mr-1.5 h-3.5 w-3.5" /> Halt all
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

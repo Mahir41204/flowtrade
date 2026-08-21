@@ -1002,6 +1002,91 @@ func (h *AdminHandler) UpdateMinCapital(c *gin.Context) {
 	c.JSON(http.StatusOK, strategy)
 }
 
+// ListStrategyReports returns models.StrategyReport rows, defaulting to
+// open ones only -- ?status=resolved (or =all) widens it. Read-only, so any
+// admin scope can see the moderation queue, matching ListUserRestrictions'
+// own tier.
+func (h *AdminHandler) ListStrategyReports(c *gin.Context) {
+	status := c.DefaultQuery("status", models.StrategyReportStatusOpen)
+
+	q := database.DB.Order("created_at desc")
+	if status != "all" {
+		q = q.Where("status = ?", status)
+	}
+	var reports []models.StrategyReport
+	if err := q.Find(&reports).Error; err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to fetch strategy reports"})
+		return
+	}
+	c.JSON(http.StatusOK, reports)
+}
+
+type ResolveStrategyReportRequest struct {
+	Note      string `json:"note"`
+	Unpublish bool   `json:"unpublish"`
+}
+
+// ResolveStrategyReport closes one open report, optionally unpublishing the
+// reported strategy in the same action -- tradingOrHigher, the same tier as
+// ImposeRestriction/LiftRestriction: a moderation decision, not a platform-
+// wide financial-parameter change like min-capital or a feature flag.
+// Deliberately lighter than RetireStrategies (strategy_retirement.go): this
+// only flips IsPublic so the strategy stops appearing for NEW deployments --
+// it does not stop automations already running it or force-sell positions,
+// since a single report is grounds for hiding a listing, not for the same
+// platform-wide wind-down RetireStrategies performs for a strategy an admin
+// has already decided to pull entirely. An admin wanting that stronger
+// action still has RetireStrategies available separately.
+func (h *AdminHandler) ResolveStrategyReport(c *gin.Context) {
+	id, err := uuid.Parse(c.Param("id"))
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid report id"})
+		return
+	}
+	var req ResolveStrategyReportRequest
+	if !bindJSON(c, &req) {
+		return
+	}
+
+	var report models.StrategyReport
+	if err := database.DB.Where("id = ? AND status = ?", id, models.StrategyReportStatusOpen).First(&report).Error; err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "no open report with this id"})
+		return
+	}
+
+	var actorID uuid.UUID
+	if v, ok := c.Get("user_id"); ok {
+		actorID, _ = v.(uuid.UUID)
+	}
+	now := time.Now()
+	report.Status = models.StrategyReportStatusResolved
+	report.ResolvedBy = &actorID
+	report.ResolvedAt = &now
+	report.ResolutionNote = req.Note
+	report.Unpublished = req.Unpublish
+
+	if req.Unpublish {
+		if err := database.DB.Model(&models.Strategy{}).Where("id = ?", report.StrategyID).
+			Update("is_public", false).Error; err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to unpublish strategy"})
+			return
+		}
+	}
+	if err := database.DB.Save(&report).Error; err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to resolve report"})
+		return
+	}
+
+	audit.Record(c, audit.Entry{
+		Action: audit.ActionAdminStrategyReportResolve, TargetType: "strategy", TargetID: report.StrategyID.String(),
+		Summary: fmt.Sprintf("strategy report resolved (unpublish=%v): %s", req.Unpublish, req.Note),
+		Before:  map[string]any{"reason": report.Reason},
+		After:   map[string]any{"note": req.Note, "unpublish": req.Unpublish},
+	})
+
+	c.JSON(http.StatusOK, report)
+}
+
 // ListFeatureFlags returns every known flag (see internal/featureflags),
 // alphabetical by key -- read-only, so any admin scope can see the current
 // rollout state of every Phase 2 feature.

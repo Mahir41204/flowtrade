@@ -324,6 +324,18 @@ export interface Strategy {
    * public count is just that table's row count per strategy. See
    * handlers.likeCountsByStrategy. */
   like_count?: number;
+  /** "First L." derived from the creator's full legal name -- never the
+   * full name itself (see handlers.authorDisplayName's own doc comment on
+   * why). Null for a platform-seeded strategy (no author_id) or one whose
+   * author has no profile row. Always present on GetPublic/GetById
+   * responses regardless of feature-flag state -- gate the UI element that
+   * RENDERS it on FLAG_COMMUNITY_STRATEGIES, not this field's presence. */
+  author_name?: string | null;
+  /** Average of every models.StrategyRating for this strategy (1-5), or
+   * null if nobody has rated it yet. */
+  avg_rating?: number | null;
+  /** How many ratings avg_rating is averaged over. */
+  rating_count?: number;
 }
 
 /** One "Recommended for you" marketplace card -- everything a Strategy has,
@@ -631,6 +643,21 @@ export interface UserRestriction {
   imposed_at: string;
   lifted_by: string | null;
   lifted_at: string | null;
+}
+
+/** One user's report of a public strategy -- see models.StrategyReport.
+ * An open report has status "open" and null resolved fields/resolution_note. */
+export interface StrategyReport {
+  id: string;
+  strategy_id: string;
+  reporter_user_id: string;
+  reason: string;
+  status: "open" | "resolved" | string;
+  created_at: string;
+  resolved_by: string | null;
+  resolved_at: string | null;
+  resolution_note: string;
+  unpublished: boolean;
 }
 
 /** One filing record for a strategy's SEBI algo-registration -- see

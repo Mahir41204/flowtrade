@@ -46,6 +46,7 @@ import type {
   AutomationPnL,
   StrategyPnL,
   Recommendation,
+  StrategyReport,
 } from "./types";
 
 /** Safely parse a field the Go API sends as a raw JSON string (jsonb columns are typed `string` in Go). */
@@ -462,6 +463,13 @@ export const strategiesApi = {
     (await apiRequest<Recommendation[]>("/api/strategies/recommendations")).map(
       (r) => mapStrategy(r) as Recommendation,
     ),
+  rate: (id: string, stars: number) =>
+    apiRequest<{ stars: number }>(`/api/strategies/${id}/rate`, { method: "POST", body: { stars } }),
+  report: (id: string, reason: string) =>
+    apiRequest<{ id: string }>(`/api/strategies/${id}/report`, {
+      method: "POST",
+      body: { reason },
+    }),
   runBacktest: (id: string) =>
     apiRequest<{ run: BacktestRun; windows: BacktestWindowResult[] }>(
       `/api/strategies/${id}/backtest`,
@@ -652,6 +660,14 @@ export const adminApi = {
     apiRequest<{ key: string; enabled: boolean }>(`/api/admin/feature-flags/${key}`, {
       method: "PATCH",
       body: { enabled },
+    }),
+  /** Community-strategy moderation queue -- defaults to open reports. */
+  strategyReports: (status: string = "open") =>
+    apiRequest<StrategyReport[]>("/api/admin/strategy-reports", { query: { status } }),
+  resolveStrategyReport: (id: string, note: string, unpublish: boolean) =>
+    apiRequest<StrategyReport>(`/api/admin/strategy-reports/${id}/resolve`, {
+      method: "POST",
+      body: { note, unpublish },
     }),
   kycSubmissions: (status: string = "submitted") =>
     apiRequest<KYCSubmission[]>("/api/admin/kyc", { query: { status } }),

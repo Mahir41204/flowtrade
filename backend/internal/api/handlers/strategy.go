@@ -14,15 +14,144 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
+	"gorm.io/gorm/clause"
 )
 
 type StrategyHandler struct{}
 
-// publicStrategy adds LikeCount to models.Strategy for marketplace listing
-// responses -- see likeCountsByStrategy for where that count comes from.
+// onConflictUpdateRating upserts a StrategyRating: a fresh rating from a
+// user who's already rated this strategy overwrites the stored stars/
+// updated_at rather than erroring on the (user_id, strategy_id) unique
+// index -- matches the index name on models.StrategyRating exactly.
+var onConflictUpdateRating = clause.OnConflict{
+	Columns:   []clause.Column{{Name: "user_id"}, {Name: "strategy_id"}},
+	DoUpdates: clause.AssignmentColumns([]string{"stars", "updated_at"}),
+}
+
+// publicStrategy adds LikeCount plus the community-strategy fields
+// (AuthorName, AvgRating, RatingCount) to models.Strategy for marketplace
+// listing responses. The community fields are always computed and included
+// here the same way LikeCount always was -- they're read-only aggregate
+// data, not an action a customer could misuse, so there's nothing to gate at
+// the API layer. What IS gated (requirePhase2Gate, see RateStrategy/
+// ReportStrategy below) is the ability to WRITE a rating or a report; the
+// frontend decides whether to render the author badge/star widget at all
+// based on featureflags.FlagCommunityStrategies, the same pattern the
+// "Recommended for you" section already uses for a flag that only controls
+// whether a UI element renders, not whether already-public data is fetched.
 type publicStrategy struct {
 	models.Strategy
-	LikeCount int64 `json:"like_count"`
+	LikeCount   int64    `json:"like_count"`
+	AuthorName  *string  `json:"author_name"`
+	AvgRating   *float64 `json:"avg_rating"`
+	RatingCount int64    `json:"rating_count"`
+}
+
+// authorDisplayName turns a full legal name into "First L." -- creator
+// attribution needs SOME identity signal for a community marketplace to
+// feel like a community, but this codebase already treats a user's real
+// name as data to minimize exposure of (see Profile's PAN/DOB encryption,
+// and the admin-panel precedent of masking private blend names in
+// platform-wide views) -- a first name plus last initial gives a public
+// marketplace visitor a person to attribute a strategy to without printing
+// anyone's full legal name to every anonymous browser that loads the page.
+func authorDisplayName(fullName string) string {
+	fields := strings.Fields(fullName)
+	switch len(fields) {
+	case 0:
+		return "A FlowTrade user"
+	case 1:
+		return fields[0]
+	default:
+		last := []rune(fields[len(fields)-1])
+		return fmt.Sprintf("%s %s.", fields[0], strings.ToUpper(string(last[0])))
+	}
+}
+
+// authorNamesByID batch-resolves every non-nil AuthorID in strategies to a
+// authorDisplayName string, one query total rather than one per strategy.
+func authorNamesByID(strategies []models.Strategy) (map[uuid.UUID]string, error) {
+	seen := map[uuid.UUID]bool{}
+	var ids []uuid.UUID
+	for _, s := range strategies {
+		if s.AuthorID != nil && !seen[*s.AuthorID] {
+			seen[*s.AuthorID] = true
+			ids = append(ids, *s.AuthorID)
+		}
+	}
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	var profiles []models.Profile
+	if err := database.DB.Select("id, full_name").Where("id IN ?", ids).Find(&profiles).Error; err != nil {
+		return nil, err
+	}
+	names := make(map[uuid.UUID]string, len(profiles))
+	for _, p := range profiles {
+		names[p.ID] = authorDisplayName(p.FullName)
+	}
+	return names, nil
+}
+
+// ratingsByStrategy averages models.StrategyRating per strategy, the same
+// batched-single-query shape likeCountsByStrategy uses.
+func ratingsByStrategy(strategyIDs []uuid.UUID) (map[uuid.UUID]float64, map[uuid.UUID]int64, error) {
+	var rows []struct {
+		StrategyID uuid.UUID
+		Avg        float64
+		Count      int64
+	}
+	if err := database.DB.Model(&models.StrategyRating{}).
+		Select("strategy_id, avg(stars) as avg, count(*) as count").
+		Where("strategy_id IN ?", strategyIDs).
+		Group("strategy_id").
+		Find(&rows).Error; err != nil {
+		return nil, nil, err
+	}
+	avgs := make(map[uuid.UUID]float64, len(rows))
+	counts := make(map[uuid.UUID]int64, len(rows))
+	for _, r := range rows {
+		avgs[r.StrategyID] = r.Avg
+		counts[r.StrategyID] = r.Count
+	}
+	return avgs, counts, nil
+}
+
+// withCommunityFields wraps strategies into publicStrategy, attaching like
+// counts, author display names, and rating aggregates in three batched
+// queries total regardless of how many strategies are being listed.
+func withCommunityFields(strategies []models.Strategy) ([]publicStrategy, error) {
+	ids := make([]uuid.UUID, len(strategies))
+	for i, s := range strategies {
+		ids[i] = s.ID
+	}
+	likeCounts, err := likeCountsByStrategy(ids)
+	if err != nil {
+		return nil, fmt.Errorf("like counts: %w", err)
+	}
+	authorNames, err := authorNamesByID(strategies)
+	if err != nil {
+		return nil, fmt.Errorf("author names: %w", err)
+	}
+	avgRatings, ratingCounts, err := ratingsByStrategy(ids)
+	if err != nil {
+		return nil, fmt.Errorf("ratings: %w", err)
+	}
+
+	out := make([]publicStrategy, len(strategies))
+	for i, s := range strategies {
+		ps := publicStrategy{Strategy: s, LikeCount: likeCounts[s.ID], RatingCount: ratingCounts[s.ID]}
+		if s.AuthorID != nil {
+			if name, ok := authorNames[*s.AuthorID]; ok {
+				ps.AuthorName = &name
+			}
+		}
+		if avg, ok := avgRatings[s.ID]; ok {
+			ps.AvgRating = &avg
+		}
+		out[i] = ps
+	}
+	return out, nil
 }
 
 // likeCountsByStrategy counts, per strategy, how many users currently have
@@ -57,19 +186,10 @@ func (h *StrategyHandler) GetPublic(c *gin.Context) {
 		return
 	}
 
-	ids := make([]uuid.UUID, len(strategies))
-	for i, s := range strategies {
-		ids[i] = s.ID
-	}
-	counts, err := likeCountsByStrategy(ids)
+	out, err := withCommunityFields(strategies)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to fetch like counts"})
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to fetch strategy community data"})
 		return
-	}
-
-	out := make([]publicStrategy, len(strategies))
-	for i, s := range strategies {
-		out[i] = publicStrategy{Strategy: s, LikeCount: counts[s.ID]}
 	}
 	c.JSON(http.StatusOK, out)
 }
@@ -97,14 +217,19 @@ func (h *StrategyHandler) GetById(c *gin.Context) {
 		c.JSON(http.StatusNotFound, gin.H{"error": "strategy not found"})
 		return
 	}
+	withFields, err := withCommunityFields([]models.Strategy{strategy})
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to fetch strategy community data"})
+		return
+	}
 	// SymbolScoped tells the deploy page whether offering a per-automation
 	// stock picker means anything for this strategy -- see
 	// engine.SymbolScoped's own doc comment for the fixed-sleeve strategies
 	// it's false for.
 	c.JSON(http.StatusOK, struct {
-		models.Strategy
+		publicStrategy
 		SymbolScoped bool `json:"symbol_scoped"`
-	}{strategy, engine.SymbolScoped(strategy.EngineKey)})
+	}{withFields[0], engine.SymbolScoped(strategy.EngineKey)})
 }
 
 // GetShadowStatus reports this user's live-trading eligibility for a
@@ -482,4 +607,96 @@ func (h *StrategyHandler) ToggleFavorite(c *gin.Context) {
 	}
 
 	c.JSON(http.StatusOK, gin.H{"isFavorite": userStrategy.IsFavorite})
+}
+
+type RateStrategyRequest struct {
+	Stars int `json:"stars" binding:"required,min=1,max=5"`
+}
+
+// RateStrategy upserts the caller's 1-5 star rating for a public strategy --
+// same "create if missing, otherwise overwrite" shape ToggleFavorite uses
+// for UserStrategy above, via ON CONFLICT rather than a read-then-write
+// since a rating has no toggle semantics (unlike a favorite, there's no
+// "un-rate" -- changing your mind means submitting a new star count).
+func (h *StrategyHandler) RateStrategy(c *gin.Context) {
+	if requirePhase2Gate(c, featureflags.FlagCommunityStrategies) {
+		return
+	}
+	userID, _ := c.Get("user_id")
+	strategyID, err := uuid.Parse(c.Param("id"))
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid strategy ID"})
+		return
+	}
+
+	var req RateStrategyRequest
+	if !bindJSON(c, &req) {
+		return
+	}
+
+	var strategy models.Strategy
+	if err := database.DB.Where("id = ? AND is_public = ?", strategyID, true).First(&strategy).Error; err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "strategy not found"})
+		return
+	}
+
+	rating := models.StrategyRating{
+		ID: uuid.New(), UserID: userID.(uuid.UUID), StrategyID: strategyID,
+		Stars: req.Stars, UpdatedAt: time.Now(),
+	}
+	if err := database.DB.Clauses(onConflictUpdateRating).Create(&rating).Error; err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to save rating"})
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{"stars": req.Stars})
+}
+
+type ReportStrategyRequest struct {
+	Reason string `json:"reason" binding:"required"`
+}
+
+// ReportStrategy files a StrategyReport for a public strategy (spam,
+// misleading claims, something that looks unsafe) -- an admin resolves it
+// via AdminHandler.ResolveStrategyReport. Deliberately allows multiple
+// reports per (user, strategy) unlike RateStrategy's upsert -- a second
+// report might carry a materially different reason, and silently dropping
+// it would lose that context the same way CLAUDE.md's append-only rule
+// exists to prevent for financial records.
+func (h *StrategyHandler) ReportStrategy(c *gin.Context) {
+	if requirePhase2Gate(c, featureflags.FlagCommunityStrategies) {
+		return
+	}
+	userID, _ := c.Get("user_id")
+	strategyID, err := uuid.Parse(c.Param("id"))
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid strategy ID"})
+		return
+	}
+
+	var req ReportStrategyRequest
+	if !bindJSON(c, &req) {
+		return
+	}
+	if strings.TrimSpace(req.Reason) == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "reason is required"})
+		return
+	}
+
+	var strategy models.Strategy
+	if err := database.DB.Where("id = ? AND is_public = ?", strategyID, true).First(&strategy).Error; err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "strategy not found"})
+		return
+	}
+
+	report := models.StrategyReport{
+		ID: uuid.New(), StrategyID: strategyID, ReporterUserID: userID.(uuid.UUID),
+		Reason: strings.TrimSpace(req.Reason), Status: models.StrategyReportStatusOpen,
+	}
+	if err := database.DB.Create(&report).Error; err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to submit report"})
+		return
+	}
+
+	c.JSON(http.StatusCreated, gin.H{"id": report.ID})
 }

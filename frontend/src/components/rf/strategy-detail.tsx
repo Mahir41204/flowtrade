@@ -7,7 +7,19 @@ import { Section, Empty } from "@/components/rf/primitives";
 import { inr, pct, relTime, IST_TIME_ZONE } from "@/lib/format";
 import { describeCustomRule, isCustomRuleConfig } from "@/lib/rule-format";
 import { Button } from "@/components/ui/button";
-import { ShieldCheck, Clock, Target, AlertTriangle, PlayCircle } from "lucide-react";
+import { Textarea } from "@/components/ui/textarea";
+import { useFeatureFlag } from "@/lib/use-auth";
+import { FLAG_COMMUNITY_STRATEGIES } from "@/lib/feature-flags";
+import {
+  ShieldCheck,
+  Clock,
+  Target,
+  AlertTriangle,
+  PlayCircle,
+  Star,
+  Flag,
+  User,
+} from "lucide-react";
 import { toast } from "sonner";
 
 /**
@@ -18,6 +30,7 @@ import { toast } from "sonner";
 export function StrategyDetailBody({ strategyId }: { strategyId: string }) {
   const qc = useQueryClient();
   const [running, setRunning] = useState(false);
+  const canSeeCommunity = useFeatureFlag(FLAG_COMMUNITY_STRATEGIES);
 
   const { data: strategy, isLoading } = useQuery({
     queryKey: ["strategy", strategyId],
@@ -71,6 +84,15 @@ export function StrategyDetailBody({ strategyId }: { strategyId: string }) {
 
   return (
     <div className="space-y-6">
+      {canSeeCommunity && (
+        <CommunitySection
+          strategyId={strategyId}
+          authorName={strategy.author_name}
+          avgRating={strategy.avg_rating}
+          ratingCount={strategy.rating_count}
+          onRated={() => qc.invalidateQueries({ queryKey: ["strategy", strategyId] })}
+        />
+      )}
       {backtested ? (
         <div className="space-y-4">
           <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
@@ -289,6 +311,116 @@ function BacktestDetail({
           <PlayCircle className="mr-1.5 h-3.5 w-3.5" />
           {running ? "Running…" : "Re-run backtest"}
         </Button>
+      </div>
+    </Section>
+  );
+}
+
+// CommunitySection surfaces "who made this" (never a full legal name -- see
+// handlers.authorDisplayName's own doc comment for why the backend already
+// reduces it to "First L."), the aggregate star rating, a click-to-rate
+// widget, and a report flow. Only rendered when FLAG_COMMUNITY_STRATEGIES is
+// on (checked by the caller) -- the backend still enforces this
+// independently on the rate/report endpoints (requirePhase2Gate), this is
+// just what decides whether to offer the controls at all.
+function CommunitySection({
+  strategyId,
+  authorName,
+  avgRating,
+  ratingCount,
+  onRated,
+}: {
+  strategyId: string;
+  authorName?: string | null;
+  avgRating?: number | null;
+  ratingCount?: number;
+  onRated: () => void;
+}) {
+  const [rating, setRating] = useState(false);
+  const [reporting, setReporting] = useState(false);
+  const [reportOpen, setReportOpen] = useState(false);
+  const [reportReason, setReportReason] = useState("");
+
+  async function submitRating(stars: number) {
+    setRating(true);
+    try {
+      await strategiesApi.rate(strategyId, stars);
+      onRated();
+      toast.success(`Rated ${stars} star${stars === 1 ? "" : "s"}`);
+    } catch (err) {
+      toast.error(err instanceof ApiError ? err.message : "Failed to submit rating");
+    } finally {
+      setRating(false);
+    }
+  }
+
+  async function submitReport() {
+    if (!reportReason.trim()) return;
+    setReporting(true);
+    try {
+      await strategiesApi.report(strategyId, reportReason.trim());
+      toast.success("Report submitted -- an admin will review it");
+      setReportReason("");
+      setReportOpen(false);
+    } catch (err) {
+      toast.error(err instanceof ApiError ? err.message : "Failed to submit report");
+    } finally {
+      setReporting(false);
+    }
+  }
+
+  return (
+    <Section title="Community">
+      <div className="space-y-4 p-5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-4">
+            {authorName && (
+              <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                <User className="h-3.5 w-3.5" />
+                Created by {authorName}
+              </div>
+            )}
+            <div className="flex items-center gap-1.5">
+              {Array.from({ length: 5 }, (_, i) => i + 1).map((star) => (
+                <button
+                  key={star}
+                  type="button"
+                  aria-label={`Rate ${star} star${star === 1 ? "" : "s"}`}
+                  disabled={rating}
+                  onClick={() => submitRating(star)}
+                  className="disabled:opacity-50"
+                >
+                  <Star
+                    className={`h-4 w-4 ${
+                      avgRating && star <= Math.round(avgRating)
+                        ? "fill-warning text-warning"
+                        : "text-muted-foreground"
+                    }`}
+                  />
+                </button>
+              ))}
+              <span className="ml-1 text-xs text-muted-foreground">
+                {avgRating ? `${avgRating.toFixed(1)} (${ratingCount ?? 0})` : "No ratings yet"}
+              </span>
+            </div>
+          </div>
+          <Button variant="ghost" size="sm" onClick={() => setReportOpen((v) => !v)}>
+            <Flag className="mr-1.5 h-3.5 w-3.5" /> Report
+          </Button>
+        </div>
+        {reportOpen && (
+          <div className="space-y-2 rounded-md border border-dashed border-border p-3">
+            <Textarea
+              value={reportReason}
+              onChange={(e) => setReportReason(e.target.value)}
+              placeholder="What's wrong with this strategy? (spam, misleading claims, looks unsafe to deploy...)"
+              rows={3}
+            />
+            <Button size="sm" onClick={submitReport} disabled={reporting || !reportReason.trim()}>
+              {reporting ? "Submitting…" : "Submit report"}
+            </Button>
+          </div>
+        )}
       </div>
     </Section>
   );

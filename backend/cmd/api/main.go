@@ -74,6 +74,10 @@ func main() {
 		"\"Recommended for you\" marketplace section (internal/recommend) -- rule-based strategy suggestions scored off the user's own automations/favorites."); err != nil {
 		zap.L().Warn("failed to register feature flag", zap.String("key", featureflags.FlagAIRecommendations), zap.Error(err))
 	}
+	if err := featureflags.EnsureDefined(featureflags.FlagCommunityStrategies,
+		"Community strategies at scale -- creator attribution, star ratings, and user reporting/admin moderation for public user-authored strategies."); err != nil {
+		zap.L().Warn("failed to register feature flag", zap.String("key", featureflags.FlagCommunityStrategies), zap.Error(err))
+	}
 
 	// The NSE trading-holiday calendar is maintained by hand and will lapse
 	// (see internal/risk/holidays.go). Warn while there's still time to add

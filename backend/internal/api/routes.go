@@ -176,6 +176,14 @@ func SetupRoutes(r *gin.Engine) {
 			protected.POST("/strategies/favorites/toggle", strategyHandler.ToggleFavorite)
 			// Phase 2 -- "Recommended for you" (see internal/recommend).
 			protected.GET("/strategies/recommendations", strategyHandler.GetRecommendations)
+			// Phase 2 -- community strategies at scale (ratings + reporting;
+			// creator attribution/like counts already ride on GetPublic/
+			// GetById above with no extra route). ReportStrategy gets its own
+			// rate limit -- the one route here that lets a caller create
+			// arbitrary free text, same reasoning as /user/support above.
+			protected.POST("/strategies/:id/rate", strategyHandler.RateStrategy)
+			protected.POST("/strategies/:id/report",
+				middleware.RateLimit("strategy-report", 5, time.Hour), strategyHandler.ReportStrategy)
 
 			// Automations
 			automationHandler := &handlers.AutomationHandler{}
@@ -337,6 +345,12 @@ func SetupRoutes(r *gin.Engine) {
 				adminGroup.POST("/strategies/:id/sebi-registration", tradingOrHigher, adminHandler.FileSEBIRegistration)
 				adminGroup.POST("/sebi-registrations/:id/revoke", tradingOrHigher, adminHandler.RevokeSEBIRegistration)
 				adminGroup.PATCH("/strategies/:id/min-capital", platformAdminOnly, adminHandler.UpdateMinCapital)
+				// Community-strategy moderation queue -- viewing is
+				// read-only-safe (anyAdminScope); resolving (optionally
+				// unpublishing the reported strategy) is the same
+				// moderation-decision tier as user restrictions.
+				adminGroup.GET("/strategy-reports", anyAdminScope, adminHandler.ListStrategyReports)
+				adminGroup.POST("/strategy-reports/:id/resolve", tradingOrHigher, adminHandler.ResolveStrategyReport)
 				// Feature flags -- viewing is read-only-safe (anyAdminScope);
 				// toggling changes what every customer can reach, the same
 				// blast radius as a min-capital change (platformAdminOnly).

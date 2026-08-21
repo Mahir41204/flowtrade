@@ -402,13 +402,117 @@ alert.
   blue/green deploys, multi-AZ/multi-region HA/DR.
 - AI-assisted features (recommendations, anomaly detection) — always additive,
   never required for the platform to function (NFR-AI-001).
-- Marketplace ecosystem (community strategies at scale, revenue share),
-  white-label/developer platform.
+- Marketplace ecosystem: community strategies at scale — creator attribution
+  on public user-authored strategies (blends, `custom_rule_v1`), ratings/
+  reviews beyond the current like-count, and admin moderation/reporting for
+  user-submitted public strategies. **Revenue share and white-label/developer
+  platform are explicitly excluded from this bullet** (2026-08-21 product
+  decision): revenue share doesn't start until the company reaches roughly a
+  $1M valuation — strategy creators aren't paid before then, so no payout
+  ledger or payment-gateway-for-payouts work happens now — and white-label
+  has no defined scope yet (public API? full multi-tenant rebrand? unclear,
+  revisit once there's a real signal for what a partner would need). Neither
+  gets a spec or gets built until its trigger condition is actually met.
+- Also build here (moved out of the old "Phase 1.5" framing below, since none
+  of it needs real users to exist first): the real payment gateway + trial-cap
+  enforcement (7-day window, strategy-count cap, trade-count cap — see Phase
+  3's **Payment gateway**/**Access mechanic** bullets for the exact shape),
+  the objection-handling FAQ, the landing page messaging-wedge copy, and the
+  pricing design/gating logic (Founding Live tier). All of it is pure
+  engineering/copywriting, testable against synthetic accounts.
 - Regulatory/compliance tooling for specific confirmed jurisdictions; KYC vendor
   integration (Persona).
 
-**Acceptance test:** none defined yet — each stretch item gets its own spec once
-Phase 1 is live with real users.
+**Acceptance test:** each item above is built and tested against
+synthetic/internal data before Phase 3 begins — no Phase 2 item is gated on
+having real users first (per the 2026-08-21 product decision below).
+
+### Phase 3 — Growth & Real-User Validation
+**Goal:** go from zero real users to a validated base of paying customers, now
+that every planned feature (Phase 0–2, the full Ecosystem stretch list
+included) is already built and tested against synthetic data. This phase is
+deliberately LAST rather than interleaved with the build phases, per an
+explicit product decision (2026-08-21): finish building everything before
+ever facing a real customer, so no build-phase acceptance test is left
+waiting on real-world activity that hasn't happened yet. Adapted from an
+external growth-strategy writeup (video-transcript synthesis, drafted
+2026-08) to this codebase's actual state — the writeup's own Phase 0-3
+numbering is folded into this one phase, and its waitlist/early-access
+mechanic is replaced per an explicit product decision (2026-08-13) in favor
+of open signup + a time-boxed paper trial.
+
+The bullets below mix two kinds of work: pure engineering (payment gateway,
+trial caps, FAQ copy, messaging copy, pricing design — call these out
+explicitly as **already built in Phase 2**, don't rebuild them here) and
+things that literally cannot happen before a real launch (reaching actual
+people, actual referral usage, actual testimonials, actual revenue-share
+payouts to actual creators, an actual white-label partner) — kept together
+here because they're one continuous go-to-market motion, even though only
+the second kind is what makes this phase have to run last.
+
+- **ICP:** 22–35, salaried/self-employed, already trading manually on
+  Zerodha/Groww/Upstox — lost money to panic-selling or is tired of
+  unverified Telegram/Instagram "tip" channels; ₹5,000–₹50,000 in risk
+  capital; curious about automation, doesn't code.
+- **Access mechanic:** open registration, no waitlist gate — `EARLY_ACCESS_MODE`/
+  `waitlist_signups` (see §6/`config.go`) are not part of this phase's plan.
+  `Profile.Phone`/`Profile.Email` are already captured at signup and cover
+  the same lead-capture need a waitlist would have served. Paper trading is
+  the trial hook, but capped, not the full product given away for free — a
+  7-day window, a reduced strategy count, and a capped number of trades
+  (exact numbers TBD). Built in Phase 2 (see that phase's own bullet); this
+  phase is where the gate starts actually applying to real signups.
+- **Payment gateway:** real billing — built in Phase 2 (no Razorpay/Stripe/
+  subscription code existed anywhere in the backend before then); this phase
+  is where day-8 access starts actually being payment-gated for real users
+  hitting the trial caps, rather than another open trial.
+- **Messaging wedge:** the landing page's Trust section is currently
+  feature-led; for cold-traffic-facing copy, lead with one sharp pain point
+  ("stop panic-selling — let a rule decide, not your emotions") instead of
+  the full feature list. Copy written in Phase 2; shipped live here.
+- **Objection-handling FAQ:** static copy, not a call script — "Is this
+  legal?" (answerable now with the real `SEBIRegistration` filing-record
+  table + Cashfree KYC, stronger than "an admin attests it"), "Can I lose
+  money?", "What happens if the engine goes down?". Written in Phase 2;
+  shipped live here.
+- **First 10–30 users:** personal network + existing trading communities
+  (r/IndianStreetBets, r/DalalStreetTalks, Indian FinTwit, TradingView
+  India, algo-trading Telegram groups, Quora investing) — framed as a
+  feedback request, never a pitch. Walk each user through their first paper
+  trade personally; this rides on top of the existing static first-trade
+  guide (`welcome-guide.tsx`'s `FIRST_TRADE_STEPS`/`FIRST_TRADE_BRANCHES`),
+  not a rebuilt interactive tour — an interactive spotlight tour was already
+  built and explicitly reverted per prior feedback; don't redo it. Get
+  explicit permission to quote anyone who reports a good experience.
+- **Content:** short-form video, one concept per video, in the existing
+  doodle-animation channel style — the six marketplace strategy families
+  (`FAMILY_ORDER`/`FAMILY_BLURB` in `marketplace/index.tsx`) are a
+  ready-made topic list. "Build in public" posts showing the engine's real
+  internals — a rejected order with its reason attached, per-automation/
+  per-strategy P&L, Stop & Sell All — differentiated because almost nobody
+  in this space shows their engine's internals.
+- **Referral:** once a real user base exists, invite-a-friend gives both
+  sides priority/a benefit. No referral code exists yet.
+- **Social proof:** once 5–10 genuine user quotes exist, add them to the
+  landing page's Trust section (currently zero testimonials) as case
+  studies, not just feature bullets.
+- **Pricing:** the capped 7-day paper trial above IS the free tier — not an
+  indefinite "paper is always free" tier the way the original writeup
+  assumed. A discounted "Founding Live" tier capped to the first ~100–200
+  users stays gated behind confirmed Motilal Oswal Algo-ID/empanelment
+  status. Never AUM- or performance-based pricing — stays clear of SEBI's
+  stance against implied-return promises. Gating logic built in Phase 2.
+- **Revenue share / white-label:** deliberately NOT part of this phase either
+  — see Phase 2's marketplace-ecosystem bullet. Revenue share has its own
+  later trigger (~$1M valuation) that has nothing to do with having real
+  users yet; white-label has no defined scope at all yet. Both get their own
+  phase/spec later, whenever their actual trigger condition is met.
+
+**Acceptance test:** a real payment gateway gates access once a user hits the
+7-day/strategy-count/trade-count trial caps; 10+ real users have paper-traded
+at least one strategy after direct outreach (not ads); at least one piece of
+FlowTrade-specific short-form content is published; and the landing page's
+Trust section carries at least one real user quote.
 
 ---
 

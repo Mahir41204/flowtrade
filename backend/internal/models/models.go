@@ -331,6 +331,54 @@ type UserStrategy struct {
 	IsFavorite bool      `gorm:"default:true;not null" json:"is_favorite"`
 }
 
+// StrategyRating is one user's 1-5 star rating of a strategy -- deliberately
+// numeric-only, no free-text review body. A written-review field would open
+// a whole new user-generated content surface needing its own moderation
+// (profanity/spam filtering, admin review queue for the text itself) on top
+// of what StrategyReport below already adds; a star alone gets "ratings"
+// without that. Unique per (user, strategy) -- rating again overwrites the
+// previous value, the same upsert shape ToggleFavorite already uses for
+// UserStrategy above.
+type StrategyRating struct {
+	ID         uuid.UUID `gorm:"type:uuid;primaryKey;default:gen_random_uuid()" json:"id"`
+	UserID     uuid.UUID `gorm:"type:uuid;not null;uniqueIndex:idx_user_strategy_rating" json:"user_id"`
+	StrategyID uuid.UUID `gorm:"type:uuid;not null;uniqueIndex:idx_user_strategy_rating" json:"strategy_id"`
+	Stars      int       `gorm:"not null" json:"stars"`
+	CreatedAt  time.Time `gorm:"default:now();not null" json:"created_at"`
+	UpdatedAt  time.Time `gorm:"default:now();not null" json:"updated_at"`
+}
+
+// StrategyReport is one user's report of a public strategy (spam, misleading
+// claims, something that looks unsafe to deploy) -- modeled as an append/
+// resolve log the same way UserRestriction is: a report is never deleted or
+// silently edited, only ever resolved with a note attached (CLAUDE.md's
+// audit/explainability rules apply to moderation actions same as risk
+// decisions). ResolvedBy/ResolvedAt/ResolutionNote stay nil/empty for an
+// open report. There is deliberately no per-user rate limit column here --
+// see the handler's own rate limiting instead (matches SupportHandler's
+// precedent for a free-text user-submitted endpoint).
+type StrategyReport struct {
+	ID             uuid.UUID  `gorm:"type:uuid;primaryKey;default:gen_random_uuid()" json:"id"`
+	StrategyID     uuid.UUID  `gorm:"type:uuid;not null;index:idx_report_strategy_status" json:"strategy_id"`
+	ReporterUserID uuid.UUID  `gorm:"type:uuid;not null" json:"reporter_user_id"`
+	Reason         string     `gorm:"type:text;not null" json:"reason"`
+	Status         string     `gorm:"type:text;default:'open';not null;index:idx_report_strategy_status" json:"status"`
+	CreatedAt      time.Time  `gorm:"default:now();not null" json:"created_at"`
+	ResolvedBy     *uuid.UUID `gorm:"type:uuid" json:"resolved_by"`
+	ResolvedAt     *time.Time `json:"resolved_at"`
+	ResolutionNote string     `gorm:"type:text" json:"resolution_note"`
+	// Unpublished records whether resolving this report also flipped the
+	// strategy's IsPublic to false -- lets the admin UI show "resolved, and
+	// taken down" vs. "resolved, left up" without re-deriving it from the
+	// strategy's current (possibly since-changed-again) IsPublic value.
+	Unpublished bool `gorm:"not null;default:false" json:"unpublished"`
+}
+
+const (
+	StrategyReportStatusOpen     = "open"
+	StrategyReportStatusResolved = "resolved"
+)
+
 type BrokerConnection struct {
 	ID           uuid.UUID `gorm:"type:uuid;primaryKey;default:gen_random_uuid()" json:"id"`
 	UserID       uuid.UUID `gorm:"type:uuid;not null" json:"user_id"`
@@ -1132,5 +1180,7 @@ func Migrate(db *gorm.DB) error {
 		&RateLimitBucket{},
 		&RateLimitTokenBucket{},
 		&FeatureFlag{},
+		&StrategyRating{},
+		&StrategyReport{},
 	)
 }
