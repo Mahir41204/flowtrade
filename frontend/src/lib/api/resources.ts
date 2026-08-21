@@ -45,6 +45,7 @@ import type {
   AdminScopeSummary,
   AutomationPnL,
   StrategyPnL,
+  Recommendation,
 } from "./types";
 
 /** Safely parse a field the Go API sends as a raw JSON string (jsonb columns are typed `string` in Go). */
@@ -219,6 +220,14 @@ export const mfaApi = {
       method: "POST",
       body: { password },
     }),
+};
+
+/** Every known Phase 2 feature flag's current on/off state -- no admin
+ * scope required, see handlers.ListEnabledFeatureFlags. Distinct from
+ * adminApi.featureFlags() below, which returns the full admin-panel rows
+ * (description/updated_by included) and needs an admin token. */
+export const flagsApi = {
+  list: () => apiRequest<Record<string, boolean>>("/api/feature-flags"),
 };
 
 export const userApi = {
@@ -449,6 +458,10 @@ export const strategiesApi = {
       body: { strategyId },
     }),
 
+  recommendations: async () =>
+    (await apiRequest<Recommendation[]>("/api/strategies/recommendations")).map(
+      (r) => mapStrategy(r) as Recommendation,
+    ),
   runBacktest: (id: string) =>
     apiRequest<{ run: BacktestRun; windows: BacktestWindowResult[] }>(
       `/api/strategies/${id}/backtest`,

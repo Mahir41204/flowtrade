@@ -2,7 +2,8 @@ import { createFileRoute, useNavigate, Link } from "@tanstack/react-router";
 import { useMemo, useState } from "react";
 import { strategiesApi } from "@/lib/api/resources";
 import { ApiError } from "@/lib/api/http";
-import { useIsAdmin } from "@/lib/use-auth";
+import { useFeatureFlag } from "@/lib/use-auth";
+import { FLAG_CUSTOM_STRATEGY_BUILDER } from "@/lib/feature-flags";
 import {
   describeCustomRule,
   type CustomRuleDefinition,
@@ -291,7 +292,7 @@ function RuleGroupEditor({
 
 function BuildStrategy() {
   const navigate = useNavigate();
-  const isAdmin = useIsAdmin();
+  const canBuild = useFeatureFlag(FLAG_CUSTOM_STRATEGY_BUILDER);
 
   const [entry, setEntry] = useState<RuleGroup>({
     operator: "AND",
@@ -354,7 +355,7 @@ function BuildStrategy() {
     }
   }
 
-  if (!isAdmin) {
+  if (!canBuild) {
     return (
       <div className="mx-auto max-w-md p-10 text-center">
         <p className="text-lg font-medium">Not open yet</p>

@@ -326,6 +326,15 @@ export interface Strategy {
   like_count?: number;
 }
 
+/** One "Recommended for you" marketplace card -- everything a Strategy has,
+ * plus why it was picked. See internal/recommend.Recommendation. A
+ * personalized pick's reason names the shared trait (category, risk level,
+ * or holding period); a cold-start/fallback pick is always the literal
+ * "Popular with other FlowTrade users", never dressed up as personalized. */
+export interface Recommendation extends Strategy {
+  reason: string;
+}
+
 export interface UserStrategyFavorite {
   id: string;
   user_id: string;

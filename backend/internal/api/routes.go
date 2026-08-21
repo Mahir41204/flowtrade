@@ -87,6 +87,9 @@ func SetupRoutes(r *gin.Engine) {
 				scopes, _ := c.Get("scopes")
 				c.JSON(200, gin.H{"user_id": userID, "role": role, "admin_scopes": scopes})
 			})
+			// Every known flag's on/off state -- no admin scope required
+			// (unlike /admin/feature-flags), see handlers.ListEnabledFeatureFlags.
+			protected.GET("/feature-flags", handlers.ListEnabledFeatureFlags)
 
 			// Portfolios
 			portfolioHandler := &handlers.PortfolioHandler{}
@@ -171,6 +174,8 @@ func SetupRoutes(r *gin.Engine) {
 			protected.GET("/strategies/:id/backtests", backtestHandler.History)
 			protected.GET("/strategies/favorites", strategyHandler.GetUserFavorites)
 			protected.POST("/strategies/favorites/toggle", strategyHandler.ToggleFavorite)
+			// Phase 2 -- "Recommended for you" (see internal/recommend).
+			protected.GET("/strategies/recommendations", strategyHandler.GetRecommendations)
 
 			// Automations
 			automationHandler := &handlers.AutomationHandler{}

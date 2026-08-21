@@ -6,6 +6,7 @@ import (
 	"flowtrade/internal/engine"
 	"flowtrade/internal/featureflags"
 	"flowtrade/internal/models"
+	"flowtrade/internal/recommend"
 	"fmt"
 	"net/http"
 	"strings"
@@ -132,6 +133,26 @@ func (h *StrategyHandler) GetShadowStatus(c *gin.Context) {
 		"days_required":     shadowModeMinDays,
 		"eligible_for_live": everPaper && age >= shadowModeMinDays*24*time.Hour,
 	})
+}
+
+// GetRecommendations returns this user's "Recommended for you" marketplace
+// row -- see internal/recommend.ForUser for the actual scoring. A Phase 2
+// feature, gated the standard way (admin always sees it; everyone else
+// needs featureflags.FlagAIRecommendations on).
+func (h *StrategyHandler) GetRecommendations(c *gin.Context) {
+	if requirePhase2Gate(c, featureflags.FlagAIRecommendations) {
+		return
+	}
+	userID, _ := c.Get("user_id")
+	recs, err := recommend.ForUser(userID.(uuid.UUID))
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to compute recommendations"})
+		return
+	}
+	if recs == nil {
+		recs = []recommend.Recommendation{}
+	}
+	c.JSON(http.StatusOK, recs)
 }
 
 // GetMine returns every strategy this user authored -- including private

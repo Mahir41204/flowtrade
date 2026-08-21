@@ -26,6 +26,7 @@ import (
 // on spelling. Add one constant here per new Phase 2 feature.
 const (
 	FlagCustomStrategyBuilder = "phase2.custom_strategy_builder"
+	FlagAIRecommendations     = "phase2.ai_recommendations"
 )
 
 // cacheTTL bounds how stale a read can be after an admin flips a flag

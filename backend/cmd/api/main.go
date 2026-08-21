@@ -70,6 +70,10 @@ func main() {
 		"Rule-based custom strategy builder (marketplace/build.tsx) -- lets a user compose entry/exit rules from indicators instead of picking a seeded strategy."); err != nil {
 		zap.L().Warn("failed to register feature flag", zap.String("key", featureflags.FlagCustomStrategyBuilder), zap.Error(err))
 	}
+	if err := featureflags.EnsureDefined(featureflags.FlagAIRecommendations,
+		"\"Recommended for you\" marketplace section (internal/recommend) -- rule-based strategy suggestions scored off the user's own automations/favorites."); err != nil {
+		zap.L().Warn("failed to register feature flag", zap.String("key", featureflags.FlagAIRecommendations), zap.Error(err))
+	}
 
 	// The NSE trading-holiday calendar is maintained by hand and will lapse
 	// (see internal/risk/holidays.go). Warn while there's still time to add

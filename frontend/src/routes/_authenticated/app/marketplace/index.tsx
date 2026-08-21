@@ -2,12 +2,22 @@ import { createFileRoute, Link } from "@tanstack/react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
 import { strategiesApi } from "@/lib/api/resources";
-import { useAuthUser, useIsAdmin } from "@/lib/use-auth";
+import { useAuthUser, useFeatureFlag } from "@/lib/use-auth";
+import { FLAG_CUSTOM_STRATEGY_BUILDER, FLAG_AI_RECOMMENDATIONS } from "@/lib/feature-flags";
 import { PageBody, PageHeader, Section } from "@/components/rf/primitives";
 import { StrategyDetailBody } from "@/components/rf/strategy-detail";
 import { pct, inr } from "@/lib/format";
 import { Input } from "@/components/ui/input";
-import { Search, Heart, ArrowRight, Filter, Blend, GraduationCap, Wrench } from "lucide-react";
+import {
+  Search,
+  Heart,
+  ArrowRight,
+  Filter,
+  Blend,
+  GraduationCap,
+  Wrench,
+  Sparkles,
+} from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -83,11 +93,12 @@ type SortMode = (typeof SORTS)[number]["value"];
 
 function Marketplace() {
   const { user } = useAuthUser();
-  // Phase 2 feature, admin-only until the product owner opens it up to
-  // customers -- see requirePhase2AdminGate (backend/internal/api/
-  // handlers/bind.go), which is the actual enforcement; this just avoids
-  // offering a button that can only 403.
-  const isAdmin = useIsAdmin();
+  // Phase 2 features, gated by a live DB flag an admin can flip from the
+  // System tab without a redeploy -- see requirePhase2Gate (backend/
+  // internal/api/handlers/bind.go), which is the actual enforcement; this
+  // just avoids offering a control that can only 403.
+  const canBuild = useFeatureFlag(FLAG_CUSTOM_STRATEGY_BUILDER);
+  const canSeeRecommendations = useFeatureFlag(FLAG_AI_RECOMMENDATIONS);
   const qc = useQueryClient();
   const [q, setQ] = useState("");
   const [cat, setCat] = useState("All");
@@ -109,6 +120,11 @@ function Marketplace() {
     queryKey: ["my-strategies", user?.id],
     queryFn: () => strategiesApi.mine(),
     enabled: !!user,
+  });
+  const { data: recommendations } = useQuery({
+    queryKey: ["recommendations", user?.id],
+    queryFn: () => strategiesApi.recommendations(),
+    enabled: !!user && canSeeRecommendations,
   });
 
   const favIds = new Set((favs ?? []).filter((f) => f.is_favorite).map((f) => f.strategy_id));
@@ -166,7 +182,7 @@ function Marketplace() {
         subtitle="These are our recommended strategies, grouped by how each one reads the market -- each running on real market data."
         actions={
           <>
-            {isAdmin && (
+            {canBuild && (
               <Link to="/app/marketplace/build">
                 <Button variant="outline" size="sm">
                   <Wrench className="mr-1.5 h-3.5 w-3.5" /> Build your own
@@ -182,6 +198,43 @@ function Marketplace() {
         }
       />
       <PageBody>
+        {canSeeRecommendations && recommendations && recommendations.length > 0 && (
+          <Section
+            title="Recommended for you"
+            subtitle="Scored off what you already run and favorite -- not a ranking of the whole marketplace."
+          >
+            <div className="grid gap-3 p-4 sm:grid-cols-2 lg:grid-cols-3">
+              {recommendations.map((s) => (
+                <div
+                  key={s.id}
+                  className="flex flex-col rounded-lg border border-border bg-card p-4"
+                >
+                  <div className="flex items-center gap-1.5 text-[10px] uppercase tracking-widest text-muted-foreground">
+                    <Sparkles className="h-3 w-3 text-primary" /> {s.reason}
+                  </div>
+                  <h4 className="mt-1.5 text-sm font-medium">{s.name}</h4>
+                  <p className="mt-1 line-clamp-2 text-xs text-muted-foreground">{s.description}</p>
+                  <div className="mt-3 flex gap-2">
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      className="flex-1"
+                      onClick={() => setDetailId(s.id)}
+                    >
+                      Details
+                    </Button>
+                    <Link to="/app/deploy/$id" params={{ id: s.id }} className="flex-1">
+                      <Button size="sm" className="w-full gradient-primary text-primary-foreground">
+                        Deploy
+                      </Button>
+                    </Link>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </Section>
+        )}
+
         {beginnerStrategies.length > 0 && !beginnerOnly && !q && cat === "All" && (
           <Section
             title="New to trading? Start here"
