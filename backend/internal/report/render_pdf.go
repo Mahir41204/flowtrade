@@ -150,9 +150,27 @@ func pdfINR(v float64) string {
 	return "Rs." + s
 }
 
+// heroStatsHeight is the real vertical space a heroStats block occupies (a
+// label row plus a value row) before the trailing gap SetXY leaves for the
+// next section -- see heroStats' own comment on why this is checked
+// up front rather than left to SetAutoPageBreak.
+const heroStatsHeight = 16.0
+
 // heroStats draws up to three labeled figures side by side -- the PDF
-// equivalent of RenderHTML's ".hero .card" row.
+// equivalent of RenderHTML's ".hero .card" row. Positions every column with
+// absolute SetXY calls, which SetAutoPageBreak cannot account for: if a
+// label/value CellFormat crossed the bottom margin mid-loop, fpdf would
+// insert a page break between columns, scattering them across two pages,
+// and the unconditional SetXY(15, y+16) below (using the OLD page's y) would
+// then place the next section's heading at that same stale offset on the
+// NEW page -- on top of whatever this block just drew there. Checking the
+// block's own height against the bottom margin before drawing anything, the
+// same way table() already does per-row, keeps every column together on one
+// page and keeps the cursor honest for whatever comes next.
 func heroStats(pdf *fpdf.Fpdf, stats [][2]string) {
+	if pdf.GetY()+heroStatsHeight > pageBottomLimit {
+		pdf.AddPage()
+	}
 	colWidth := 180.0 / float64(len(stats))
 	y := pdf.GetY()
 	for i, s := range stats {
@@ -166,7 +184,7 @@ func heroStats(pdf *fpdf.Fpdf, stats [][2]string) {
 		pdf.SetTextColor(0, 0, 0)
 		pdf.CellFormat(colWidth-4, 7, s[1], "", 2, "L", false, 0, "")
 	}
-	pdf.SetXY(15, y+16)
+	pdf.SetXY(15, y+heroStatsHeight)
 }
 
 func sectionHeader(pdf *fpdf.Fpdf, title string) {

@@ -158,3 +158,59 @@ func TestGenerateIgnoresDepositOutsidePeriod(t *testing.T) {
 		t.Errorf("NetPnL = %v, want 0 (equity didn't move this period, and the old deposit is out of range)", got)
 	}
 }
+
+// TestGenerateExcludesLiveSimPortfolio is the regression test for stale
+// "live_sim" data leaking into reports. live_sim was removed as a mode (see
+// automation.go's validAutomationModes doc comment) but existing
+// Portfolio/Trade rows from accounts that used it before the removal were
+// never deleted -- Generate's portfolios query used to have no mode filter
+// at all, so any such account would still get a "live_sim account" section,
+// forever, in every report it generates. Only "paper" and "live" (see
+// reportableModes) should ever appear.
+func TestGenerateExcludesLiveSimPortfolio(t *testing.T) {
+	db := requireTestDB(t)
+	userID := seedUser(t, db)
+
+	from := time.Date(2026, 8, 10, 0, 0, 0, 0, time.UTC)
+	to := from.Add(24 * time.Hour)
+
+	paper := models.Portfolio{ID: uuid.New(), UserID: userID, Mode: "paper", Cash: 100000}
+	if err := db.Create(&paper).Error; err != nil {
+		t.Fatalf("failed to seed paper portfolio: %v", err)
+	}
+	t.Cleanup(func() { db.Unscoped().Delete(&models.Portfolio{}, "id = ?", paper.ID) })
+
+	// A leftover live_sim portfolio + trade, exactly the shape an account
+	// that used the mode before its removal would still have sitting in
+	// the DB -- nothing ever deleted these rows, only the code paths that
+	// created new ones.
+	liveSim := models.Portfolio{ID: uuid.New(), UserID: userID, Mode: "live_sim", Cash: 50000}
+	if err := db.Create(&liveSim).Error; err != nil {
+		t.Fatalf("failed to seed live_sim portfolio: %v", err)
+	}
+	t.Cleanup(func() { db.Unscoped().Delete(&models.Portfolio{}, "id = ?", liveSim.ID) })
+
+	liveSimTrade := models.Trade{
+		ID: uuid.New(), UserID: userID, Mode: "live_sim", Symbol: "RELIANCE", Side: "sell",
+		Qty: 10, Price: 1300, PnL: 500, ExecutedAt: from.Add(2 * time.Hour),
+	}
+	if err := db.Create(&liveSimTrade).Error; err != nil {
+		t.Fatalf("failed to seed live_sim trade: %v", err)
+	}
+	t.Cleanup(func() { db.Unscoped().Delete(&models.Trade{}, "id = ?", liveSimTrade.ID) })
+
+	data := Generate(userID, "daily", from, to)
+
+	if len(data.Modes) != 1 {
+		t.Fatalf("len(data.Modes) = %d, want 1 (live_sim must not appear)", len(data.Modes))
+	}
+	if data.Modes[0].Mode != "paper" {
+		t.Errorf("data.Modes[0].Mode = %q, want %q", data.Modes[0].Mode, "paper")
+	}
+	if data.TotalTrades != 0 {
+		t.Errorf("TotalTrades = %d, want 0 -- the live_sim trade must not be counted", data.TotalTrades)
+	}
+	if data.TotalPnL != 0 {
+		t.Errorf("TotalPnL = %v, want 0 -- the live_sim trade's PnL must not be counted", data.TotalPnL)
+	}
+}

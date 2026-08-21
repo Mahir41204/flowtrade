@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/go-pdf/fpdf"
 )
 
 func TestRenderPDFEmptyData(t *testing.T) {
@@ -145,5 +147,36 @@ func TestRenderPDFWrapsLongTextInsteadOfDroppingIt(t *testing.T) {
 	}
 	if !bytes.HasPrefix(pdf, []byte("%PDF-")) {
 		t.Fatal("RenderPDF() output doesn't start with the PDF magic header")
+	}
+}
+
+// TestHeroStatsDoesNotOverflowPageNearBottomMargin is the regression test
+// for overlapping report sections: heroStats used to position its columns
+// with absolute SetXY calls and no check for whether the block actually fit
+// above the bottom margin. SetAutoPageBreak could fire mid-loop (between
+// columns), and the unconditional trailing SetXY(15, y+16) used the OLD
+// page's y regardless -- placing the next section's heading on top of
+// whatever heroStats had just drawn on the new page. table() already
+// guards its own rows against this; heroStats needed the same guard.
+func TestHeroStatsDoesNotOverflowPageNearBottomMargin(t *testing.T) {
+	pdf := fpdf.New("P", "mm", "A4", "")
+	pdf.SetMargins(15, 15, 15)
+	pdf.SetAutoPageBreak(true, 18)
+	pdf.AddPage()
+
+	// Close enough to the bottom margin that the block's ~12mm of real
+	// content (5mm label row + 7mm value row) would have crossed
+	// pageBottomLimit under the old code once drawing was already underway.
+	pdf.SetXY(15, 270)
+
+	heroStats(pdf, [][2]string{
+		{"Total trades", "12"}, {"Net P&L", "Rs.500.00"}, {"Win rate", "50.00%"},
+	})
+
+	if y := pdf.GetY(); y > pageBottomLimit {
+		t.Errorf("after heroStats() cursor Y = %.1f, want <= %d -- next section would overlap the page break", y, pageBottomLimit)
+	}
+	if pdf.PageNo() != 2 {
+		t.Errorf("PageNo() = %d, want 2 -- the whole block should move to a fresh page together, not split by a mid-block auto page break", pdf.PageNo())
 	}
 }

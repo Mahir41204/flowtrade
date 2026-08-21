@@ -106,6 +106,17 @@ type Data struct {
 // read as IST calendar days since that's the market this app is for.
 var ist = time.FixedZone("IST", 5*3600+30*60)
 
+// reportableModes are the only book modes a report ever surfaces --
+// mirrors automation.go's validAutomationModes and portfolio.go's
+// depositableModes. "live_sim" was removed as a mode (see automation.go's
+// doc comment on validAutomationModes), but that only stopped NEW live_sim
+// Portfolio/Trade rows from being created -- it never deleted whatever
+// already existed for an account that used it before the removal. Without
+// this filter, Generate's unscoped "every portfolio this user has" query
+// below would still surface that stale live_sim section in every report a
+// once-live_sim account ever generates, forever.
+var reportableModes = []string{"paper", "live"}
+
 // Generate builds a report for [from, to) -- from is exclusive-ish in
 // practice (period boundaries come from the scheduler's Last*ReportAt), to
 // is normally "now". userID's email and every mode they have a portfolio
@@ -126,7 +137,7 @@ func Generate(userID uuid.UUID, cadence string, from, to time.Time) Data {
 	}
 
 	var portfolios []models.Portfolio
-	database.DB.Where("user_id = ?", userID).Find(&portfolios)
+	database.DB.Where("user_id = ? AND mode IN ?", userID, reportableModes).Find(&portfolios)
 
 	var allTrades []models.Trade
 	database.DB.Where("user_id = ? AND executed_at >= ? AND executed_at < ?", userID, from, to).
