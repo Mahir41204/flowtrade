@@ -120,9 +120,7 @@ function Automations() {
           result.automations.map((a) => a.error).filter((e): e is string => !!e),
         );
         const detail =
-          reasons.size === 1
-            ? Array.from(reasons)[0]
-            : "see each automation below for why";
+          reasons.size === 1 ? Array.from(reasons)[0] : "see each automation below for why";
         toast.warning(
           `Stopped ${result.stopped} automation(s), sold ${result.positions_closed} position(s) — ${result.errors} need your attention: ${detail}`,
           { duration: 12_000 },
@@ -313,7 +311,7 @@ function Automations() {
                         {(a.status === "paused" || a.status === "suspended") && (
                           <Button
                             size="sm"
-                            variant="outline"
+                            variant={a.status === "suspended" ? "default" : "outline"}
                             disabled={busy}
                             onClick={() => updateStatus(a, "running")}
                           >
@@ -547,9 +545,8 @@ function Automations() {
             {confirmStop.mode !== "live" && !marketOpen && (
               <p className="mt-3 flex items-center gap-1.5 rounded-md border border-warning/30 bg-warning/5 p-2 text-xs text-warning">
                 <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
-                Market's closed right now -- it'll stop, but "close positions" can't fill at a
-                real price outside a session, so anything still open will stay open until the
-                next one.
+                Market's closed right now -- it'll stop, but "close positions" can't fill at a real
+                price outside a session, so anything still open will stay open until the next one.
               </p>
             )}
             <div className="mt-5 flex flex-wrap justify-end gap-2">
@@ -639,7 +636,9 @@ function Automations() {
               <Button
                 size="sm"
                 className="gradient-primary text-primary-foreground"
-                disabled={selling || sellQty <= 0 || sellQty > sellTarget.position.qty || !marketOpen}
+                disabled={
+                  selling || sellQty <= 0 || sellQty > sellTarget.position.qty || !marketOpen
+                }
                 onClick={confirmSell}
               >
                 <Coins className="mr-1 h-3.5 w-3.5" />
@@ -676,9 +675,9 @@ function Automations() {
             {!marketOpen && (
               <p className="mt-2 flex items-center gap-1.5 rounded-md border border-warning/30 bg-warning/5 p-2 text-xs text-warning">
                 <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
-                Market's closed right now, so paper positions can't be sold at a real price
-                either -- every automation will still stop, but nothing will actually be sold
-                until the next session.
+                Market's closed right now, so paper positions can't be sold at a real price either
+                -- every automation will still stop, but nothing will actually be sold until the
+                next session.
               </p>
             )}
             <div className="mt-4">

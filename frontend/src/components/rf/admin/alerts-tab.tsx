@@ -4,7 +4,7 @@ import { adminApi } from "@/lib/api/resources";
 import { ApiError } from "@/lib/api/http";
 import { Button } from "@/components/ui/button";
 import { relTime } from "@/lib/format";
-import { Bell, BellOff, RefreshCw } from "lucide-react";
+import { Bell, BellOff } from "lucide-react";
 import { toast } from "sonner";
 import type { OpenPromptDialog } from "@/components/rf/admin/prompt-dialog";
 
@@ -25,19 +25,6 @@ export function AlertsTab({
     enabled: isAdmin,
     refetchInterval: 30_000,
   });
-
-  const [recomputingBacktests, setRecomputingBacktests] = useState(false);
-  async function recomputeBacktests() {
-    setRecomputingBacktests(true);
-    try {
-      const res = await adminApi.recomputeBacktests();
-      toast.success(res.message);
-    } catch (err) {
-      toast.error(err instanceof ApiError ? err.message : "Failed to start backtest sweep");
-    } finally {
-      setRecomputingBacktests(false);
-    }
-  }
 
   async function raiseTestAlert() {
     try {
@@ -86,14 +73,6 @@ export function AlertsTab({
           </Button>
         </div>
         <div className="flex gap-2">
-          <Button
-            size="sm"
-            variant="outline"
-            disabled={recomputingBacktests || !canTradingOps}
-            onClick={recomputeBacktests}
-          >
-            <RefreshCw className="mr-1 h-3.5 w-3.5" /> Recompute all backtests
-          </Button>
           <Button size="sm" variant="outline" disabled={!canTradingOps} onClick={raiseTestAlert}>
             <Bell className="mr-1 h-3.5 w-3.5" /> Raise test alert
           </Button>

@@ -33,11 +33,13 @@ function AuthPage() {
   const [mfaCode, setMfaCode] = useState("");
   const [loading, setLoading] = useState(false);
   const [step, setStep] = useState<Step>({ kind: "form" });
+  const [formError, setFormError] = useState("");
   const navigate = useNavigate();
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
     setLoading(true);
+    setFormError("");
     try {
       if (mode === "signup") {
         const res = await authApi.register(email, password, phone, name || email.split("@")[0]);
@@ -64,7 +66,7 @@ function AuthPage() {
           action: { label: "Sign in instead", onClick: () => setMode("signin") },
         });
       } else {
-        toast.error(err instanceof ApiError ? err.message : "Something went wrong");
+        setFormError(err instanceof ApiError ? err.message : "Something went wrong");
       }
     } finally {
       setLoading(false);
@@ -282,6 +284,7 @@ function AuthPage() {
                     placeholder="At least 8 characters"
                   />
                 </div>
+                {formError && <p className="text-sm text-destructive">{formError}</p>}
                 <Button
                   type="submit"
                   disabled={loading}
@@ -313,7 +316,10 @@ function AuthPage() {
               <p className="mt-6 text-center text-sm text-muted-foreground">
                 {mode === "signin" ? "No account yet?" : "Already have one?"}{" "}
                 <button
-                  onClick={() => setMode(mode === "signin" ? "signup" : "signin")}
+                  onClick={() => {
+                    setFormError("");
+                    setMode(mode === "signin" ? "signup" : "signin");
+                  }}
                   className="text-primary hover:underline"
                 >
                   {mode === "signin" ? "Create one" : "Sign in"}

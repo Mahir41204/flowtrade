@@ -103,7 +103,10 @@ function MFASection({ enabled, isAdmin }: { enabled: boolean; isAdmin: boolean }
                 </p>
               </div>
               {enabled ? (
-                <Button variant="outline" onClick={() => setStep({ kind: "disabling", password: "" })}>
+                <Button
+                  variant="outline"
+                  onClick={() => setStep({ kind: "disabling", password: "" })}
+                >
                   Disable
                 </Button>
               ) : (
@@ -118,8 +121,8 @@ function MFASection({ enabled, isAdmin }: { enabled: boolean; isAdmin: boolean }
         {step.kind === "enrolling" && (
           <form onSubmit={confirmEnroll} className="space-y-3">
             <p className="text-muted-foreground">
-              Add this key to your authenticator app (Google Authenticator, 1Password, Authy…),
-              then enter the 6-digit code it shows.
+              Add this key to your authenticator app (Google Authenticator, 1Password, Authy…), then
+              enter the 6-digit code it shows.
             </p>
             <div className="rounded-md border border-border bg-surface p-3 font-mono text-xs break-all">
               {step.secret}
@@ -489,24 +492,6 @@ function Settings() {
               </Button>
             </div>
           </Section>
-          <Section title="Appearance" subtitle="Applies immediately, remembered on this device.">
-            <div className="p-5">
-              <div className="flex items-center gap-1.5 rounded-md border border-border bg-surface p-0.5 text-sm w-fit">
-                <button
-                  onClick={() => setTheme("dark")}
-                  className={`flex items-center gap-2 rounded px-4 py-2 font-medium transition-colors ${theme === "dark" ? "bg-primary/10 text-primary" : "text-muted-foreground hover:text-foreground"}`}
-                >
-                  <Moon className="h-4 w-4" /> Dark
-                </button>
-                <button
-                  onClick={() => setTheme("light")}
-                  className={`flex items-center gap-2 rounded px-4 py-2 font-medium transition-colors ${theme === "light" ? "bg-primary/10 text-primary" : "text-muted-foreground hover:text-foreground"}`}
-                >
-                  <Sun className="h-4 w-4" /> Light
-                </button>
-              </div>
-            </div>
-          </Section>
           <Section title="KYC">
             <div className="space-y-4 p-5 text-sm">
               <p className="text-muted-foreground">
@@ -625,6 +610,28 @@ function Settings() {
               </div>
             </Section>
           )}
+          <Section
+            title="Appearance"
+            subtitle="Applies immediately, remembered on this device."
+            className="lg:col-span-2"
+          >
+            <div className="p-5">
+              <div className="flex items-center gap-1.5 rounded-md border border-border bg-surface p-0.5 text-sm w-fit">
+                <button
+                  onClick={() => setTheme("dark")}
+                  className={`flex items-center gap-2 rounded px-4 py-2 font-medium transition-colors ${theme === "dark" ? "bg-primary/10 text-primary" : "text-muted-foreground hover:text-foreground"}`}
+                >
+                  <Moon className="h-4 w-4" /> Dark
+                </button>
+                <button
+                  onClick={() => setTheme("light")}
+                  className={`flex items-center gap-2 rounded px-4 py-2 font-medium transition-colors ${theme === "light" ? "bg-primary/10 text-primary" : "text-muted-foreground hover:text-foreground"}`}
+                >
+                  <Sun className="h-4 w-4" /> Light
+                </button>
+              </div>
+            </div>
+          </Section>
           <MFASection enabled={!!user?.mfa_enabled} isAdmin={isAdmin} />
           <Section title="Alerts" className="lg:col-span-2">
             <div className="grid gap-6 p-5 sm:grid-cols-2">
@@ -634,8 +641,8 @@ function Settings() {
                     <p className="text-sm font-medium">Email</p>
                     <p className="text-xs text-muted-foreground">
                       KYC decisions and your reports below -- kept deliberately short so your inbox
-                      isn't a copy of the notification bell. Everything still shows up there
-                      (and via webhook, if that's on) regardless of this setting.
+                      isn't a copy of the notification bell. Everything still shows up there (and
+                      via webhook, if that's on) regardless of this setting.
                     </p>
                   </div>
                   <Switch checked={emailEnabled} onCheckedChange={setEmailEnabled} />

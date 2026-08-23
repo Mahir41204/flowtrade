@@ -30,11 +30,15 @@ const stagger = {
   show: { transition: { staggerChildren: 0.09 } },
 };
 
+// Order matches the actual on-page section order (how -> engine -> strategies
+// -> trust) -- this is the only table of contents a visitor gets before
+// clicking, so it needs to tell the truth about what comes first.
 const NAV_LINKS = [
   { href: "#how", label: "How it works" },
-  { href: "#strategies", label: "Strategies" },
   { href: "#engine", label: "Engine" },
+  { href: "#strategies", label: "Strategies" },
   { href: "#trust", label: "Why us" },
+  { href: "/faq", label: "FAQ" },
 ];
 
 function Landing() {
@@ -51,11 +55,17 @@ function Landing() {
             <span className="text-lg font-semibold tracking-tight">FlowTrade</span>
           </Link>
           <nav className="hidden items-center gap-8 text-sm text-muted-foreground md:flex">
-            {NAV_LINKS.map((l) => (
-              <a key={l.href} href={l.href} className="hover:text-foreground">
-                {l.label}
-              </a>
-            ))}
+            {NAV_LINKS.map((l) =>
+              l.href.startsWith("/") ? (
+                <Link key={l.href} to={l.href} className="hover:text-foreground">
+                  {l.label}
+                </Link>
+              ) : (
+                <a key={l.href} href={l.href} className="hover:text-foreground">
+                  {l.label}
+                </a>
+              ),
+            )}
           </nav>
           <div className="flex items-center gap-2">
             <Link
@@ -91,17 +101,32 @@ function Landing() {
               className="overflow-hidden border-t border-border/50 md:hidden"
             >
               <div className="flex flex-col px-6 py-3 text-sm text-muted-foreground">
-                {NAV_LINKS.map((l) => (
-                  <a
-                    key={l.href}
-                    href={l.href}
-                    onClick={() => setNavOpen(false)}
-                    className="border-b border-border/50 py-3 last:border-none hover:text-foreground"
-                  >
-                    {l.label}
-                  </a>
-                ))}
-                <Link to="/auth" onClick={() => setNavOpen(false)} className="py-3 hover:text-foreground">
+                {NAV_LINKS.map((l) =>
+                  l.href.startsWith("/") ? (
+                    <Link
+                      key={l.href}
+                      to={l.href}
+                      onClick={() => setNavOpen(false)}
+                      className="border-b border-border/50 py-3 last:border-none hover:text-foreground"
+                    >
+                      {l.label}
+                    </Link>
+                  ) : (
+                    <a
+                      key={l.href}
+                      href={l.href}
+                      onClick={() => setNavOpen(false)}
+                      className="border-b border-border/50 py-3 last:border-none hover:text-foreground"
+                    >
+                      {l.label}
+                    </a>
+                  ),
+                )}
+                <Link
+                  to="/auth"
+                  onClick={() => setNavOpen(false)}
+                  className="py-3 hover:text-foreground"
+                >
                   Sign in
                 </Link>
               </div>
@@ -209,7 +234,11 @@ function Landing() {
                 {[
                   { label: "Portfolio value", value: "₹0", change: "New account" },
                   { label: "Active strategies", value: "0", change: "Deploy your first one" },
-                  { label: "Risk controls", value: "Armed", change: "Kill switch on every account" },
+                  {
+                    label: "Risk controls",
+                    value: "Armed",
+                    change: "Kill switch on every account",
+                  },
                 ].map((s) => (
                   <div key={s.label} className="flex-1 p-5">
                     <p className="text-[10px] uppercase tracking-widest text-muted-foreground">
@@ -264,7 +293,11 @@ function Landing() {
                   body: "Every trade comes with the exact rule that fired and the market context.",
                 },
               ].map((f, i) => (
-                <motion.div key={f.title} variants={fadeUp} className="relative flex flex-col gap-4">
+                <motion.div
+                  key={f.title}
+                  variants={fadeUp}
+                  className="relative flex flex-col gap-4"
+                >
                   <div className="relative z-10 grid h-10 w-10 shrink-0 place-items-center rounded-full border border-border-strong bg-background text-sm font-semibold text-primary">
                     {i + 1}
                   </div>
@@ -445,8 +478,8 @@ function Landing() {
             transition={{ duration: 0.5 }}
             className="mx-auto mb-12 max-w-3xl text-balance text-center text-2xl font-medium leading-snug tracking-tight text-foreground md:text-3xl"
           >
-            "Every order — automated or placed by hand — passes through a server-side risk
-            engine before it can reach a broker."
+            "Every order — automated or placed by hand — passes through a server-side risk engine
+            before it can reach a broker."
           </motion.blockquote>
 
           <div className="rounded-2xl border border-border-strong bg-background/40 p-2 md:p-3">
@@ -468,7 +501,10 @@ function Landing() {
                   body: "Every trade has an explanation panel: rule triggered, market context, risk decision.",
                 },
               ].map((f) => (
-                <div key={f.title} className="group p-6 transition-colors duration-200 hover:bg-surface/60 md:p-8">
+                <div
+                  key={f.title}
+                  className="group p-6 transition-colors duration-200 hover:bg-surface/60 md:p-8"
+                >
                   <div className="mb-4 grid h-11 w-11 place-items-center rounded-full bg-primary/10 text-primary transition-transform duration-200 motion-safe:group-hover:scale-110">
                     <f.icon className="h-5 w-5" />
                   </div>
@@ -511,6 +547,9 @@ function Landing() {
             <span>© 2026 FlowTrade · Simulated MVP</span>
           </div>
           <nav className="flex items-center gap-4">
+            <Link to="/faq" className="hover:text-foreground">
+              FAQ
+            </Link>
             <Link to="/legal/terms" className="hover:text-foreground">
               Terms
             </Link>

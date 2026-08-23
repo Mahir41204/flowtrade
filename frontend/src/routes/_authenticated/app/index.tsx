@@ -457,6 +457,16 @@ function Dashboard() {
             >
               {theme === "dark" ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
             </Button>
+            <Button
+              variant="outline"
+              size="icon"
+              className="h-8 w-8 shrink-0"
+              onClick={signOut}
+              aria-label="Sign out"
+              title="Sign out"
+            >
+              <LogOut className="h-4 w-4" />
+            </Button>
             {/* Live cash comes from the connected broker, never a deposit
                 here (see ledger.Deposit) -- nothing to click for that mode. */}
             {!isLive && (
@@ -475,16 +485,6 @@ function Dashboard() {
             >
               Deploy strategy <ArrowRight className="h-4 w-4" />
             </Link>
-            <Button
-              variant="outline"
-              size="icon"
-              className="h-8 w-8 shrink-0"
-              onClick={signOut}
-              aria-label="Sign out"
-              title="Sign out"
-            >
-              <LogOut className="h-4 w-4" />
-            </Button>
           </>
         }
       />
@@ -541,7 +541,9 @@ function Dashboard() {
             </p>
           </div>
         )}
-        <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-4">
+        <div
+          className={cn("grid gap-4 md:grid-cols-2", isLive ? "lg:grid-cols-5" : "lg:grid-cols-4")}
+        >
           <StatCard
             label="Portfolio value"
             loading={isLive ? live.isLoading : portfolios.isLoading || positions.isLoading}
@@ -789,9 +791,7 @@ function Dashboard() {
                         </span>
                       )}
                     </div>
-                    <p className="num mt-1 text-lg font-semibold">
-                      {q ? price(q.price) : "—"}
-                    </p>
+                    <p className="num mt-1 text-lg font-semibold">{q ? price(q.price) : "—"}</p>
                     {q && (
                       <p
                         className={`num text-xs ${q.change_percent >= 0 ? "text-success" : "text-destructive"}`}
@@ -829,8 +829,7 @@ function Dashboard() {
                       <div>
                         <p className="text-sm font-medium">{a.strategies?.name}</p>
                         <p className="text-xs text-muted-foreground">
-                          {a.strategies?.category} ·{" "}
-                          {a.mode === "paper" ? "Paper" : "Live"} ·{" "}
+                          {a.strategies?.category} · {a.mode === "paper" ? "Paper" : "Live"} ·{" "}
                           {inr(Number(a.capital))}
                         </p>
                       </div>

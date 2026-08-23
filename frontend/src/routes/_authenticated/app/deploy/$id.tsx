@@ -14,7 +14,7 @@ import { PageBody, PageHeader, Section } from "@/components/rf/primitives";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { inr } from "@/lib/format";
+import { inr, pct } from "@/lib/format";
 import { toast } from "sonner";
 import { SIMULATED_BROKERS } from "@/lib/providers/broker/simulated";
 import { Rocket, ShieldCheck, AlertTriangle } from "lucide-react";
@@ -209,6 +209,13 @@ function Deploy() {
       <PageHeader
         title={`Deploy · ${strategy.name}`}
         subtitle="Configure capital, execution mode, and risk limits."
+        actions={
+          <Link to="/app/marketplace">
+            <Button variant="outline" size="sm">
+              Back
+            </Button>
+          </Link>
+        }
       />
       <PageBody>
         <div className="grid gap-6 lg:grid-cols-3">
@@ -619,6 +626,15 @@ function Deploy() {
                 <div className="flex justify-between">
                   <span className="text-muted-foreground">Strategy</span>
                   <span>{strategy.name}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-muted-foreground">Strategy risk</span>
+                  <span className="capitalize">
+                    {strategy.risk_level}
+                    {strategy.stats.max_dd != null
+                      ? ` · ${pct(strategy.stats.max_dd, 1, false)} max DD`
+                      : ""}
+                  </span>
                 </div>
                 <div className="flex justify-between">
                   <span className="text-muted-foreground">Mode</span>

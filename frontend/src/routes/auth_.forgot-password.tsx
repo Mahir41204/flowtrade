@@ -6,7 +6,6 @@ import { ApiError } from "@/lib/api/http";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { toast } from "sonner";
 
 // Trailing underscore opts out of nesting under auth.tsx -- see
 // auth_.verify-email.tsx's comment.
@@ -18,17 +17,19 @@ function ForgotPasswordPage() {
   const [email, setEmail] = useState("");
   const [loading, setLoading] = useState(false);
   const [sent, setSent] = useState<{ devLink?: string } | null>(null);
+  const [error, setError] = useState("");
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
     setLoading(true);
+    setError("");
     try {
       const res = await authApi.forgotPassword(email);
       // Deliberately shown regardless of whether the address is registered
       // -- see backend AuthHandler.ForgotPassword's doc comment.
       setSent({ devLink: res.dev_link });
     } catch (err) {
-      toast.error(err instanceof ApiError ? err.message : "Something went wrong");
+      setError(err instanceof ApiError ? err.message : "Something went wrong");
     } finally {
       setLoading(false);
     }
@@ -51,8 +52,8 @@ function ForgotPasswordPage() {
             </div>
             <h1 className="text-2xl font-semibold tracking-tight">Check your email</h1>
             <p className="text-sm text-muted-foreground">
-              If that address has an account, we've sent a link to reset the password. It expires
-              in an hour.
+              If that address has an account, we've sent a link to reset the password. It expires in
+              an hour.
             </p>
             {sent.devLink && (
               <Button asChild variant="outline" size="sm" className="w-full">
@@ -64,7 +65,11 @@ function ForgotPasswordPage() {
                 </Link>
               </Button>
             )}
-            <Link to="/auth" search={{ mode: "signin" }} className="text-sm text-primary hover:underline">
+            <Link
+              to="/auth"
+              search={{ mode: "signin" }}
+              className="text-sm text-primary hover:underline"
+            >
               Back to sign in
             </Link>
           </div>
@@ -88,6 +93,7 @@ function ForgotPasswordPage() {
                   placeholder="you@example.com"
                 />
               </div>
+              {error && <p className="text-sm text-destructive">{error}</p>}
               <Button
                 type="submit"
                 disabled={loading}

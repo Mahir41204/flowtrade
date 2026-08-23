@@ -231,9 +231,7 @@ export function CustomersTab({
           />
         </div>
         {trimmedQuery.length === 0 && (
-          <p className="mb-2 mt-3 text-xs font-medium text-muted-foreground">
-            Recent signups
-          </p>
+          <p className="mb-2 mt-3 text-xs font-medium text-muted-foreground">Recent signups</p>
         )}
         {(trimmedQuery.length === 0 || trimmedQuery.length >= 3) && (
           <div className="divide-y divide-border rounded-md border border-border">
@@ -281,7 +279,9 @@ export function CustomersTab({
           </div>
         )}
         {trimmedQuery.length > 0 && trimmedQuery.length < 3 && (
-          <p className="mt-3 text-xs text-muted-foreground">Type at least 3 characters to search.</p>
+          <p className="mt-3 text-xs text-muted-foreground">
+            Type at least 3 characters to search.
+          </p>
         )}
       </div>
 
@@ -294,6 +294,34 @@ export function CustomersTab({
               {selectedUser.mfa_enabled ? "enabled" : "not enabled"} · joined{" "}
               {relTime(selectedUser.created_at)}
             </p>
+          </div>
+
+          <div className="rounded-xl border border-destructive/40 bg-destructive/5 p-4">
+            <p className="flex items-center gap-2 text-sm font-medium text-destructive">
+              <Flame className="h-4 w-4" /> Emergency: flatten all real positions
+            </p>
+            <p className="mt-1 text-xs text-muted-foreground">
+              Cancels every resting real-broker order and closes every open real-broker position for
+              this user, across every connected broker. Does not touch the paper book. This does not
+              pause the user's automations -- halt them first (or as a follow-up) if you don't want
+              a live strategy re-entering on its next tick.
+              {!canTradingOps && " Requires trading-ops or platform-admin access."}
+            </p>
+            <div className="mt-3 flex flex-wrap items-center gap-2">
+              <Input
+                value={flattenConfirm}
+                onChange={(e) => setFlattenConfirm(e.target.value)}
+                placeholder={`Type "${flattenPhrase}" to confirm`}
+                className="max-w-xs"
+              />
+              <Button
+                variant="destructive"
+                disabled={flattenConfirm !== flattenPhrase || flattening || !canTradingOps}
+                onClick={flattenAll}
+              >
+                {flattening ? "Flattening…" : "Flatten all positions"}
+              </Button>
+            </div>
           </div>
 
           {canPlatformAdmin && selectedUser.role === "admin" && (
@@ -367,7 +395,8 @@ export function CustomersTab({
 
                     <div className="grid grid-cols-2 gap-x-4 gap-y-1 text-xs text-muted-foreground sm:grid-cols-4">
                       <span>
-                        Capital <span className="num text-foreground">{inr(Number(a.capital))}</span>
+                        Capital{" "}
+                        <span className="num text-foreground">{inr(Number(a.capital))}</span>
                       </span>
                       <span>
                         Timeframe{" "}
@@ -417,7 +446,7 @@ export function CustomersTab({
             )}
           </div>
 
-          <div className="grid gap-4 lg:grid-cols-2">
+          <div className="grid gap-4 lg:grid-cols-3">
             <div className="rounded-xl border border-border bg-card">
               <p className="border-b border-border p-4 text-sm font-medium">
                 Broker connections ({(customerBrokers ?? []).length})
@@ -603,34 +632,6 @@ export function CustomersTab({
                   A reason is required -- it's shown to the user and kept on record.
                 </p>
               )}
-            </div>
-          </div>
-
-          <div className="rounded-xl border border-destructive/40 bg-destructive/5 p-4">
-            <p className="flex items-center gap-2 text-sm font-medium text-destructive">
-              <Flame className="h-4 w-4" /> Emergency: flatten all real positions
-            </p>
-            <p className="mt-1 text-xs text-muted-foreground">
-              Cancels every resting real-broker order and closes every open real-broker position for
-              this user, across every connected broker. Does not touch the paper book. This
-              does not pause the user's automations -- halt them first (or as a follow-up) if you
-              don't want a live strategy re-entering on its next tick.
-              {!canTradingOps && " Requires trading-ops or platform-admin access."}
-            </p>
-            <div className="mt-3 flex flex-wrap items-center gap-2">
-              <Input
-                value={flattenConfirm}
-                onChange={(e) => setFlattenConfirm(e.target.value)}
-                placeholder={`Type "${flattenPhrase}" to confirm`}
-                className="max-w-xs"
-              />
-              <Button
-                variant="destructive"
-                disabled={flattenConfirm !== flattenPhrase || flattening || !canTradingOps}
-                onClick={flattenAll}
-              >
-                {flattening ? "Flattening…" : "Flatten all positions"}
-              </Button>
             </div>
           </div>
         </div>

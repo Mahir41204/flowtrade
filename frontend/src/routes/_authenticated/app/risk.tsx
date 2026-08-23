@@ -199,6 +199,37 @@ function Risk() {
               </div>
             </Section>
 
+            <Section title="Kill switch">
+              <div className="flex items-center justify-between p-5">
+                <div className="flex items-start gap-3">
+                  <div
+                    key={String(settings.kill_switch)}
+                    className={`value-flash-current grid h-10 w-10 place-items-center rounded-md ${settings.kill_switch ? "bg-destructive/10 text-destructive" : "bg-primary/10 text-primary"}`}
+                  >
+                    {settings.kill_switch ? (
+                      <AlertTriangle className="h-5 w-5" />
+                    ) : (
+                      <ShieldCheck className="h-5 w-5" />
+                    )}
+                  </div>
+                  <div>
+                    <p className="text-sm font-medium">
+                      {settings.kill_switch ? "Kill switch ACTIVE" : "Kill switch armed"}
+                    </p>
+                    <p className="text-xs text-muted-foreground">
+                      {settings.kill_switch
+                        ? "Every order is blocked -- automations and your own manual orders alike, including at your broker."
+                        : "Flip to instantly block every new order: automated, manual, paper and live."}
+                    </p>
+                  </div>
+                </div>
+                <Switch
+                  checked={settings.kill_switch}
+                  onCheckedChange={(v) => setSettings({ ...settings, kill_switch: v })}
+                />
+              </div>
+            </Section>
+
             <Section title="Loss limits">
               <div className="grid gap-4 p-5 md:grid-cols-3">
                 <NumberField
@@ -334,37 +365,6 @@ function Risk() {
                     onCheckedChange={(v) => setSettings({ ...settings, leverage_allowed: v })}
                   />
                 </div>
-              </div>
-            </Section>
-
-            <Section title="Kill switch">
-              <div className="flex items-center justify-between p-5">
-                <div className="flex items-start gap-3">
-                  <div
-                    key={String(settings.kill_switch)}
-                    className={`value-flash-current grid h-10 w-10 place-items-center rounded-md ${settings.kill_switch ? "bg-destructive/10 text-destructive" : "bg-primary/10 text-primary"}`}
-                  >
-                    {settings.kill_switch ? (
-                      <AlertTriangle className="h-5 w-5" />
-                    ) : (
-                      <ShieldCheck className="h-5 w-5" />
-                    )}
-                  </div>
-                  <div>
-                    <p className="text-sm font-medium">
-                      {settings.kill_switch ? "Kill switch ACTIVE" : "Kill switch armed"}
-                    </p>
-                    <p className="text-xs text-muted-foreground">
-                      {settings.kill_switch
-                        ? "Every order is blocked -- automations and your own manual orders alike, including at your broker."
-                        : "Flip to instantly block every new order: automated, manual, paper and live."}
-                    </p>
-                  </div>
-                </div>
-                <Switch
-                  checked={settings.kill_switch}
-                  onCheckedChange={(v) => setSettings({ ...settings, kill_switch: v })}
-                />
               </div>
             </Section>
             <div className="space-y-2">

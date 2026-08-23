@@ -1,4 +1,4 @@
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, Link } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import { portfoliosApi, positionsApi, ordersApi, marketApi } from "@/lib/api/resources";
 import { useAuthUser } from "@/lib/use-auth";
@@ -192,9 +192,7 @@ function PaperTrading() {
                           )}
                         </td>
                         <td className="num px-5 py-3 text-right">{Number(p.qty)}</td>
-                        <td className="num px-5 py-3 text-right">
-                          {price(Number(p.avg_cost))}
-                        </td>
+                        <td className="num px-5 py-3 text-right">{price(Number(p.avg_cost))}</td>
                         <td className="num px-5 py-3 text-right">{price(ltp)}</td>
                         <td className="num px-5 py-3 text-right">{inr(value)}</td>
                         <td className="px-5 py-3 text-right">
@@ -216,7 +214,14 @@ function PaperTrading() {
           )}
         </Section>
 
-        <Section title="Recent orders">
+        <Section
+          title="Recent orders"
+          actions={
+            <Link to="/app/trades" className="text-xs text-primary hover:underline">
+              View all →
+            </Link>
+          }
+        >
           {orders && orders.length > 0 ? (
             <ul className="divide-y divide-border">
               {orders.map((o) => (

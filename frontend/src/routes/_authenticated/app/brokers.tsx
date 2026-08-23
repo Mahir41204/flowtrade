@@ -19,7 +19,15 @@ import {
 } from "@/components/ui/dialog";
 import { SIMULATED_BROKERS, brokerFor, type BrokerKind } from "@/lib/providers/broker/simulated";
 import { relTime, price } from "@/lib/format";
-import { CheckCircle2, XCircle, Plug, Trash2, LineChart, RefreshCw, FlaskConical } from "lucide-react";
+import {
+  CheckCircle2,
+  XCircle,
+  Plug,
+  Trash2,
+  LineChart,
+  RefreshCw,
+  FlaskConical,
+} from "lucide-react";
 import { toast } from "sonner";
 
 export const Route = createFileRoute("/_authenticated/app/brokers")({
@@ -60,6 +68,7 @@ function Brokers() {
   const [expanded, setExpanded] = useState<string | null>(null);
   const [showMotilalForm, setShowMotilalForm] = useState(false);
   const [betaDialogOpen, setBetaDialogOpen] = useState(false);
+  const [confirmDisconnect, setConfirmDisconnect] = useState<BrokerConnection | null>(null);
 
   // Shared by every connect attempt below (real brokers and simulated
   // alike -- see handlers/broker.go's betaModeBlocked, which now refuses
@@ -172,6 +181,8 @@ function Brokers() {
       toast.success("Disconnected");
     } catch (err) {
       toast.error(err instanceof ApiError ? err.message : "Couldn't disconnect");
+    } finally {
+      setConfirmDisconnect(null);
     }
   }
 
@@ -262,8 +273,8 @@ function Brokers() {
                   <div>
                     <p className="text-sm font-medium">{MOTILAL_OSWAL_NAME}</p>
                     <p className="text-xs text-muted-foreground">
-                      Connected -- see your connection below to manage it, or connect a different
-                      MO account
+                      Connected -- see your connection below to manage it, or connect a different MO
+                      account
                     </p>
                   </div>
                   <Button
@@ -376,7 +387,7 @@ function Brokers() {
                       <Button
                         size="sm"
                         variant="ghost"
-                        onClick={() => disconnect(c.id)}
+                        onClick={() => setConfirmDisconnect(c)}
                         aria-label={`Disconnect ${displayNameFor(c)}`}
                       >
                         <Trash2 className="h-4 w-4 text-destructive" />
@@ -388,8 +399,8 @@ function Brokers() {
                     <div>
                       <p className="text-xs font-medium">Automated trading</p>
                       <p className="text-xs text-muted-foreground">
-                        Off by default. Automations never place real orders through this
-                        connection until you turn this on.
+                        Off by default. Automations never place real orders through this connection
+                        until you turn this on.
                       </p>
                     </div>
                     <Switch
@@ -422,9 +433,9 @@ function Brokers() {
             </div>
             <DialogTitle>FlowTrade is in beta testing</DialogTitle>
             <DialogDescription>
-              Broker connections and live trading aren't open yet while beta testing is
-              underway -- both are coming soon. Paper trading is fully available in the
-              meantime, on the same engine live trading will use.
+              Broker connections and live trading aren't open yet while beta testing is underway --
+              both are coming soon. Paper trading is fully available in the meantime, on the same
+              engine live trading will use.
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>
@@ -432,6 +443,31 @@ function Brokers() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      {confirmDisconnect && (
+        <div className="fixed inset-0 z-50 grid place-items-center bg-black/60 p-4">
+          <div className="w-full max-w-md rounded-xl border border-border bg-card p-6">
+            <h2 className="text-lg font-medium">Disconnect {displayNameFor(confirmDisconnect)}?</h2>
+            <p className="mt-2 text-sm text-muted-foreground">
+              Any automation with automated trading enabled through this connection stops being able
+              to place real orders. Existing positions at the broker are untouched -- this only
+              removes FlowTrade's access.
+            </p>
+            <div className="mt-5 flex justify-end gap-2">
+              <Button variant="ghost" size="sm" onClick={() => setConfirmDisconnect(null)}>
+                Cancel
+              </Button>
+              <Button
+                size="sm"
+                className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+                onClick={() => disconnect(confirmDisconnect.id)}
+              >
+                Disconnect
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
     </>
   );
 }
@@ -641,9 +677,7 @@ function ReconciliationPanel({ connectionId }: { connectionId: string }) {
       <div className="flex items-center justify-between">
         <p className="text-xs font-medium text-muted-foreground">
           Reconciliation
-          <span className="ml-1 font-normal">
-            -- automatic every 30 min, or run it now
-          </span>
+          <span className="ml-1 font-normal">-- automatic every 30 min, or run it now</span>
         </p>
         <Button size="sm" variant="outline" onClick={runNow} disabled={running}>
           <RefreshCw className={`mr-1.5 h-3.5 w-3.5 ${running ? "animate-spin" : ""}`} />

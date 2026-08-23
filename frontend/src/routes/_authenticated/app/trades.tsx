@@ -149,27 +149,6 @@ function Trades() {
           )}
         </Section>
 
-        <div className="flex items-center gap-2 text-sm">
-          <select
-            value={modeFilter}
-            onChange={(e) => setModeFilter(e.target.value)}
-            className="rounded-md border border-input bg-surface px-3 py-1.5"
-          >
-            <option value="all">All modes</option>
-            <option value="paper">Paper</option>
-            <option value="live">Live</option>
-          </select>
-          <select
-            value={side}
-            onChange={(e) => setSide(e.target.value)}
-            className="rounded-md border border-input bg-surface px-3 py-1.5"
-          >
-            <option value="all">Buy & Sell</option>
-            <option value="buy">Buy only</option>
-            <option value="sell">Sell only</option>
-          </select>
-        </div>
-
         <div className="grid gap-4 md:grid-cols-3">
           <div className="rounded-xl border border-border bg-card p-5">
             <p className="text-xs uppercase text-muted-foreground">Gross profit</p>
@@ -204,6 +183,28 @@ function Trades() {
         <Section
           title={`${filtered.length} trades`}
           subtitle="Buys show the price paid; sells show the price received and the P/L realized against average cost. Click Date or P/L to sort, click a row for the full explanation."
+          actions={
+            <div className="flex items-center gap-2 text-sm">
+              <select
+                value={modeFilter}
+                onChange={(e) => setModeFilter(e.target.value)}
+                className="rounded-md border border-input bg-surface px-3 py-1.5"
+              >
+                <option value="all">All modes</option>
+                <option value="paper">Paper</option>
+                <option value="live">Live</option>
+              </select>
+              <select
+                value={side}
+                onChange={(e) => setSide(e.target.value)}
+                className="rounded-md border border-input bg-surface px-3 py-1.5"
+              >
+                <option value="all">Buy & Sell</option>
+                <option value="buy">Buy only</option>
+                <option value="sell">Sell only</option>
+              </select>
+            </div>
+          }
         >
           {isLoading ? (
             <div className="space-y-3 p-5">

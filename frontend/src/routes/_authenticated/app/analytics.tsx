@@ -147,6 +147,17 @@ function Analytics() {
       />
       <PageBody>
         <div className="grid gap-4 md:grid-cols-3">
+          <div className="rounded-xl border border-primary/40 bg-card p-5">
+            <p className="text-xs uppercase text-muted-foreground">Net realized P/L</p>
+            <p
+              className={`num mt-2 text-2xl font-semibold ${totalPnl >= 0 ? "text-success" : "text-destructive"}`}
+            >
+              {inr(totalPnl, { sign: true })}
+            </p>
+            <p className="mt-1 text-xs text-muted-foreground">
+              Gross profit minus gross loss — losses already deducted
+            </p>
+          </div>
           <div className="rounded-xl border border-border bg-card p-5">
             <p className="text-xs uppercase text-muted-foreground">Gross profit</p>
             <p className="num mt-2 text-2xl font-semibold text-success">
@@ -158,17 +169,6 @@ function Analytics() {
             <p className="text-xs uppercase text-muted-foreground">Gross loss</p>
             <p className="num mt-2 text-2xl font-semibold text-destructive">{inr(grossLoss)}</p>
             <p className="mt-1 text-xs text-muted-foreground">{losers} losing trades</p>
-          </div>
-          <div className="rounded-xl border border-primary/40 bg-card p-5">
-            <p className="text-xs uppercase text-muted-foreground">Net realized P/L</p>
-            <p
-              className={`num mt-2 text-2xl font-semibold ${totalPnl >= 0 ? "text-success" : "text-destructive"}`}
-            >
-              {inr(totalPnl, { sign: true })}
-            </p>
-            <p className="mt-1 text-xs text-muted-foreground">
-              Gross profit minus gross loss — losses already deducted
-            </p>
           </div>
         </div>
 

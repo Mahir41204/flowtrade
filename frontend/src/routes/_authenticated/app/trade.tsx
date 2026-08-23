@@ -138,7 +138,9 @@ function ManualTrade() {
   const [cancellingOrderId, setCancellingOrderId] = useState<string | null>(null);
 
   function draftFor(order: Order): { qty: string; stopPrice: string } {
-    return orderEdits[order.id] ?? { qty: String(order.qty), stopPrice: String(order.stop_price ?? 0) };
+    return (
+      orderEdits[order.id] ?? { qty: String(order.qty), stopPrice: String(order.stop_price ?? 0) }
+    );
   }
 
   async function saveOrderEdit(order: Order) {
@@ -242,6 +244,13 @@ function ManualTrade() {
   // the same asymmetry the app already draws elsewhere between paper and
   // live (e.g. Live being admin-only during rollout).
   const [confirmOpen, setConfirmOpen] = useState(false);
+  // Only meaningful while confirmOpen is true (handleSubmitClick only opens
+  // it for venue !== PAPER_VENUE), but computed unconditionally since venue
+  // can change while the dialog itself is closed.
+  const confirmVenueConnection = (connections ?? []).find((c) => c.id === venue);
+  const confirmVenueLabel =
+    confirmVenueConnection?.account_label ||
+    (confirmVenueConnection?.broker === "upstox" ? "Upstox" : "Motilal Oswal");
   // Backend gate is handlers.phoneNotVerified -- blocks PlaceManual the
   // same way it blocks automation Create. Surfaced persistently here
   // rather than relying only on the toast a failed submit produces, same
@@ -325,6 +334,10 @@ function ManualTrade() {
               <span className="font-medium">{symbol}</span>
             </div>
             <div className="flex items-center justify-between">
+              <span className="text-muted-foreground">Broker</span>
+              <span className="font-medium">{confirmVenueLabel}</span>
+            </div>
+            <div className="flex items-center justify-between">
               <span className="text-muted-foreground">Type</span>
               <span className="uppercase">{type}</span>
             </div>
@@ -369,6 +382,46 @@ function ManualTrade() {
       </Dialog>
       <PageBody>
         <div className="grid gap-6 lg:grid-cols-3">
+          <div className="space-y-4">
+            <Section
+              title="Symbol"
+              subtitle="NIFTY 50 index + the tracked NSE universe -- browse or search"
+            >
+              <div className="p-4">
+                <div className="relative">
+                  <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+                  <Input
+                    value={search}
+                    onChange={(e) => setSearch(e.target.value)}
+                    placeholder="Browse below, or search: RELIANCE, TCS, NIFTY 50…"
+                    className="pl-9"
+                  />
+                </div>
+                <ul className="mt-2 max-h-96 overflow-y-auto rounded-md border border-border">
+                  {results.map((s) => (
+                    <li key={s.ticker} className="border-b border-border last:border-none">
+                      <button
+                        onClick={() => {
+                          setSymbol(s.ticker);
+                          setSearch("");
+                        }}
+                        className={`flex w-full items-center justify-between px-3 py-2 text-left text-sm hover:bg-surface-2 ${s.ticker === symbol ? "bg-surface-2" : ""}`}
+                      >
+                        <span className="min-w-0">
+                          <span className="font-medium">{s.ticker}</span>{" "}
+                          <span className="text-xs text-muted-foreground">· {s.name}</span>
+                        </span>
+                        <span className="shrink-0 rounded-full border border-border bg-surface px-1.5 py-0.5 text-[10px] text-muted-foreground">
+                          {s.sector}
+                        </span>
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            </Section>
+          </div>
+
           <div className="min-w-0 space-y-4 lg:col-span-2">
             <div className="rounded-xl border border-border bg-card p-5">
               <div className="flex items-center justify-between gap-4">
@@ -678,7 +731,6 @@ function ManualTrade() {
                           )}
                           <Button
                             size="sm"
-                            variant="outline"
                             disabled={!dirty || savingOrderId === o.id}
                             onClick={() => saveOrderEdit(o)}
                           >
@@ -700,46 +752,6 @@ function ManualTrade() {
                 </ul>
               </Section>
             )}
-          </div>
-
-          <div className="space-y-4">
-            <Section
-              title="Symbol"
-              subtitle="NIFTY 50 index + the tracked NSE universe -- browse or search"
-            >
-              <div className="p-4">
-                <div className="relative">
-                  <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-                  <Input
-                    value={search}
-                    onChange={(e) => setSearch(e.target.value)}
-                    placeholder="Browse below, or search: RELIANCE, TCS, NIFTY 50…"
-                    className="pl-9"
-                  />
-                </div>
-                <ul className="mt-2 max-h-96 overflow-y-auto rounded-md border border-border">
-                  {results.map((s) => (
-                    <li key={s.ticker} className="border-b border-border last:border-none">
-                      <button
-                        onClick={() => {
-                          setSymbol(s.ticker);
-                          setSearch("");
-                        }}
-                        className={`flex w-full items-center justify-between px-3 py-2 text-left text-sm hover:bg-surface-2 ${s.ticker === symbol ? "bg-surface-2" : ""}`}
-                      >
-                        <span className="min-w-0">
-                          <span className="font-medium">{s.ticker}</span>{" "}
-                          <span className="text-xs text-muted-foreground">· {s.name}</span>
-                        </span>
-                        <span className="shrink-0 rounded-full border border-border bg-surface px-1.5 py-0.5 text-[10px] text-muted-foreground">
-                          {s.sector}
-                        </span>
-                      </button>
-                    </li>
-                  ))}
-                </ul>
-              </div>
-            </Section>
           </div>
         </div>
       </PageBody>

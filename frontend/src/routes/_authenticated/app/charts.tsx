@@ -70,6 +70,46 @@ function Charts() {
       />
       <PageBody>
         <div className="grid gap-6 lg:grid-cols-3">
+          <div className="space-y-4">
+            <Section
+              title="Symbol"
+              subtitle="NIFTY 50 index + the tracked NSE universe -- browse or search"
+            >
+              <div className="p-4">
+                <div className="relative">
+                  <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+                  <Input
+                    value={search}
+                    onChange={(e) => setSearch(e.target.value)}
+                    placeholder="Browse below, or search: RELIANCE, TCS, NIFTY 50…"
+                    className="pl-9"
+                  />
+                </div>
+                <ul className="mt-2 max-h-[32rem] overflow-y-auto rounded-md border border-border">
+                  {results.map((s) => (
+                    <li key={s.ticker} className="border-b border-border last:border-none">
+                      <button
+                        onClick={() => {
+                          setSymbol(s.ticker);
+                          setSearch("");
+                        }}
+                        className={`flex w-full items-center justify-between px-3 py-2 text-left text-sm hover:bg-surface-2 ${s.ticker === symbol ? "bg-surface-2" : ""}`}
+                      >
+                        <span className="min-w-0">
+                          <span className="font-medium">{s.ticker}</span>{" "}
+                          <span className="text-xs text-muted-foreground">· {s.name}</span>
+                        </span>
+                        <span className="shrink-0 rounded-full border border-border bg-surface px-1.5 py-0.5 text-[10px] text-muted-foreground">
+                          {s.sector}
+                        </span>
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            </Section>
+          </div>
+
           <div className="min-w-0 space-y-4 lg:col-span-2">
             <div className="rounded-xl border border-border bg-card p-5">
               <div className="flex items-center justify-between gap-4">
@@ -155,46 +195,6 @@ function Charts() {
             ) : (
               <TradingChart symbol={symbol} height={560} />
             )}
-          </div>
-
-          <div className="space-y-4">
-            <Section
-              title="Symbol"
-              subtitle="NIFTY 50 index + the tracked NSE universe -- browse or search"
-            >
-              <div className="p-4">
-                <div className="relative">
-                  <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-                  <Input
-                    value={search}
-                    onChange={(e) => setSearch(e.target.value)}
-                    placeholder="Browse below, or search: RELIANCE, TCS, NIFTY 50…"
-                    className="pl-9"
-                  />
-                </div>
-                <ul className="mt-2 max-h-[32rem] overflow-y-auto rounded-md border border-border">
-                  {results.map((s) => (
-                    <li key={s.ticker} className="border-b border-border last:border-none">
-                      <button
-                        onClick={() => {
-                          setSymbol(s.ticker);
-                          setSearch("");
-                        }}
-                        className={`flex w-full items-center justify-between px-3 py-2 text-left text-sm hover:bg-surface-2 ${s.ticker === symbol ? "bg-surface-2" : ""}`}
-                      >
-                        <span className="min-w-0">
-                          <span className="font-medium">{s.ticker}</span>{" "}
-                          <span className="text-xs text-muted-foreground">· {s.name}</span>
-                        </span>
-                        <span className="shrink-0 rounded-full border border-border bg-surface px-1.5 py-0.5 text-[10px] text-muted-foreground">
-                          {s.sector}
-                        </span>
-                      </button>
-                    </li>
-                  ))}
-                </ul>
-              </div>
-            </Section>
           </div>
         </div>
       </PageBody>
