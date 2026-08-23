@@ -1,13 +1,12 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { brokersApi, type MotilalOswalLogin } from "@/lib/api/resources";
+import { brokersApi } from "@/lib/api/resources";
 import { ApiError } from "@/lib/api/http";
 import type { BrokerConnection, ReconciliationDiscrepancy } from "@/lib/api/types";
 import { useAuthUser } from "@/lib/use-auth";
 import { PageBody, PageHeader, Section, Empty } from "@/components/rf/primitives";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import {
   Dialog,
@@ -66,7 +65,6 @@ function Brokers() {
   const qc = useQueryClient();
   const [connecting, setConnecting] = useState<string | null>(null);
   const [expanded, setExpanded] = useState<string | null>(null);
-  const [showMotilalForm, setShowMotilalForm] = useState(false);
   const [betaDialogOpen, setBetaDialogOpen] = useState(false);
   const [confirmDisconnect, setConfirmDisconnect] = useState<BrokerConnection | null>(null);
 
@@ -147,33 +145,6 @@ function Brokers() {
     }
   }
 
-  // Model B (opt-in, "advanced"): Motilal Oswal has a real adapter (see
-  // backend/internal/broker/motilaloswal), so this actually logs into MO
-  // with the credentials below -- captured here in the browser and sent
-  // once to the backend, never stored in an env var (see
-  // models.BrokerCredential, encrypted at rest). A failure here is a real
-  // login failure (bad password/2FA/TOTP), not a coin flip.
-  async function connectMotilalOswal(login: MotilalOswalLogin) {
-    if (!user) return;
-    setConnecting("motilal_oswal");
-    try {
-      await brokersApi.connect("motilal_oswal", MOTILAL_OSWAL_NAME, login);
-      qc.invalidateQueries();
-      toast.success(`${MOTILAL_OSWAL_NAME} connected`);
-      setShowMotilalForm(false);
-    } catch (err) {
-      // Beta mode is refused before a connection row is ever written, so
-      // there's no failed attempt to reconcile here the way a real login
-      // failure has -- skip the invalidate for that one case.
-      if (!handleConnectError(err)) {
-        qc.invalidateQueries(); // still record the failed attempt's error state
-        toast.error(err instanceof ApiError ? err.message : "Connection failed");
-      }
-    } finally {
-      setConnecting(null);
-    }
-  }
-
   async function disconnect(id: string) {
     try {
       await brokersApi.disconnect(id);
@@ -222,49 +193,32 @@ function Brokers() {
         >
           <div className="divide-y divide-border">
             <div className="p-5">
-              {!hasHealthyMotilal &&
-                (!showMotilalForm ? (
-                  <div className="space-y-2">
-                    <div className="flex items-center justify-between gap-4">
-                      <div className="flex items-center gap-3">
-                        <div className="grid h-10 w-10 shrink-0 place-items-center rounded-md bg-primary/10 text-primary">
-                          <Plug className="h-4 w-4" />
-                        </div>
-                        <div>
-                          <p className="text-sm font-medium">{MOTILAL_OSWAL_NAME}</p>
-                          <p className="text-xs text-muted-foreground">
-                            Real market data and trading -- you'll log in on Motilal Oswal's own
-                            page
-                          </p>
-                        </div>
-                      </div>
-                      <Button
-                        size="sm"
-                        onClick={connectMotilalHosted}
-                        disabled={connecting === "motilal_oswal"}
-                      >
-                        {connecting === "motilal_oswal"
-                          ? "Redirecting…"
-                          : allConnections.some((c) => c.broker === "motilal_oswal")
-                            ? "Try again"
-                            : "Connect"}
-                      </Button>
+              {!hasHealthyMotilal && (
+                <div className="flex items-center justify-between gap-4">
+                  <div className="flex items-center gap-3">
+                    <div className="grid h-10 w-10 shrink-0 place-items-center rounded-md bg-primary/10 text-primary">
+                      <Plug className="h-4 w-4" />
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => setShowMotilalForm(true)}
-                      className="pl-13 text-xs text-muted-foreground underline underline-offset-2 hover:text-foreground"
-                    >
-                      Use password login instead (advanced)
-                    </button>
+                    <div>
+                      <p className="text-sm font-medium">{MOTILAL_OSWAL_NAME}</p>
+                      <p className="text-xs text-muted-foreground">
+                        Real market data and trading -- you'll log in on Motilal Oswal's own page
+                      </p>
+                    </div>
                   </div>
-                ) : (
-                  <MotilalConnectForm
-                    connecting={connecting === "motilal_oswal"}
-                    onSubmit={connectMotilalOswal}
-                    onCancel={() => setShowMotilalForm(false)}
-                  />
-                ))}
+                  <Button
+                    size="sm"
+                    onClick={connectMotilalHosted}
+                    disabled={connecting === "motilal_oswal"}
+                  >
+                    {connecting === "motilal_oswal"
+                      ? "Redirecting…"
+                      : allConnections.some((c) => c.broker === "motilal_oswal")
+                        ? "Try again"
+                        : "Connect"}
+                  </Button>
+                </div>
+              )}
               {hasHealthyMotilal && (
                 <div className="flex items-center gap-3">
                   <div className="grid h-10 w-10 shrink-0 place-items-center rounded-md bg-success/10 text-success">
@@ -469,95 +423,6 @@ function Brokers() {
         </div>
       )}
     </>
-  );
-}
-
-// MotilalConnectForm is Model B (opt-in, advanced): it collects Motilal
-// Oswal's per-user login in-app -- userid, password, 2FA (DOB), and a TOTP
-// secret for unattended daily re-auth (MO's token expires every day at
-// 6 AM). None of this goes into an env var; it's sent once to POST
-// /api/brokers and stored encrypted
-// server-side (see models.BrokerCredential).
-function MotilalConnectForm({
-  connecting,
-  onSubmit,
-  onCancel,
-}: {
-  connecting: boolean;
-  onSubmit: (login: MotilalOswalLogin) => void;
-  onCancel: () => void;
-}) {
-  const [externalUserId, setExternalUserId] = useState("");
-  const [password, setPassword] = useState("");
-  const [dob, setDob] = useState("");
-  const [totpSecret, setTotpSecret] = useState("");
-
-  const canSubmit = externalUserId && password && dob && totpSecret && !connecting;
-
-  return (
-    <form
-      onSubmit={(e) => {
-        e.preventDefault();
-        if (!canSubmit) return;
-        onSubmit({ externalUserId, password, dob, totpSecret });
-      }}
-      className="space-y-3 rounded-lg border border-border bg-surface p-4"
-    >
-      <p className="text-sm font-medium">Connect with your password (advanced)</p>
-      <p className="text-xs text-muted-foreground">
-        Sent once to log in, then stored encrypted so re-auth after the daily 6 AM token expiry
-        happens automatically -- no reconnect prompt. Most people should use the default hosted
-        login instead: it never sends your password to FlowTrade.
-      </p>
-      <div className="grid gap-3 sm:grid-cols-2">
-        <div>
-          <label className="text-xs text-muted-foreground">User ID / client code</label>
-          <Input
-            value={externalUserId}
-            onChange={(e) => setExternalUserId(e.target.value)}
-            className="mt-1"
-            autoComplete="off"
-          />
-        </div>
-        <div>
-          <label className="text-xs text-muted-foreground">Password</label>
-          <Input
-            type="password"
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-            className="mt-1"
-            autoComplete="off"
-          />
-        </div>
-        <div>
-          <label className="text-xs text-muted-foreground">Date of birth (2FA, dd/mm/yyyy)</label>
-          <Input
-            value={dob}
-            onChange={(e) => setDob(e.target.value)}
-            placeholder="01/01/1990"
-            className="mt-1"
-            autoComplete="off"
-          />
-        </div>
-        <div>
-          <label className="text-xs text-muted-foreground">TOTP secret (authenticator app)</label>
-          <Input
-            value={totpSecret}
-            onChange={(e) => setTotpSecret(e.target.value)}
-            className="mt-1 font-mono"
-            autoComplete="off"
-          />
-        </div>
-      </div>
-      <div className="flex gap-2 pt-1">
-        <Button type="submit" size="sm" disabled={!canSubmit}>
-          {connecting ? "Connecting…" : "Connect"}
-        </Button>
-        <Button type="button" size="sm" variant="ghost" onClick={onCancel} disabled={connecting}>
-          Cancel
-        </Button>
-      </div>
-    </form>
   );
 }
 
