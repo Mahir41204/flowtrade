@@ -99,33 +99,41 @@ export interface StrategyExplainer {
   notes: string[];
 }
 
-/** One fill from a non-persisted admin backtest run -- see backend
- * backtest.Trade. */
+/** One hand-picked example (the strategy's own most recent winning or
+ * losing close), pre-computed by the canonical backtest sweep -- see
+ * backend models.StrategyExampleTrade. Real entry/exit dates and prices,
+ * not derived/approximated on the frontend. */
 export interface StrategyExampleTrade {
+  id: string;
+  strategy_id: string;
+  kind: "win" | "loss";
   symbol: string;
-  side: "buy" | "sell";
+  entry_date: string;
+  entry_price: number;
+  exit_date: string;
+  exit_price: number;
   qty: number;
-  price: number;
-  date: string;
   pnl: number;
+  pnl_pct: number;
   hold_days: number;
+  computed_at: string;
 }
 
 /** GET /api/admin/strategies/:id/explain -- see
- * handlers.BacktestHandler.ExampleTrades. */
+ * handlers.BacktestHandler.ExampleTrades. Fast: the explainer is a constant-
+ * time lookup and the examples are a two-row indexed query, neither of
+ * which ever runs a backtest inline -- see that handler's own doc comment. */
 export interface StrategyExplainResponse {
   engine_key: string;
   explainer: StrategyExplainer;
-  symbols: { symbol: string; trade_count: number }[];
-  selected_symbol: string;
-  trades: StrategyExampleTrade[];
-  assumptions: string[];
+  winning_trade: StrategyExampleTrade | null;
+  losing_trade: StrategyExampleTrade | null;
   capital: number;
-  bars_available: number;
-  /** Set only when this strategy has no backtest-derived example (no usable
-   * history yet, or a session-timed strategy this harness can't price at
-   * all) -- the explainer is still valid and worth showing on its own. */
-  trades_unavailable_reason?: string;
+  /** Set only when neither example is available yet -- either the daily-bar
+   * harness structurally can't price this strategy (a session-timed one),
+   * or the canonical sweep just hasn't run for it yet. The explainer above
+   * is still valid and worth showing on its own either way. */
+  trades_unavailable_reason: string;
 }
 
 export interface ReconciliationDiscrepancy {

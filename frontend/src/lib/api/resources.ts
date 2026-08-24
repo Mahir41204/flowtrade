@@ -762,14 +762,13 @@ export const adminApi = {
       method: "POST",
       body,
     }),
-  /** Admin Strategy Guide: real entry/exit numbers, formulas, and an
-   * example backtest-derived trade list for one strategy -- see
-   * handlers.BacktestHandler.ExampleTrades. Pass `symbol` to chart a
-   * specific traded name instead of whichever one traded most often. */
-  strategyExplain: (strategyId: string, symbol?: string) =>
-    apiRequest<StrategyExplainResponse>(`/api/admin/strategies/${strategyId}/explain`, {
-      query: { symbol },
-    }),
+  /** Admin Strategy Guide: real entry/exit numbers, formulas, and one
+   * winning + one losing example trade for one strategy -- see
+   * handlers.BacktestHandler.ExampleTrades. Always fast (no backtest runs
+   * inline); the examples come from the canonical sweep's own cached
+   * result. */
+  strategyExplain: (strategyId: string) =>
+    apiRequest<StrategyExplainResponse>(`/api/admin/strategies/${strategyId}/explain`),
   revokeSebiRegistration: (registrationId: string, reason: string) =>
     apiRequest<SEBIRegistration>(`/api/admin/sebi-registrations/${registrationId}/revoke`, {
       method: "POST",

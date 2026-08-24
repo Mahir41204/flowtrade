@@ -862,6 +862,40 @@ type BacktestWindowResult struct {
 	AvgHoldDays    float64   `gorm:"type:numeric" json:"avg_hold_days"`
 }
 
+// StrategyExampleTrade is one hand-picked example -- the most recent
+// WINNING close, or the most recent LOSING close -- pulled from a
+// strategy's own canonical backtest sweep. This is the concrete "here is
+// what a real trade from this strategy looks like" evidence behind the
+// admin Strategy Guide, alongside its written explainer
+// (engine.StrategyExplainers).
+//
+// Refreshed every time backtest.RunAndPersist completes a CANONICAL
+// (full-universe) run for this strategy -- the same daily scheduled sweep
+// / admin "Recompute backtests" action that already refreshes
+// Strategy.Stats, see backtest.updateExampleTrades. Never computed on a
+// page view: handlers.BacktestHandler.ExampleTrades only ever reads these
+// rows back, which is what makes that endpoint fast regardless of how
+// expensive the underlying backtest is.
+//
+// One row per (StrategyID, Kind): "win" or "loss" -- upserted in place, not
+// append-only like BacktestRun, since this is a single current example, not
+// a history of every run.
+type StrategyExampleTrade struct {
+	ID         uuid.UUID `gorm:"type:uuid;primaryKey;default:gen_random_uuid()" json:"id"`
+	StrategyID uuid.UUID `gorm:"type:uuid;not null;uniqueIndex:idx_strategy_example_kind" json:"strategy_id"`
+	Kind       string    `gorm:"type:text;not null;uniqueIndex:idx_strategy_example_kind" json:"kind"` // win|loss
+	Symbol     string    `gorm:"type:text;not null" json:"symbol"`
+	EntryDate  time.Time `gorm:"not null" json:"entry_date"`
+	EntryPrice float64   `gorm:"type:numeric;not null" json:"entry_price"`
+	ExitDate   time.Time `gorm:"not null" json:"exit_date"`
+	ExitPrice  float64   `gorm:"type:numeric;not null" json:"exit_price"`
+	Qty        float64   `gorm:"type:numeric;not null" json:"qty"`
+	PnL        float64   `gorm:"type:numeric;not null" json:"pnl"`
+	PnLPct     float64   `gorm:"type:numeric;not null" json:"pnl_pct"`
+	HoldDays   int       `gorm:"not null" json:"hold_days"`
+	ComputedAt time.Time `gorm:"not null" json:"computed_at"`
+}
+
 type Notification struct {
 	ID     uuid.UUID `gorm:"type:uuid;primaryKey;default:gen_random_uuid()" json:"id"`
 	UserID uuid.UUID `gorm:"type:uuid;not null" json:"user_id"`
@@ -1251,6 +1285,7 @@ func Migrate(db *gorm.DB) error {
 		&ReconciliationRun{},
 		&BacktestRun{},
 		&BacktestWindowResult{},
+		&StrategyExampleTrade{},
 		&AuditLog{},
 		&WaitlistSignup{},
 		&RateLimitBucket{},

@@ -6,11 +6,7 @@ import (
 	"flowtrade/internal/database"
 	"flowtrade/internal/engine"
 	"flowtrade/internal/models"
-	"fmt"
 	"net/http"
-	"sort"
-	"sync"
-	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
@@ -144,69 +140,29 @@ func (h *BacktestHandler) History(c *gin.Context) {
 	c.JSON(http.StatusOK, out)
 }
 
-// exampleTradesCacheTTL bounds how long a cached example-trades run is
-// reused before a fresh one replays it. Long on purpose: this exists so an
-// admin browsing the Strategy Guide (opening one strategy after another, or
-// re-opening the same one later) triggers ONE full-universe backtest per
-// strategy, not one per view -- see ExampleTrades' own doc comment for why
-// that recompute cost is real (loadUniverse alone is one sequential DB
-// round trip per tracked symbol). A day is long enough that normal admin
-// browsing never re-pays it, short enough that the example still reflects
-// roughly current market data rather than going stale for months.
-const exampleTradesCacheTTL = 24 * time.Hour
-
-type exampleTradesCacheEntry struct {
-	result     backtest.Result
-	err        error
-	computedAt time.Time
-}
-
-// exampleTradesCache is a per-replica, in-memory cache, deliberately not
-// backed by a DB table -- same tradeoff internal/livemarket's quote/candle
-// cache already makes (see that package's doc comment): correctness here
-// only depends on avoiding a redundant recompute within one browsing
-// session, not on every replica agreeing byte-for-byte, and persisting
-// trade-level backtest output would need real schema (this app has no
-// migration tool -- see CLAUDE.md) for data that's explicitly illustrative,
-// not a system of record. A cold replica or a restart just recomputes once.
-var exampleTradesCache = struct {
-	mu      sync.Mutex
-	entries map[string]exampleTradesCacheEntry
-}{entries: make(map[string]exampleTradesCacheEntry)}
-
-// exampleTradesCacheKey ties the cache entry to exactly the inputs that can
-// change its output -- EngineKey (which Go func runs), Config (its tunable
-// parameters), and MinCapital (position sizing) -- keyed off the strategy's
-// own ID rather than just EngineKey so two rows sharing an EngineKey (a
-// community strategy cloning a fixed one, say) never collide. Any admin
-// edit to Config/MinCapital (UpdateMinCapital, etc.) naturally busts this:
-// the key changes, so the old entry is simply never looked up again.
-func exampleTradesCacheKey(strategy models.Strategy) string {
-	return fmt.Sprintf("%s|%s|%s|%v", strategy.ID, strategy.EngineKey, strategy.Config, strategy.MinCapital)
-}
-
-// ExampleTrades returns one strategy's individual trades (real
-// symbol/date/price/side, straight out of the simulation loop) plus its
-// admin-only explainer (engine.StrategyExplainers) -- together, the data
-// behind the admin Strategy Guide's "explain this strategy with real
-// numbers and an example chart" view. The backtest itself only ever runs
-// once per strategy per exampleTradesCacheTTL window (see the cache above)
-// -- every other request for the same strategy, including a different
-// ?symbol= selection, is served from the one cached run.
+// ExampleTrades returns one strategy's admin-only explainer
+// (engine.StrategyExplainers) plus its two hand-picked example trades --
+// the most recent winning close and the most recent losing close,
+// pre-computed and stored on models.StrategyExampleTrade by the canonical
+// backtest sweep (see backtest.updateExampleTrades). Together, this is the
+// data behind the admin Strategy Guide's "explain this strategy with real
+// numbers and an example chart" view.
+//
+// Deliberately does NOT run a backtest itself -- the explainer is a
+// constant-time map lookup and the examples are a two-row indexed query, so
+// this is fast regardless of how expensive the underlying full-universe
+// backtest is. That backtest already runs once a day for every public
+// strategy (backtest.Scheduler) and on demand (POST
+// /api/admin/backtests/recompute -> backtest.TriggerNow) -- this endpoint
+// only ever reads what that produced, never triggers it, so opening a
+// strategy in the guide can't pile up redundant full-universe runs the way
+// an inline "compute on view" version of this endpoint used to.
 //
 // Admin-only (see routes.go's anyAdminScope on this route): unlike Run
 // above, this exposes trade-level history and, for the MA-stack family, the
 // exact parameters the platform owner asked to keep out of anything
 // customer-facing (see engine.StrategyExplainers' own doc comment on why
 // that's safe here specifically).
-//
-// Deliberately does not persist to the database -- no new BacktestRun/
-// BacktestWindowResult rows -- and requests only the full-period aggregate
-// (Config.Windows defaults to 0), since an admin studying a strategy's
-// mechanics needs one clean trade list to chart, not walk-forward windows.
-// Runs over the full default universe (marketdata.NSESymbols), same as an
-// unscoped user backtest -- an admin studying the strategy's OWN rules isn't
-// trying to reproduce any one user's narrowed watchlist.
 func (h *BacktestHandler) ExampleTrades(c *gin.Context) {
 	strategyID := c.Param("id")
 	strategyUUID, err := uuid.Parse(strategyID)
@@ -223,102 +179,38 @@ func (h *BacktestHandler) ExampleTrades(c *gin.Context) {
 
 	explainer, _ := engine.GetStrategyExplainer(strategy.EngineKey)
 
-	key := exampleTradesCacheKey(strategy)
-	exampleTradesCache.mu.Lock()
-	cached, ok := exampleTradesCache.entries[key]
-	if ok && time.Since(cached.computedAt) >= exampleTradesCacheTTL {
-		ok = false
-	}
-	exampleTradesCache.mu.Unlock()
-
-	result, err := cached.result, cached.err
-	if !ok {
-		result, err = backtest.Run(backtest.Config{
-			EngineKey:          strategy.EngineKey,
-			Capital:            strategy.MinCapital,
-			StrategyConfigJSON: strategy.Config,
-		})
-		exampleTradesCache.mu.Lock()
-		exampleTradesCache.entries[key] = exampleTradesCacheEntry{result: result, err: err, computedAt: time.Now()}
-		exampleTradesCache.mu.Unlock()
-	}
-	if err != nil {
-		// ErrNoUsableHistory and ErrNotBacktestable are "no example trades
-		// available", not a request failure -- the written explainer is
-		// still genuinely useful on its own (this is the only place a
-		// session-timed strategy's exact numbers are documented at all), so
-		// this returns 200 with an empty trade list and a reason rather than
-		// an HTTP error. A plain apiRequest-style error response would have
-		// discarded the explainer body along with everything else on a
-		// non-2xx status -- see frontend http.ts's apiRequest, which only
-		// reads `error`/`code` off a failed response.
-		if errors.Is(err, backtest.ErrNoUsableHistory) || errors.Is(err, backtest.ErrNotBacktestable) {
-			c.JSON(http.StatusOK, gin.H{
-				"engine_key":                strategy.EngineKey,
-				"explainer":                 explainer,
-				"symbols":                   []struct{}{},
-				"selected_symbol":           "",
-				"trades":                    []backtest.Trade{},
-				"assumptions":               []string{},
-				"capital":                   strategy.MinCapital,
-				"bars_available":            result.BarsAvailable,
-				"trades_unavailable_reason": err.Error(),
-			})
-			return
+	var examples []models.StrategyExampleTrade
+	database.DB.Where("strategy_id = ?", strategy.ID).Find(&examples)
+	var win, loss *models.StrategyExampleTrade
+	for i := range examples {
+		switch examples[i].Kind {
+		case "win":
+			win = &examples[i]
+		case "loss":
+			loss = &examples[i]
 		}
-		zap.L().Error("admin example-trades: unexpected error reaching the API boundary", zap.Error(err))
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Unable to generate example trades right now."})
-		return
 	}
 
-	type symbolCount struct {
-		Symbol string `json:"symbol"`
-		Count  int    `json:"trade_count"`
-	}
-	counts := map[string]int{}
-	for _, t := range result.Aggregate.Trades {
-		counts[t.Symbol]++
-	}
-	symbols := make([]symbolCount, 0, len(counts))
-	for sym, n := range counts {
-		symbols = append(symbols, symbolCount{Symbol: sym, Count: n})
-	}
-	// Tie-broken by symbol name -- counts alone leave the order (and
-	// therefore the default selectedSymbol below) to depend on `counts`'
-	// map iteration order whenever two symbols traded the same number of
-	// times, which is exactly the class of bug this session's cache/
-	// determinism review just found and fixed in the strategies themselves
-	// (see SectorRotation/PermanentPortfolio in strategies.go).
-	sort.Slice(symbols, func(i, j int) bool {
-		if symbols[i].Count != symbols[j].Count {
-			return symbols[i].Count > symbols[j].Count
-		}
-		return symbols[i].Symbol < symbols[j].Symbol
-	})
-
-	// ?symbol= lets an admin pick which name's chart to look at; defaults to
-	// whichever symbol traded most often, so there's always something to
-	// show without a second round-trip.
-	selectedSymbol := c.Query("symbol")
-	if selectedSymbol == "" && len(symbols) > 0 {
-		selectedSymbol = symbols[0].Symbol
-	}
-
-	var trades []backtest.Trade
-	for _, t := range result.Aggregate.Trades {
-		if t.Symbol == selectedSymbol {
-			trades = append(trades, t)
+	// Distinguishes "never swept yet" from "structurally can't be
+	// backtested" (the three session-timed strategies, see
+	// models.BacktestUnsupportedReason) -- the frontend shows a different
+	// message for each: one is "an admin needs to run the sweep", the other
+	// is "this will never have a backtest-derived example, here's why".
+	unavailableReason := ""
+	if win == nil && loss == nil {
+		if why, refuse := models.BacktestUnsupportedReason(strategy.EngineKey); refuse {
+			unavailableReason = why
+		} else {
+			unavailableReason = "No example trades computed yet for this strategy. Run the backtest sweep (System tab, or POST /api/admin/backtests/recompute) to generate one."
 		}
 	}
 
 	c.JSON(http.StatusOK, gin.H{
-		"engine_key":      strategy.EngineKey,
-		"explainer":       explainer,
-		"symbols":         symbols,
-		"selected_symbol": selectedSymbol,
-		"trades":          trades,
-		"assumptions":     result.Assumptions,
-		"capital":         strategy.MinCapital,
-		"bars_available":  result.BarsAvailable,
+		"engine_key":                strategy.EngineKey,
+		"explainer":                 explainer,
+		"winning_trade":             win,
+		"losing_trade":              loss,
+		"capital":                   strategy.MinCapital,
+		"trades_unavailable_reason": unavailableReason,
 	})
 }

@@ -91,6 +91,16 @@ type Trade struct {
 	Date     time.Time `json:"date"`
 	PnL      float64   `json:"pnl"`       // only meaningful for sell
 	HoldDays int       `json:"hold_days"` // only meaningful for sell
+	// EntryDate/EntryPrice are only meaningful for a sell -- the date the
+	// position being closed was originally opened (from flat) and its
+	// average cost at the moment of this sell. Populated from the same
+	// openedAt/AvgCost bookkeeping simulate() already keeps for HoldDays/PnL,
+	// not recomputed -- exact, not derived by subtracting HoldDays from Date.
+	// The one consumer is persist.go's updateExampleTrades, which needs a
+	// real entry point to chart alongside the exit for the admin Strategy
+	// Guide's win/loss examples.
+	EntryDate  time.Time `json:"entry_date"`
+	EntryPrice float64   `json:"entry_price"`
 }
 
 // PeriodResult is one simulated stretch of time -- either the full backtest

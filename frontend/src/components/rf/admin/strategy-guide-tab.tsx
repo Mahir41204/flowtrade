@@ -1,16 +1,11 @@
-import { useEffect, useMemo, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useMemo, useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { strategiesApi, adminApi } from "@/lib/api/resources";
 import { inr, price, dateOnly } from "@/lib/format";
-import { TradingChart, type TradeMarker } from "@/components/rf/trading-chart";
+import { ExampleTradeChart } from "@/components/rf/admin/example-trade-chart";
 import { ApiError } from "@/lib/api/http";
 import { cn } from "@/lib/utils";
-import type {
-  Strategy,
-  StrategyExampleTrade,
-  StrategyExplainResponse,
-  StrategyExplainer,
-} from "@/lib/api/types";
+import type { Strategy, StrategyExampleTrade, StrategyExplainer } from "@/lib/api/types";
 
 // A note is flagged as a warning callout (rather than a plain caveat) when it
 // opens with one of these all-caps markers -- written that way in
@@ -33,9 +28,16 @@ function isWarningNote(note: string): boolean {
  * every indicator, and real default parameters for every marketplace
  * strategy -- transcribed from the Go strategy source itself (see backend
  * engine.StrategyExplainers), not a marketing paraphrase of it. Pairs each
- * strategy with a real backtest-derived example -- an actual traded
- * symbol's chart with its own buy/sell fills marked on it -- so the numbers
- * above aren't abstract.
+ * strategy with two real, hand-picked backtest examples -- its own most
+ * recent WINNING close and most recent LOSING close, each charted on the
+ * actual traded symbol with entry/exit marked -- so the numbers above
+ * aren't abstract.
+ *
+ * The explainer and the examples load independently and neither ever
+ * triggers a backtest inline (see handlers.BacktestHandler.ExampleTrades'
+ * own doc comment) -- the examples are pre-computed by the canonical
+ * backtest sweep that already runs daily and refreshes the marketplace's
+ * own stats, this just reads what it produced.
  *
  * Deliberately separate from StrategiesTab (P&L + moderation): this is a
  * study/reference surface, not an operational one.
@@ -54,18 +56,6 @@ export function StrategyGuideTab() {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const selected = sorted.find((s) => s.id === selectedId) ?? sorted[0] ?? null;
 
-  // A strategy's example is a fresh, full-universe backtest -- genuinely
-  // expensive (the underlying loadUniverse does one sequential DB round
-  // trip per tracked symbol before any simulation even starts). Nothing
-  // cancels the previous request when the selection changes (this app's
-  // apiRequest doesn't wire an AbortSignal, matching every other useQuery
-  // call here), so clicking through several strategies before each one
-  // finishes loading piles up multiple full backtests running concurrently
-  // server-side for no benefit -- only the last one's result is ever shown.
-  // Disabling the picker while one is in flight is cheap insurance against
-  // that pile-up.
-  const [detailLoading, setDetailLoading] = useState(false);
-
   return (
     <div className="grid gap-4 lg:grid-cols-[280px_1fr]">
       <div className="max-h-[75vh] overflow-y-auto rounded-xl border border-border bg-card lg:sticky lg:top-4">
@@ -78,9 +68,8 @@ export function StrategyGuideTab() {
             <li key={s.id}>
               <button
                 onClick={() => setSelectedId(s.id)}
-                disabled={detailLoading}
                 className={cn(
-                  "block w-full px-3 py-2.5 text-left text-sm disabled:cursor-not-allowed disabled:opacity-50",
+                  "block w-full px-3 py-2.5 text-left text-sm",
                   selected?.id === s.id ? "bg-primary/10 text-primary" : "hover:bg-surface-2",
                 )}
               >
@@ -94,9 +83,7 @@ export function StrategyGuideTab() {
         </ul>
       </div>
       <div className="min-w-0">
-        {!isLoading && selected && (
-          <StrategyGuideDetail key={selected.id} strategy={selected} onLoadingChange={setDetailLoading} />
-        )}
+        {!isLoading && selected && <StrategyGuideDetail key={selected.id} strategy={selected} />}
         {!isLoading && !selected && (
           <div className="rounded-xl border border-border bg-card p-8 text-center text-sm text-muted-foreground">
             No strategies found.
@@ -107,27 +94,11 @@ export function StrategyGuideTab() {
   );
 }
 
-function StrategyGuideDetail({
-  strategy,
-  onLoadingChange,
-}: {
-  strategy: Strategy;
-  onLoadingChange: (loading: boolean) => void;
-}) {
-  const [symbol, setSymbol] = useState<string | undefined>(undefined);
-  const { data, isLoading, isFetching, error } = useQuery({
-    queryKey: ["adm-strategy-explain", strategy.id, symbol],
-    queryFn: () => adminApi.strategyExplain(strategy.id, symbol),
+function StrategyGuideDetail({ strategy }: { strategy: Strategy }) {
+  const { data, isLoading, error } = useQuery({
+    queryKey: ["adm-strategy-explain", strategy.id],
+    queryFn: () => adminApi.strategyExplain(strategy.id),
   });
-
-  // isFetching (not isLoading) also covers a symbol-dropdown change on the
-  // SAME strategy re-running the backtest -- that's just as expensive and
-  // just as worth guarding the picker against.
-  useEffect(() => {
-    onLoadingChange(isFetching);
-    return () => onLoadingChange(false);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isFetching]);
 
   const explainer = data?.explainer;
 
@@ -166,7 +137,7 @@ function StrategyGuideDetail({
 
       {isLoading && (
         <div className="rounded-xl border border-border bg-card p-8 text-center text-sm text-muted-foreground">
-          Running a fresh backtest to pull real example trades…
+          Loading…
         </div>
       )}
 
@@ -176,11 +147,15 @@ function StrategyGuideDetail({
         </div>
       )}
 
-      {explainer && data && (
-        <>
-          <RuleSections explainer={explainer} />
-          <ExampleChartSection data={data} onSymbolChange={setSymbol} />
-        </>
+      {explainer && <RuleSections explainer={explainer} />}
+
+      {data && (
+        <ExampleTradesSection
+          strategyId={strategy.id}
+          winningTrade={data.winning_trade}
+          losingTrade={data.losing_trade}
+          unavailableReason={data.trades_unavailable_reason}
+        />
       )}
     </div>
   );
@@ -278,120 +253,145 @@ function Section({
   );
 }
 
-function ExampleChartSection({
-  data,
-  onSymbolChange,
+function ExampleTradesSection({
+  strategyId,
+  winningTrade,
+  losingTrade,
+  unavailableReason,
 }: {
-  data: StrategyExplainResponse;
-  onSymbolChange: (symbol: string) => void;
+  strategyId: string;
+  winningTrade: StrategyExampleTrade | null;
+  losingTrade: StrategyExampleTrade | null;
+  unavailableReason: string;
 }) {
-  if (data.trades_unavailable_reason) {
+  const queryClient = useQueryClient();
+  const recompute = useMutation({
+    mutationFn: () => adminApi.recomputeBacktests(),
+  });
+
+  if (!winningTrade && !losingTrade) {
+    // "structurally unsupported" reasons are written in Go and start with
+    // "backtest:" (see backtest.ErrNotBacktestable) -- the recompute button
+    // would just fail the same way again, so it's only offered for the
+    // "hasn't run yet" case.
+    const structurallyUnsupported = unavailableReason.startsWith("backtest:");
     return (
       <div className="rounded-xl border border-border bg-card p-5">
-        <p className="text-xs uppercase tracking-widest text-muted-foreground">Example chart</p>
+        <p className="text-xs uppercase tracking-widest text-muted-foreground">Example trades</p>
+        <p className="mt-2 text-sm text-muted-foreground">{unavailableReason}</p>
+        {!structurallyUnsupported && (
+          <button
+            onClick={() => recompute.mutate()}
+            disabled={recompute.isPending}
+            className="mt-3 rounded-md bg-primary/15 px-3 py-1.5 text-xs font-medium text-primary hover:bg-primary/25 disabled:opacity-50"
+          >
+            {recompute.isPending ? "Starting sweep…" : "Run backtest sweep now"}
+          </button>
+        )}
+        {recompute.isSuccess && (
+          <p className="mt-2 text-xs text-muted-foreground">
+            Sweep started in the background across every strategy -- it can take a while (one
+            full-universe backtest per strategy). Reopen this strategy in a few minutes.
+          </p>
+        )}
+      </div>
+    );
+  }
+
+  return (
+    <div className="grid gap-4 md:grid-cols-2">
+      <ExampleTradeCard trade={winningTrade} kind="win" />
+      <ExampleTradeCard trade={losingTrade} kind="loss" />
+      <button
+        onClick={() => {
+          recompute.mutate(undefined, {
+            onSuccess: () =>
+              queryClient.invalidateQueries({ queryKey: ["adm-strategy-explain", strategyId] }),
+          });
+        }}
+        disabled={recompute.isPending}
+        className="text-left text-xs text-muted-foreground underline decoration-dotted hover:text-foreground disabled:opacity-50 md:col-span-2"
+      >
+        {recompute.isPending
+          ? "Starting sweep…"
+          : recompute.isSuccess
+            ? "Sweep started -- examples refresh once it completes (can take a while)."
+            : "Recompute every strategy's examples now"}
+      </button>
+    </div>
+  );
+}
+
+function ExampleTradeCard({
+  trade,
+  kind,
+}: {
+  trade: StrategyExampleTrade | null;
+  kind: "win" | "loss";
+}) {
+  const label = kind === "win" ? "Winning trade" : "Losing trade";
+  if (!trade) {
+    return (
+      <div className="rounded-xl border border-border bg-card p-4">
+        <p className="text-xs uppercase tracking-widest text-muted-foreground">{label}</p>
         <p className="mt-2 text-sm text-muted-foreground">
-          No backtest-derived example is available for this strategy:{" "}
-          {data.trades_unavailable_reason}
+          No {kind === "win" ? "winning" : "losing"} close recorded yet in this strategy's backtest
+          history.
         </p>
       </div>
     );
   }
 
-  const chosenSymbol = data.selected_symbol;
-  const trades = data.trades;
-  const markers: TradeMarker[] = trades.map((t) => ({
-    time: t.date,
-    side: t.side,
-    price: t.price,
-  }));
-
   return (
-    <div className="space-y-3">
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-card p-4">
-        <div>
-          <p className="text-xs uppercase tracking-widest text-muted-foreground">
-            Example: real backtest trades
-          </p>
-          <p className="mt-1 text-sm text-muted-foreground">
-            Buy/sell points this strategy's own rules generated on {chosenSymbol || "—"}, replayed
-            against real stored price history ({data.bars_available.toLocaleString("en-IN")} bars
-            across the universe, {inr(data.capital)} starting capital).
-          </p>
-        </div>
-        {data.symbols.length > 1 && (
-          <select
-            value={chosenSymbol}
-            onChange={(e) => onSymbolChange(e.target.value)}
-            className="rounded-md border border-border bg-surface px-2 py-1.5 text-sm"
-          >
-            {data.symbols.map((s) => (
-              <option key={s.symbol} value={s.symbol}>
-                {s.symbol} ({s.trade_count} trades)
-              </option>
-            ))}
-          </select>
-        )}
+    <div className="space-y-3 rounded-xl border border-border bg-card p-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <p className="text-xs uppercase tracking-widest text-muted-foreground">
+          {label} -- {trade.symbol}
+        </p>
+        <span
+          className={cn(
+            "rounded-full px-2 py-1 text-xs font-medium",
+            kind === "win" ? "bg-success/10 text-success" : "bg-destructive/10 text-destructive",
+          )}
+        >
+          {inr(trade.pnl, { sign: true })} ({trade.pnl_pct >= 0 ? "+" : ""}
+          {trade.pnl_pct.toFixed(1)}%)
+        </span>
       </div>
 
-      {chosenSymbol ? (
-        <TradingChart symbol={chosenSymbol} markers={markers} />
-      ) : (
-        <div className="rounded-xl border border-border bg-card p-5 text-sm text-muted-foreground">
-          This strategy's own rules generated no trades against the currently collected history --
-          nothing to chart yet.
-        </div>
-      )}
+      <ExampleTradeChart
+        symbol={trade.symbol}
+        entryDate={trade.entry_date}
+        entryPrice={trade.entry_price}
+        exitDate={trade.exit_date}
+        exitPrice={trade.exit_price}
+        kind={kind}
+      />
 
-      {trades.length > 0 && (
-        <div className="overflow-x-auto rounded-xl border border-border bg-card">
-          <table className="w-full text-xs">
-            <thead className="text-muted-foreground">
-              <tr>
-                <th className="p-3 text-left">Date</th>
-                <th className="p-3 text-left">Side</th>
-                <th className="p-3 text-right">Qty</th>
-                <th className="p-3 text-right">Price</th>
-                <th className="p-3 text-right">P&amp;L</th>
-                <th className="p-3 text-right">Hold days</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-border">
-              {trades.map((t: StrategyExampleTrade, i: number) => (
-                <tr key={i}>
-                  <td className="p-3">{dateOnly(t.date)}</td>
-                  <td className={cn("p-3", t.side === "buy" ? "text-success" : "text-destructive")}>
-                    {t.side.toUpperCase()}
-                  </td>
-                  <td className="num p-3 text-right">{t.qty.toFixed(2)}</td>
-                  <td className="num p-3 text-right">{price(t.price)}</td>
-                  <td
-                    className={cn(
-                      "num p-3 text-right",
-                      t.side === "sell" ? (t.pnl >= 0 ? "text-success" : "text-destructive") : "",
-                    )}
-                  >
-                    {t.side === "sell" ? inr(t.pnl, { sign: true }) : "—"}
-                  </td>
-                  <td className="num p-3 text-right">{t.side === "sell" ? t.hold_days : "—"}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+      <div className="grid grid-cols-2 gap-3 text-xs">
+        <div>
+          <p className="text-muted-foreground">Entry</p>
+          <p className="font-mono">{dateOnly(trade.entry_date)}</p>
+          <p className="num font-mono">{price(trade.entry_price)}</p>
         </div>
-      )}
-
-      {data.assumptions.length > 0 && (
-        <div className="rounded-xl border border-border bg-card p-4">
-          <p className="mb-2 text-xs uppercase tracking-widest text-muted-foreground">
-            Backtest assumptions
-          </p>
-          <ul className="space-y-1 text-xs text-muted-foreground">
-            {data.assumptions.map((a, i) => (
-              <li key={i}>{a}</li>
-            ))}
-          </ul>
+        <div>
+          <p className="text-muted-foreground">Exit</p>
+          <p className="font-mono">{dateOnly(trade.exit_date)}</p>
+          <p className="num font-mono">{price(trade.exit_price)}</p>
         </div>
-      )}
+        <div>
+          <p className="text-muted-foreground">Qty</p>
+          <p className="num font-mono">{trade.qty.toFixed(2)}</p>
+        </div>
+        <div>
+          <p className="text-muted-foreground">Hold period</p>
+          <p className="font-mono">{trade.hold_days} days</p>
+        </div>
+      </div>
+      <p className="text-xs text-muted-foreground">
+        Dates are daily-bar closes from the real replayed history (see this strategy's own backtest
+        assumptions) -- this harness has no intraday fill timestamp.
+      </p>
     </div>
   );
 }

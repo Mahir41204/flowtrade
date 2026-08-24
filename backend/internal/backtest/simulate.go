@@ -140,8 +140,10 @@ func simulate(
 			cash += proceeds - cost
 
 			holdDays := 0
+			entryDate := time.Time{}
 			if opened, ok := openedAt[target.Symbol]; ok {
 				holdDays = int(day.Sub(opened).Hours() / 24)
+				entryDate = opened
 			}
 
 			remaining := current.Qty - qtySold
@@ -154,6 +156,7 @@ func simulate(
 			trades = append(trades, Trade{
 				Symbol: target.Symbol, Side: "sell", Qty: qtySold, Price: price, Date: day,
 				PnL: pnl, HoldDays: holdDays,
+				EntryDate: entryDate, EntryPrice: current.AvgCost,
 			})
 		}
 

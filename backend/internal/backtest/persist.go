@@ -6,8 +6,10 @@ import (
 	"flowtrade/internal/marketdata"
 	"flowtrade/internal/models"
 	"math"
+	"time"
 
 	"github.com/google/uuid"
+	"gorm.io/gorm/clause"
 )
 
 // DefaultWalkForwardWindows splits the available history into this many
@@ -99,6 +101,14 @@ func RunAndPersist(strategy models.Strategy, requestedBy uuid.UUID, triggeredBy 
 		}
 		statsJSON, _ := json.Marshal(statsPatch)
 		database.DB.Model(&models.Strategy{}).Where("id = ?", strategy.ID).Update("stats", string(statsJSON))
+
+		// Same gate as the marketplace stats above -- only a canonical
+		// (full-universe) run gets to speak for what "a real trade from this
+		// strategy" looks like on the admin Strategy Guide. A user's own
+		// narrowed-watchlist run must never overwrite that with an
+		// unrepresentative example, for the identical reason it never
+		// overwrites Strategy.Stats.
+		updateExampleTrades(strategy.ID, result.Aggregate.Trades)
 	}
 
 	return run, windows, nil
@@ -106,4 +116,55 @@ func RunAndPersist(strategy models.Strategy, requestedBy uuid.UUID, triggeredBy 
 
 func round2(f float64) float64 {
 	return math.Round(f*100) / 100
+}
+
+// updateExampleTrades finds the most recent winning close and the most
+// recent losing close in a canonical sweep's own trade list, and upserts
+// them as this strategy's admin Strategy Guide examples -- see
+// models.StrategyExampleTrade's own doc comment. "Most recent" rather than
+// "largest" or "longest-held": the point is showing what this strategy
+// looks like trading NOW, not cherry-picking its best/worst historical
+// moment. Either or both can end up nil (a very young strategy with no
+// closed losing trade yet, say) -- upsertOne no-ops on nil rather than
+// writing a zero-value row.
+func updateExampleTrades(strategyID uuid.UUID, trades []Trade) {
+	var win, loss *Trade
+	for i := range trades {
+		t := &trades[i]
+		if t.Side != "sell" {
+			continue
+		}
+		if t.PnL > 0 && (win == nil || t.Date.After(win.Date)) {
+			win = t
+		}
+		if t.PnL < 0 && (loss == nil || t.Date.After(loss.Date)) {
+			loss = t
+		}
+	}
+
+	upsertOne := func(kind string, t *Trade) {
+		if t == nil {
+			return
+		}
+		pnlPct := 0.0
+		if t.EntryPrice > 0 {
+			pnlPct = (t.Price - t.EntryPrice) / t.EntryPrice * 100
+		}
+		row := models.StrategyExampleTrade{
+			ID: uuid.New(), StrategyID: strategyID, Kind: kind, Symbol: t.Symbol,
+			EntryDate: t.EntryDate, EntryPrice: t.EntryPrice,
+			ExitDate: t.Date, ExitPrice: t.Price,
+			Qty: t.Qty, PnL: t.PnL, PnLPct: pnlPct, HoldDays: t.HoldDays,
+			ComputedAt: time.Now(),
+		}
+		database.DB.Clauses(clause.OnConflict{
+			Columns: []clause.Column{{Name: "strategy_id"}, {Name: "kind"}},
+			DoUpdates: clause.AssignmentColumns([]string{
+				"symbol", "entry_date", "entry_price", "exit_date", "exit_price",
+				"qty", "pnl", "pnl_pct", "hold_days", "computed_at",
+			}),
+		}).Create(&row)
+	}
+	upsertOne("win", win)
+	upsertOne("loss", loss)
 }
