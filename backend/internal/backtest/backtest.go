@@ -84,13 +84,13 @@ type Config struct {
 }
 
 type Trade struct {
-	Symbol   string
-	Side     string // buy|sell
-	Qty      float64
-	Price    float64
-	Date     time.Time
-	PnL      float64 // only meaningful for sell
-	HoldDays int     // only meaningful for sell
+	Symbol   string    `json:"symbol"`
+	Side     string    `json:"side"` // buy|sell
+	Qty      float64   `json:"qty"`
+	Price    float64   `json:"price"`
+	Date     time.Time `json:"date"`
+	PnL      float64   `json:"pnl"`       // only meaningful for sell
+	HoldDays int       `json:"hold_days"` // only meaningful for sell
 }
 
 // PeriodResult is one simulated stretch of time -- either the full backtest
@@ -109,6 +109,16 @@ type PeriodResult struct {
 	TotalTrades    int
 	AvgHoldDays    float64
 	TradingDays    int
+	// Trades is every individual fill this period generated, in chronological
+	// order -- populated by summarize() but not read by RunAndPersist (which
+	// only pulls the aggregate stats above into models.BacktestRun/
+	// BacktestWindowResult) and not reachable through the public
+	// POST .../backtest response (BacktestHandler.Run returns the persisted
+	// DB rows, never this struct directly). The one consumer is
+	// BacktestHandler.ExampleTrades, an admin-only endpoint that calls Run
+	// directly to chart real entry/exit points for the admin strategy guide
+	// -- see that handler's own doc comment.
+	Trades []Trade
 }
 
 type Result struct {

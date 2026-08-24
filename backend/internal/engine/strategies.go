@@ -590,15 +590,30 @@ func SectorRotation(ctx StrategyContext) StrategyResult {
 		return (marketdata.TrailingReturn(closes, 63, 0) + marketdata.TrailingReturn(closes, 126, 0)) / 2, true
 	}
 
+	// Sectors, in a fixed order -- Go randomizes map iteration order on
+	// every single range over bySector, which used to feed directly into
+	// the loop below and made `scores`' PRE-sort order (and therefore which
+	// sector wins a tie for the topK cutoff, or a tie's position relative to
+	// other ties) different on every call, sort.Slice being unstable. Same
+	// backtest, same strategy, same data -- different result on rerun,
+	// exactly when two sectors' average relative strength tied or nearly
+	// tied. Sorting the keys first makes every downstream step, including
+	// the tie-break, deterministic.
+	sectorNames := make([]string, 0, len(bySector))
+	for sector := range bySector {
+		sectorNames = append(sectorNames, sector)
+	}
+	sort.Strings(sectorNames)
+
 	type sectorScore struct {
 		sector string
 		score  float64
 	}
 	var scores []sectorScore
-	for sector, syms := range bySector {
+	for _, sector := range sectorNames {
 		var total float64
 		var n int
-		for _, s := range syms {
+		for _, s := range bySector[sector] {
 			score, ok := relStrength(s.Ticker)
 			if !ok {
 				continue
@@ -779,16 +794,31 @@ func DualMomentumGEM(ctx StrategyContext) StrategyResult {
 // -----------------------------------------------------------------------------
 func PermanentPortfolio(ctx StrategyContext) StrategyResult {
 	band := ctx.Config.Float("rebalanceBandPct", 5.0) / 100.0
-	sleeves := map[string]float64{
-		marketdata.AssetDomesticEquity: 0.25,
-		marketdata.AssetGilt:           0.25,
-		marketdata.AssetGold:           0.25,
-		marketdata.AssetCash:           0.25,
+	// A fixed-order slice, not a map -- Go randomizes map iteration order on
+	// every range, which used to pick a different sleeve as `driftedSleeve`
+	// on every otherwise-identical call (cosmetic: it only ever named the
+	// reason string, since ALL four sleeves are rebalanced together once
+	// any one trips the band) AND emitted the four rebalance targets in a
+	// different order on every call. That second part isn't cosmetic: a
+	// rebalance that needs to BUY more than one sleeve at once can be cash-
+	// constrained (see backtest.simulate's affordableNotional scaling), and
+	// which buy lands first decides which sleeve gets scaled down when that
+	// happens -- a same-strategy, same-data backtest producing different
+	// trades (and therefore different P&L/Sharpe/drawdown) on rerun.
+	sleeves := []struct {
+		symbol string
+		weight float64
+	}{
+		{marketdata.AssetDomesticEquity, 0.25},
+		{marketdata.AssetGilt, 0.25},
+		{marketdata.AssetGold, 0.25},
+		{marketdata.AssetCash, 0.25},
 	}
 
 	driftedSleeve := ""
 	driftDetected := false
-	for sym, target := range sleeves {
+	for _, sleeve := range sleeves {
+		sym, target := sleeve.symbol, sleeve.weight
 		// Latest real close, not marketdata.PriceAtAny's synthetic series --
 		// weighing a real holding against an invented price would report
 		// drift that isn't there (and miss drift that is).
@@ -811,7 +841,8 @@ func PermanentPortfolio(ctx StrategyContext) StrategyResult {
 	var targets []TargetPosition
 	if driftDetected {
 		reason := fmt.Sprintf("Rebalancing back to the fixed 25/25/25/25 all-weather allocation (%s sleeve drifted beyond the %.0f%% band)", driftedSleeve, band*100)
-		for sym, w := range sleeves {
+		for _, sleeve := range sleeves {
+			sym, w := sleeve.symbol, sleeve.weight
 			targets = append(targets, TargetPosition{Symbol: sym, TargetWeight: w, Reason: reason, TriggeredRule: "permanent_portfolio_rebalance"})
 		}
 	}

@@ -356,6 +356,13 @@ func SetupRoutes(r *gin.Engine) {
 				// not a bare status string. See models.SEBIRegistration.
 				// Reading the history is support-desk-safe; filing/revoking a
 				// real regulatory registration is not.
+				// Admin Strategy Guide -- real entry/exit numbers, formulas,
+				// and an example backtest-derived trade list per strategy
+				// (see handlers.BacktestHandler.ExampleTrades). Same CPU
+				// cost/rate-limit shape as the public backtest route above,
+				// so it carries the identical per-route limiter.
+				adminGroup.GET("/strategies/:id/explain",
+					anyAdminScope, middleware.RateLimit("admin-strategy-explain", 10, time.Minute), backtestHandler.ExampleTrades)
 				adminGroup.GET("/strategies/:id/sebi-registrations", anyAdminScope, adminHandler.ListSEBIRegistrations)
 				adminGroup.POST("/strategies/:id/sebi-registration", tradingOrHigher, adminHandler.FileSEBIRegistration)
 				adminGroup.POST("/sebi-registrations/:id/revoke", tradingOrHigher, adminHandler.RevokeSEBIRegistration)

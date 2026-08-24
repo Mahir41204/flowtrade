@@ -76,6 +76,58 @@ export interface BacktestRunWithWindows extends BacktestRun {
   windows: BacktestWindowResult[];
 }
 
+/** One rule/parameter of a strategy, admin-only -- see backend
+ * engine.ParamDoc. */
+export interface StrategyParamDoc {
+  name: string;
+  default: string;
+  meaning: string;
+}
+
+/** Admin-only strategy documentation: exact entry/exit rules, the formulas
+ * behind every indicator, and real default parameters -- see backend
+ * engine.StrategyExplainer. Served only through
+ * GET /api/admin/strategies/:id/explain. */
+export interface StrategyExplainer {
+  overview: string;
+  formulas: string[];
+  parameters: StrategyParamDoc[];
+  entry_rule: string;
+  exit_rule: string;
+  position_sizing: string;
+  rebalance: string;
+  notes: string[];
+}
+
+/** One fill from a non-persisted admin backtest run -- see backend
+ * backtest.Trade. */
+export interface StrategyExampleTrade {
+  symbol: string;
+  side: "buy" | "sell";
+  qty: number;
+  price: number;
+  date: string;
+  pnl: number;
+  hold_days: number;
+}
+
+/** GET /api/admin/strategies/:id/explain -- see
+ * handlers.BacktestHandler.ExampleTrades. */
+export interface StrategyExplainResponse {
+  engine_key: string;
+  explainer: StrategyExplainer;
+  symbols: { symbol: string; trade_count: number }[];
+  selected_symbol: string;
+  trades: StrategyExampleTrade[];
+  assumptions: string[];
+  capital: number;
+  bars_available: number;
+  /** Set only when this strategy has no backtest-derived example (no usable
+   * history yet, or a session-timed strategy this harness can't price at
+   * all) -- the explainer is still valid and worth showing on its own. */
+  trades_unavailable_reason?: string;
+}
+
 export interface ReconciliationDiscrepancy {
   type: "status_mismatch" | "order_missing_from_broker" | "untracked_position";
   order_id?: string;

@@ -216,7 +216,7 @@ func simulate(
 
 func summarize(start, end time.Time, startingEquity float64, equity []float64, trades []Trade, periodsPerYear float64) PeriodResult {
 	r := PeriodResult{
-		Start: start, End: end, StartingEquity: startingEquity, TradingDays: len(equity),
+		Start: start, End: end, StartingEquity: startingEquity, TradingDays: len(equity), Trades: trades,
 	}
 	if len(equity) == 0 {
 		r.EndingEquity = startingEquity

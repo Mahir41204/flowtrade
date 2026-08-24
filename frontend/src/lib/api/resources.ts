@@ -48,6 +48,7 @@ import type {
   Recommendation,
   StrategyReport,
   AuditLogEntry,
+  StrategyExplainResponse,
 } from "./types";
 
 /** Safely parse a field the Go API sends as a raw JSON string (jsonb columns are typed `string` in Go). */
@@ -760,6 +761,14 @@ export const adminApi = {
     apiRequest<SEBIRegistration>(`/api/admin/strategies/${strategyId}/sebi-registration`, {
       method: "POST",
       body,
+    }),
+  /** Admin Strategy Guide: real entry/exit numbers, formulas, and an
+   * example backtest-derived trade list for one strategy -- see
+   * handlers.BacktestHandler.ExampleTrades. Pass `symbol` to chart a
+   * specific traded name instead of whichever one traded most often. */
+  strategyExplain: (strategyId: string, symbol?: string) =>
+    apiRequest<StrategyExplainResponse>(`/api/admin/strategies/${strategyId}/explain`, {
+      query: { symbol },
     }),
   revokeSebiRegistration: (registrationId: string, reason: string) =>
     apiRequest<SEBIRegistration>(`/api/admin/sebi-registrations/${registrationId}/revoke`, {

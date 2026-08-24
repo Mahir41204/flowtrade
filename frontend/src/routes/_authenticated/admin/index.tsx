@@ -9,6 +9,7 @@ import { Button } from "@/components/ui/button";
 import { usePromptDialog, PromptDialog } from "@/components/rf/admin/prompt-dialog";
 import { AutomationsTab } from "@/components/rf/admin/automations-tab";
 import { StrategiesTab } from "@/components/rf/admin/strategies-tab";
+import { StrategyGuideTab } from "@/components/rf/admin/strategy-guide-tab";
 import { TradesTab } from "@/components/rf/admin/trades-tab";
 import { BrokerHealthTab } from "@/components/rf/admin/brokers-tab";
 import { RiskEventsTab } from "@/components/rf/admin/risk-events-tab";
@@ -181,6 +182,7 @@ function Admin() {
               </TabsTrigger>
               <TabsTrigger value="customers">Customers</TabsTrigger>
               <TabsTrigger value="strategies">Strategies</TabsTrigger>
+              <TabsTrigger value="strategy-guide">Strategy guide</TabsTrigger>
               <TabsTrigger value="trades">Trades</TabsTrigger>
               <TabsTrigger value="brokers">Broker health</TabsTrigger>
               <TabsTrigger value="risk">Risk events</TabsTrigger>
@@ -210,6 +212,9 @@ function Admin() {
           </TabsContent>
           <TabsContent value="strategies" className="mt-4 space-y-4">
             <StrategiesTab canTradingOps={canTradingOps} openPromptDialog={promptDialog.open} />
+          </TabsContent>
+          <TabsContent value="strategy-guide" className="mt-4">
+            <StrategyGuideTab />
           </TabsContent>
           <TabsContent value="trades" className="mt-4 rounded-xl border border-border bg-card">
             <TradesTab trades={trades} />

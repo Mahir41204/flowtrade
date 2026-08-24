@@ -2,12 +2,16 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
   createChart,
+  createSeriesMarkers,
   ColorType,
   CandlestickSeries,
   HistogramSeries,
   LineSeries,
   type IChartApi,
   type ISeriesApi,
+  type ISeriesMarkersPluginApi,
+  type SeriesMarker,
+  type Time,
   type UTCTimestamp,
 } from "lightweight-charts";
 import { marketApi } from "@/lib/api/resources";
@@ -96,6 +100,15 @@ function toUTCTimestamp(iso: string): UTCTimestamp {
   return Math.floor(new Date(iso).getTime() / 1000) as UTCTimestamp;
 }
 
+/** One entry/exit point to highlight on the chart -- see the admin Strategy
+ * Guide's use of this, backed by real backtest.Trade rows, not synthetic
+ * examples. */
+export interface TradeMarker {
+  time: string;
+  side: "buy" | "sell";
+  price: number;
+}
+
 function sma(candles: LiveCandle[], period: number): { time: UTCTimestamp; value: number }[] {
   if (candles.length < period) return [];
   const out: { time: UTCTimestamp; value: number }[] = [];
@@ -119,7 +132,17 @@ function sma(candles: LiveCandle[], period: number): { time: UTCTimestamp; value
  * collected, honestly-labeled synthetic fallback otherwise -- see
  * LiveQuote.source elsewhere in this codebase).
  */
-export function TradingChart({ symbol, height = 480 }: { symbol: string; height?: number }) {
+export function TradingChart({
+  symbol,
+  height = 480,
+  markers,
+}: {
+  symbol: string;
+  height?: number;
+  /** Buy/sell points to highlight as arrows on the candle series -- omit for
+   * the normal chart with no annotations. */
+  markers?: TradeMarker[];
+}) {
   const [timeframeIdx, setTimeframeIdx] = useState(4); // default 1D
   const [showSMA20, setShowSMA20] = useState(true);
   const [showSMA50, setShowSMA50] = useState(true);
@@ -145,7 +168,9 @@ export function TradingChart({ symbol, height = 480 }: { symbol: string; height?
   const timeframe = customRange
     ? resolveCustomRange(customRange.amount, customRange.unit)
     : TIMEFRAMES[timeframeIdx];
-  const customLabel = customRange ? `${customRange.amount}${CUSTOM_UNIT_LABELS[customRange.unit]}` : null;
+  const customLabel = customRange
+    ? `${customRange.amount}${CUSTOM_UNIT_LABELS[customRange.unit]}`
+    : null;
 
   const containerRef = useRef<HTMLDivElement>(null);
   const chartRef = useRef<IChartApi | null>(null);
@@ -153,6 +178,7 @@ export function TradingChart({ symbol, height = 480 }: { symbol: string; height?
   const volumeSeriesRef = useRef<ISeriesApi<"Histogram"> | null>(null);
   const sma20SeriesRef = useRef<ISeriesApi<"Line"> | null>(null);
   const sma50SeriesRef = useRef<ISeriesApi<"Line"> | null>(null);
+  const markersPluginRef = useRef<ISeriesMarkersPluginApi<Time> | null>(null);
 
   const [hover, setHover] = useState<{
     open: number;
@@ -236,6 +262,12 @@ export function TradingChart({ symbol, height = 480 }: { symbol: string; height?
       lastValueVisible: false,
     });
 
+    // The markers plugin attaches to the candle series (it renders arrows
+    // on top of it) -- created empty here alongside the series itself, and
+    // populated by the data effect below via setMarkers() whenever the
+    // `markers` prop or the loaded candles change.
+    const markersPlugin = createSeriesMarkers(candleSeries, []);
+
     chart.subscribeCrosshairMove((param) => {
       if (!param.time) {
         setHover(null);
@@ -268,11 +300,13 @@ export function TradingChart({ symbol, height = 480 }: { symbol: string; height?
     volumeSeriesRef.current = volumeSeries;
     sma20SeriesRef.current = sma20Series;
     sma50SeriesRef.current = sma50Series;
+    markersPluginRef.current = markersPlugin;
 
     return () => {
       resizeObserver.disconnect();
       chart.remove();
       chartRef.current = null;
+      markersPluginRef.current = null;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [symbol, height]);
@@ -306,8 +340,22 @@ export function TradingChart({ symbol, height = 480 }: { symbol: string; height?
     sma20SeriesRef.current?.setData(showSMA20 ? sma(candles, 20) : []);
     sma50SeriesRef.current?.setData(showSMA50 ? sma(candles, 50) : []);
 
+    if (markersPluginRef.current) {
+      const sorted = [...(markers ?? [])].sort(
+        (a, b) => new Date(a.time).getTime() - new Date(b.time).getTime(),
+      );
+      const seriesMarkers: SeriesMarker<Time>[] = sorted.map((m) => ({
+        time: toUTCTimestamp(m.time),
+        position: m.side === "buy" ? "belowBar" : "aboveBar",
+        color: m.side === "buy" ? colors.up : colors.down,
+        shape: m.side === "buy" ? "arrowUp" : "arrowDown",
+        text: m.side === "buy" ? "BUY" : "SELL",
+      }));
+      markersPluginRef.current.setMarkers(seriesMarkers);
+    }
+
     chartRef.current?.timeScale().fitContent();
-  }, [candles, showVolume, showSMA20, showSMA50, colors.up, colors.down]);
+  }, [candles, showVolume, showSMA20, showSMA50, colors.up, colors.down, markers]);
 
   const last = candles[candles.length - 1];
   const displayed = hover ?? (last ? { ...last } : null);
@@ -336,7 +384,9 @@ export function TradingChart({ symbol, height = 480 }: { symbol: string; height?
           <button
             onClick={() => {
               setCustomDraft(
-                customRange ? { amount: String(customRange.amount), unit: customRange.unit } : customDraft,
+                customRange
+                  ? { amount: String(customRange.amount), unit: customRange.unit }
+                  : customDraft,
               );
               setCustomOpen((v) => !v);
             }}
@@ -361,7 +411,9 @@ export function TradingChart({ symbol, height = 480 }: { symbol: string; height?
               />
               <select
                 value={customDraft.unit}
-                onChange={(e) => setCustomDraft((d) => ({ ...d, unit: e.target.value as CustomUnit }))}
+                onChange={(e) =>
+                  setCustomDraft((d) => ({ ...d, unit: e.target.value as CustomUnit }))
+                }
                 className="rounded-md border border-border bg-surface px-2 py-1 text-xs"
               >
                 <option value="minutes">minutes</option>
