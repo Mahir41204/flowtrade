@@ -6,9 +6,13 @@ import (
 	"errors"
 	"flowtrade/internal/audit"
 	"flowtrade/internal/backtest"
+	"flowtrade/internal/billing/razorpay"
+	"flowtrade/internal/broker"
 	"flowtrade/internal/config"
 	"flowtrade/internal/database"
 	"flowtrade/internal/featureflags"
+	"flowtrade/internal/kyc/cashfree"
+	"flowtrade/internal/kyc/persona"
 	"flowtrade/internal/livemarket"
 	"flowtrade/internal/marketdata"
 	"flowtrade/internal/models"
@@ -404,7 +408,54 @@ func (h *AdminHandler) GetSystemStats(c *gin.Context) {
 		"market_status":       marketReason,
 		"engine_tick_seconds": 8,
 		"static_ip_confirmed": config.AppConfig.StaticIPConfirmed,
+		"integrations":        integrationStatus(),
 	})
+}
+
+// configuredChecker is every "ready but not activated" integration
+// client's own Configured() method (motilaloswal.Client, upstox.Client,
+// razorpay.Client, cashfree.Client, persona.Client -- see each one's own
+// doc comment), asserted against here rather than duplicated: FT-01's
+// whole failure mode was config-reading logic drifting out of sync with
+// what these clients actually check, and re-deriving "is Motilal
+// configured" from raw config fields here would risk the exact same
+// drift the second either side changes.
+type configuredChecker interface{ Configured() bool }
+
+// brokerConfigured reports whether the registered broker.Broker for code
+// also implements configuredChecker and reports itself configured. False
+// for a broker that isn't registered at all, or whose adapter (a
+// simulated stub, see broker.RegisterStubs) has no real Configured()
+// notion in the first place -- both cases correctly read as "not a real,
+// vendor-configured integration."
+func brokerConfigured(code string) bool {
+	b, ok := broker.Get(code)
+	if !ok {
+		return false
+	}
+	cc, ok := b.(configuredChecker)
+	return ok && cc.Configured()
+}
+
+// integrationStatus answers the question W2-03/FT-01 exists for: which of
+// this app's "ready but not activated" third-party integrations actually
+// have real credentials set, right now, in THIS running process -- so a
+// silently-broken env var binding (see config.bindAllConfigEnvVars' own
+// history) or a simply-forgotten setup step shows up on the admin System
+// tab instead of only being discoverable by an integration failing at the
+// exact moment a customer needed it.
+func integrationStatus() gin.H {
+	return gin.H{
+		"motilal_oswal": brokerConfigured("motilal_oswal"),
+		"upstox":        brokerConfigured("upstox"),
+		"persona":       persona.Svc != nil && persona.Svc.Configured(),
+		"cashfree":      cashfree.Svc != nil && cashfree.Svc.Configured(),
+		"razorpay":      razorpay.Svc != nil && razorpay.Svc.Configured(),
+		// Email has no Configured() client of its own (see
+		// handlers.sendAuthLink) -- either path being set is what
+		// alerts.SendEmail itself checks before no-op'ing.
+		"email": config.AppConfig.SMTPHost != "" || config.AppConfig.BrevoAPIKey != "",
+	}
 }
 
 // HaltAutomations pauses every running automation across every user -- the
@@ -869,14 +920,24 @@ func (h *AdminHandler) FileSEBIRegistration(c *gin.Context) {
 		RegistrationNumber: req.RegistrationNumber, DocumentReference: req.DocumentReference,
 		Notes: req.Notes, FiledBy: actorID,
 	}
-	if err := database.DB.Create(&registration).Error; err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to file SEBI registration"})
-		return
-	}
-
 	previous := strategy.SEBIRegistrationStatus
-	if err := database.DB.Model(&strategy).Update("sebi_registration_status", req.Status).Error; err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to update strategy SEBI status"})
+	// One transaction, not two independent writes: automation.go's live
+	// gate reads ONLY Strategy.SEBIRegistrationStatus (a deliberate
+	// denormalized cache, see models.SEBIRegistration's own doc comment,
+	// kept for a cheap read with no join on every live deployment) -- if
+	// the filing row committed but this update didn't (a crash, a dropped
+	// connection, anything between the two calls this replaced), the cache
+	// would say "registered" for a strategy with no actual active filing,
+	// and the live gate would trust it. Wrapping both in one transaction
+	// makes that drift impossible: either the filing exists AND the cache
+	// reflects it, or neither write happened at all.
+	if err := database.DB.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Create(&registration).Error; err != nil {
+			return err
+		}
+		return tx.Model(&strategy).Update("sebi_registration_status", req.Status).Error
+	}); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to file SEBI registration"})
 		return
 	}
 
@@ -928,14 +989,20 @@ func (h *AdminHandler) RevokeSEBIRegistration(c *gin.Context) {
 	registration.RevokedBy = &actorID
 	registration.RevokedAt = &now
 	registration.RevokedReason = req.Reason
-	if err := database.DB.Save(&registration).Error; err != nil {
+	// One transaction, not two independent writes -- see
+	// FileSEBIRegistration's identical reasoning, doubly important on this
+	// path: a drift where the filing row shows revoked but the cache
+	// automation.go's live gate actually reads still says "registered"
+	// would let a strategy that should be BLOCKED from live trading keep
+	// trading, the worse of the two possible drift directions.
+	if err := database.DB.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Save(&registration).Error; err != nil {
+			return err
+		}
+		return tx.Model(&models.Strategy{}).Where("id = ?", registration.StrategyID).
+			Update("sebi_registration_status", models.SEBIStrategyStatusRevoked).Error
+	}); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to revoke SEBI registration"})
-		return
-	}
-
-	if err := database.DB.Model(&models.Strategy{}).Where("id = ?", registration.StrategyID).
-		Update("sebi_registration_status", models.SEBIStrategyStatusRevoked).Error; err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to update strategy SEBI status"})
 		return
 	}
 

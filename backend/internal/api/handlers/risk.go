@@ -28,6 +28,36 @@ func (h *RiskHandler) GetSettings(c *gin.Context) {
 	c.JSON(http.StatusOK, settings)
 }
 
+// validRiskProfiles mirrors UpdateRiskSettingsRequest.RiskProfile's own
+// `oneof` list exactly -- kept as a real Go set (not just a validator tag)
+// so GetProfileDefaults can reject an unknown name outright rather than
+// silently handing back Balanced's numbers for it (risk.DefaultRiskSetting's
+// own switch does that silently, which is the right behavior for ITS
+// callers -- always resolving to something -- but wrong for an endpoint a
+// client uses to preview a specific named profile).
+var validRiskProfiles = map[string]bool{
+	risk.ProfileConservative: true, risk.ProfileBalanced: true, risk.ProfileAggressive: true,
+	risk.ProfileInstitutional: true, risk.ProfileGrowth: true, risk.ProfileIncome: true,
+	risk.ProfileCapitalPreservation: true, risk.ProfileSwing: true, risk.ProfileMomentum: true,
+	risk.ProfileLongTermInvesting: true,
+}
+
+// GetProfileDefaults returns the preset risk-control values for a named
+// profile (risk.DefaultRiskSetting) WITHOUT touching this user's actually
+// saved settings. Two callers: the Risk Controls page previews what
+// switching the profile dropdown would apply before Save is pressed, and
+// the deploy wizard seeds its two per-automation overrides from the user's
+// real current profile instead of a fixed guess.
+func (h *RiskHandler) GetProfileDefaults(c *gin.Context) {
+	userID, _ := c.Get("user_id")
+	profile := c.Param("profile")
+	if !validRiskProfiles[profile] {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "unknown risk profile"})
+		return
+	}
+	c.JSON(http.StatusOK, risk.DefaultRiskSetting(userID.(uuid.UUID), profile))
+}
+
 // UpdateRiskSettingsRequest is deliberately separate from models.RiskSetting
 // (same pattern as UpdateProfile's inline struct): binding it directly to
 // the DB model previously let a client set any risk guard to any value at

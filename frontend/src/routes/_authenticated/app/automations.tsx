@@ -7,6 +7,7 @@ import type { Automation, AutomationHeldPosition, AutomationPnL } from "@/lib/ap
 import { useAuthUser } from "@/lib/use-auth";
 import { useMarketOpen } from "@/lib/use-market-status";
 import { PageBody, PageHeader, Section, Empty } from "@/components/rf/primitives";
+import { AutomationEditDialog } from "@/components/rf/automation-edit-dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
@@ -15,11 +16,11 @@ import {
   Coins,
   Octagon,
   Pause,
+  Pencil,
   Play,
   ShieldAlert,
   Square,
   Trash2,
-  Wallet,
 } from "lucide-react";
 import { inr, pct, relTime, dateTime } from "@/lib/format";
 import { toast } from "sonner";
@@ -40,17 +41,15 @@ function Automations() {
   const { isOpen: marketOpen } = useMarketOpen();
   const qc = useQueryClient();
   const [busyId, setBusyId] = useState<string | null>(null);
-  // Raw text per automation, not a number: a controlled <input> bound
-  // directly to a number snaps back to "0" the instant the field is cleared
-  // (Number("") === 0), so the box can never sit empty while the user is
-  // mid-edit.
-  const [capitalEdit, setCapitalEdit] = useState<Record<string, string>>({});
+  const [editTarget, setEditTarget] = useState<Automation | null>(null);
   const [confirmStop, setConfirmStop] = useState<Automation | null>(null);
   const [sellTarget, setSellTarget] = useState<{
     automation: Automation;
     position: AutomationHeldPosition;
   } | null>(null);
-  // Raw text, not a number -- same reasoning as capitalEdit above.
+  // Raw text, not a number: a controlled <input> bound directly to a number
+  // snaps back to "0" the instant the field is cleared (Number("") === 0),
+  // so the box can never sit empty while the user is mid-edit.
   const [sellQtyText, setSellQtyText] = useState("0");
   const sellQty = Number(sellQtyText) || 0;
   const [selling, setSelling] = useState(false);
@@ -167,37 +166,6 @@ function Automations() {
     }
   }
 
-  async function saveCapital(a: Automation) {
-    const nextText = capitalEdit[a.id];
-    // nextText === undefined: no edit made yet, nothing to do. But an
-    // emptied/cleared field (nextText === "", parsing to 0) must NOT take
-    // the same silent early-return -- `!next` used to treat 0 as "nothing
-    // entered" and return with zero feedback, even though the button was
-    // enabled and looked clickable. 0 is a real, invalid value; say so.
-    if (nextText === undefined) return;
-    const next = Number(nextText) || 0;
-    if (next === a.capital) return;
-    if (next <= 0) {
-      toast.error("Capital must be greater than zero.");
-      return;
-    }
-    setBusyId(a.id);
-    try {
-      await automationsApi.updateCapital(a.id, next);
-      setCapitalEdit((prev) => {
-        const copy = { ...prev };
-        delete copy[a.id];
-        return copy;
-      });
-      qc.invalidateQueries();
-      toast.success(`Capital updated to ${inr(next)}`);
-    } catch (err) {
-      toast.error(err instanceof ApiError ? err.message : "Failed to update capital");
-    } finally {
-      setBusyId(null);
-    }
-  }
-
   async function remove(a: Automation) {
     setBusyId(a.id);
     try {
@@ -243,8 +211,6 @@ function Automations() {
             <div className="divide-y divide-border">
               {automations.map((a) => {
                 const busy = busyId === a.id;
-                const draftCapitalText = capitalEdit[a.id] ?? String(a.capital);
-                const draftCapital = Number(draftCapitalText) || 0;
                 return (
                   <div key={a.id} className="space-y-3 p-5">
                     <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
@@ -292,6 +258,17 @@ function Automations() {
                         >
                           {a.status}
                         </span>
+                        {a.status !== "stopped" && (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            disabled={busy}
+                            onClick={() => setEditTarget(a)}
+                          >
+                            <Pencil className="mr-1 h-3.5 w-3.5" />
+                            Edit
+                          </Button>
+                        )}
                         {/* "suspended" is set by the Risk Engine on a drawdown
                             breach. It used to render as an unexplained grey
                             badge with no way back: the only control offered was
@@ -468,41 +445,6 @@ function Automations() {
                         </div>
                       );
                     })()}
-
-                    {a.status !== "stopped" && (
-                      <div className="flex flex-wrap items-end gap-2 border-t border-border pt-3">
-                        <div>
-                          <label className="text-xs text-muted-foreground">Allocated capital</label>
-                          <Input
-                            type="number"
-                            step="1000"
-                            min={0}
-                            value={draftCapitalText}
-                            onChange={(e) =>
-                              setCapitalEdit((prev) => ({
-                                ...prev,
-                                [a.id]: e.target.value,
-                              }))
-                            }
-                            className="mt-1 w-40"
-                          />
-                        </div>
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          disabled={busy || draftCapital === a.capital}
-                          onClick={() => saveCapital(a)}
-                        >
-                          <Wallet className="mr-1 h-3.5 w-3.5" />
-                          Update capital
-                        </Button>
-                        <p className="text-xs text-muted-foreground">
-                          Moves on its own with this automation's realized profit and loss — raise
-                          it by hand if it's deployed its allocation and you want it to keep
-                          building anyway.
-                        </p>
-                      </div>
-                    )}
                   </div>
                 );
               })}
@@ -572,6 +514,10 @@ function Automations() {
             </div>
           </div>
         </div>
+      )}
+
+      {editTarget && (
+        <AutomationEditDialog automation={editTarget} onClose={() => setEditTarget(null)} />
       )}
 
       {/* Selling here liquidates some or all of THIS automation's own

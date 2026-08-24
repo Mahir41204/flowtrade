@@ -903,6 +903,272 @@ func (h *AutomationHandler) UpdateCapital(c *gin.Context) {
 	c.JSON(http.StatusOK, auto)
 }
 
+// UpdateAutomationConfigRequest mirrors CreateAutomationRequest field-for-field
+// (minus StrategyID, which never changes post-deploy -- swapping the
+// underlying strategy is a new deployment, not an edit of this one) because
+// UpdateConfig re-runs the exact same validation Create does and expects the
+// caller to submit the automation's complete desired state, not a sparse
+// patch. A partial-update shape (all pointer fields, apply only what's set)
+// was considered and rejected: Go's JSON decoding can't tell an omitted
+// broker_connection_id from an explicit null, so a sparse request could never
+// unambiguously express "clear the broker" vs. "leave it alone" for that one
+// field. The deploy page already builds this same full-state payload once;
+// the automations page's edit form does the same, just pre-filled from the
+// current row instead of blank.
+type UpdateAutomationConfigRequest struct {
+	Mode                string   `json:"mode" binding:"required"`
+	BrokerConnectionID  *string  `json:"broker_connection_id"`
+	Capital             float64  `json:"capital" binding:"required,gt=0"`
+	RiskConfig          string   `json:"risk_config"`
+	UniverseMode        string   `json:"universe_mode"`
+	Symbols             []string `json:"symbols"`
+	Timeframe           string   `json:"timeframe"`
+	CustomTimeframeDays int      `json:"custom_timeframe_days"`
+}
+
+// UpdateConfig lets a user change every field they chose at deploy time --
+// mode, broker, capital, risk overrides, candidate-pool/symbols, timeframe --
+// from the Automations page, not just capital (see UpdateCapital, which
+// predates this and stays as its own narrower endpoint). Deliberately shares
+// Create's validation logic rather than trusting a previously-valid row to
+// still be valid: KYC/SEBI/broker status, an admin restriction, or the
+// strategy's own min-capital can all change after deploy time, and an edit
+// endpoint that skipped re-checking them would be a back door around every
+// gate Create enforces on the way in.
+func (h *AutomationHandler) UpdateConfig(c *gin.Context) {
+	userIDVal, _ := c.Get("user_id")
+	userID := userIDVal.(uuid.UUID)
+	id := c.Param("id")
+
+	var req UpdateAutomationConfigRequest
+	if !bindJSON(c, &req) {
+		return
+	}
+
+	var auto models.Automation
+	if err := database.DB.Preload("Strategy").Where("id = ? AND user_id = ?", id, userID).First(&auto).Error; err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "automation not found"})
+		return
+	}
+
+	// Same reasoning as UpdateCapital's identical guard: resuming a
+	// suspended automation is a deliberate, separate act (UpdateStatus), not
+	// a side effect of editing something else about it.
+	if auto.Status == models.AutomationSuspended {
+		c.JSON(http.StatusUnprocessableEntity, gin.H{
+			"error": "this automation is suspended after breaching its drawdown limit -- resume it from the Automations page first, then edit its configuration",
+		})
+		return
+	}
+
+	if blocked, reason := phoneNotVerified(userID); blocked {
+		c.JSON(http.StatusForbidden, gin.H{"error": reason})
+		return
+	}
+
+	if !validAutomationModes[req.Mode] {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "mode must be \"paper\" or \"live\""})
+		return
+	}
+
+	universeMode := req.UniverseMode
+	if universeMode == "" {
+		universeMode = engine.UniverseModeAll
+	}
+	if universeMode != engine.UniverseModeAll && universeMode != engine.UniverseModeWatchlist && universeMode != engine.UniverseModeCustom {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "universe_mode must be \"all\", \"watchlist\", or \"custom\""})
+		return
+	}
+
+	if err := engine.ValidateTimeframe(req.Timeframe, req.CustomTimeframeDays); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+
+	symbolsJSON := "[]"
+	if universeMode == engine.UniverseModeCustom {
+		if !engine.SymbolScoped(auto.Strategy.EngineKey) {
+			c.JSON(http.StatusUnprocessableEntity, gin.H{
+				"error": fmt.Sprintf("%s trades a fixed set of instruments rather than ranking over a stock pool, so it can't take a custom symbol list", auto.Strategy.Name),
+			})
+			return
+		}
+		if len(req.Symbols) == 0 {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "choose at least one stock, or use a different pool option"})
+			return
+		}
+		seen := make(map[string]bool, len(req.Symbols))
+		cleaned := make([]string, 0, len(req.Symbols))
+		for _, raw := range req.Symbols {
+			sym := strings.ToUpper(strings.TrimSpace(raw))
+			if sym == "" || seen[sym] {
+				continue
+			}
+			if _, ok := marketdata.SymbolMap[sym]; !ok {
+				c.JSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf("unknown symbol %q", sym)})
+				return
+			}
+			seen[sym] = true
+			cleaned = append(cleaned, sym)
+		}
+		if len(cleaned) == 0 {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "symbols list is empty after validation"})
+			return
+		}
+		encoded, err := json.Marshal(cleaned)
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to encode symbols"})
+			return
+		}
+		symbolsJSON = string(encoded)
+	}
+
+	if auto.Strategy.UsesSimulatedData() && req.Mode != "paper" {
+		c.JSON(http.StatusUnprocessableEntity, gin.H{
+			"error": fmt.Sprintf(
+				"%s can only run in paper mode. It ranks real stocks using simulated fundamental data, so its picks must not be used to allocate real or simulated capital.",
+				auto.Strategy.Name),
+		})
+		return
+	}
+
+	if req.Mode == "live" {
+		// Moving TO live is exactly the exposure activeRestriction's
+		// deployments_blocked guards against, even though this isn't a brand
+		// new row -- an account under review shouldn't be able to route
+		// around that by editing an existing paper automation into a live
+		// one instead of creating a fresh one.
+		if auto.Mode != "live" {
+			if blocked, reason := activeRestriction(userID, models.RestrictionDeploymentsBlocked); blocked {
+				c.JSON(http.StatusForbidden, gin.H{"error": "New live deployments are currently restricted on this account: " + reason})
+				return
+			}
+		}
+
+		age, everPaper := paperTrackRecordAge(userID, auto.StrategyID)
+		daysDone := int(age.Hours() / 24)
+		switch {
+		case !everPaper:
+			c.JSON(http.StatusUnprocessableEntity, gin.H{
+				"error": fmt.Sprintf("%s must be deployed in paper mode at least once before it can go %s -- deploy it in paper first", auto.Strategy.Name, req.Mode),
+			})
+			return
+		case age < shadowModeMinDays*24*time.Hour:
+			c.JSON(http.StatusUnprocessableEntity, gin.H{
+				"error": fmt.Sprintf("%s has been in paper mode for %d of %d required days -- %d day(s) left before it can go %s",
+					auto.Strategy.Name, daysDone, shadowModeMinDays, shadowModeMinDays-daysDone, req.Mode),
+			})
+			return
+		}
+
+		role, _ := c.Get("role")
+		if role != "admin" {
+			c.JSON(http.StatusForbidden, gin.H{
+				"error": "live trading is temporarily restricted to platform administrators while it's being verified end-to-end -- paper remains fully available",
+			})
+			return
+		}
+		var profile models.Profile
+		if err := database.DB.Where("id = ?", userID).First(&profile).Error; err != nil || profile.KYCStatus != "verified" {
+			c.JSON(http.StatusForbidden, gin.H{
+				"error": "KYC verification required before running a strategy live -- submit your details on the Settings page",
+			})
+			return
+		}
+		if auto.Strategy.SEBIRegistrationStatus != "registered" {
+			c.JSON(http.StatusUnprocessableEntity, gin.H{
+				"error": fmt.Sprintf("%s isn't SEBI algo-registered yet (status: %s) -- an admin must mark it \"registered\" before it can trade live", auto.Strategy.Name, auto.Strategy.SEBIRegistrationStatus),
+			})
+			return
+		}
+		if req.BrokerConnectionID == nil || *req.BrokerConnectionID == "" {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "a connected broker is required to run live"})
+			return
+		}
+	}
+
+	if req.Capital < auto.Strategy.MinCapital {
+		c.JSON(http.StatusUnprocessableEntity, gin.H{
+			"error": fmt.Sprintf("%s requires at least Rs.%.0f", auto.Strategy.Name, auto.Strategy.MinCapital),
+		})
+		return
+	}
+	deployed := risk.DeployedCapital(auto.ID)
+	if req.Capital < deployed {
+		c.JSON(http.StatusUnprocessableEntity, gin.H{
+			"error": fmt.Sprintf("This automation already has Rs.%.0f deployed in open positions. Lower it to at most that, or close some positions first.", deployed),
+		})
+		return
+	}
+	// Checked against the TARGET mode, not the automation's current one --
+	// switching paper<->live moves this capital into a different book's
+	// commitment total entirely.
+	if exceeds, committed, portfolioValue := committedCapitalExceedsPortfolio(
+		userID, req.Mode, req.Capital, &auto.ID); exceeds {
+		c.JSON(http.StatusUnprocessableEntity, gin.H{
+			"error": fmt.Sprintf(
+				"Setting %s to Rs.%.0f would commit Rs.%.0f total to running %s strategies, but that account is only worth Rs.%.0f. Choose a smaller amount, reduce another running strategy's allocation, or add funds first.",
+				auto.Strategy.Name, req.Capital, committed, automationModeLabel(req.Mode), portfolioValue),
+		})
+		return
+	}
+
+	var brokerConnID *uuid.UUID
+	if req.BrokerConnectionID != nil && *req.BrokerConnectionID != "" {
+		bid, err := uuid.Parse(*req.BrokerConnectionID)
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid broker_connection_id"})
+			return
+		}
+		var conn models.BrokerConnection
+		if err := database.DB.Where("id = ? AND user_id = ?", bid, userID).First(&conn).Error; err != nil {
+			c.JSON(http.StatusForbidden, gin.H{"error": "broker connection not found for this account"})
+			return
+		}
+		if req.Mode == "live" {
+			b, ok := broker.Get(conn.Broker)
+			if !ok || broker.IsStub(b) {
+				c.JSON(http.StatusUnprocessableEntity, gin.H{
+					"error": fmt.Sprintf("%s isn't a live trading integration yet -- Motilal Oswal and Upstox are the brokers that can place real orders today", conn.Broker),
+				})
+				return
+			}
+		}
+		brokerConnID = &bid
+	}
+
+	riskConfig := req.RiskConfig
+	if riskConfig == "" {
+		riskConfig = "{}"
+	}
+
+	before := map[string]any{
+		"mode": auto.Mode, "broker_connection_id": auto.BrokerConnectionID, "capital": auto.Capital,
+		"risk_config": auto.RiskConfig, "universe_mode": auto.UniverseMode, "symbols": auto.Symbols,
+		"timeframe": auto.Timeframe, "custom_timeframe_days": auto.CustomTimeframeDays,
+	}
+	updates := map[string]any{
+		"mode": req.Mode, "broker_connection_id": brokerConnID, "capital": req.Capital,
+		"risk_config": riskConfig, "universe_mode": universeMode, "symbols": symbolsJSON,
+		"timeframe": req.Timeframe, "custom_timeframe_days": req.CustomTimeframeDays,
+	}
+	if err := database.DB.Model(&models.Automation{}).Where("id = ?", auto.ID).Updates(updates).Error; err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to update automation"})
+		return
+	}
+	auto.Mode, auto.BrokerConnectionID, auto.Capital = req.Mode, brokerConnID, req.Capital
+	auto.RiskConfig, auto.UniverseMode, auto.Symbols = riskConfig, universeMode, symbolsJSON
+	auto.Timeframe, auto.CustomTimeframeDays = req.Timeframe, req.CustomTimeframeDays
+
+	audit.Record(c, audit.Entry{
+		Action: audit.ActionAutomationConfig, TargetType: "automation", TargetID: auto.ID.String(),
+		Summary: fmt.Sprintf("configuration updated for %s", auto.Strategy.Name),
+		Before:  before, After: updates,
+	})
+
+	c.JSON(http.StatusOK, auto)
+}
+
 // Delete removes a stopped automation. Its orders, trades and journal rows
 // are append-only financial records and are deliberately NOT deleted -- they
 // remain queryable by automation_id (see CLAUDE.md's append-only rule); only

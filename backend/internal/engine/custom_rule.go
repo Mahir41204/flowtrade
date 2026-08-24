@@ -98,9 +98,27 @@ var validRuleComparators = map[string]bool{
 // clamped default) so a row that somehow reaches the engine with a stale or
 // hand-edited Config can never panic the shared tick loop -- this function
 // is what keeps that path from being reached in the first place.
+// maxRuleConditionsPerGroup bounds how large one Entry or Exit condition
+// list may be. CustomRuleStrategy evaluates every condition in the fired
+// group for every candidate symbol in the universe, on the shared 8s tick
+// loop every other automation (this user's and every other customer's)
+// also runs on -- with no upper bound here, one strategy with an
+// unreasonably large condition list could make a single evaluation
+// noticeably slower and, at the limit, degrade that shared loop for
+// everyone. 16 is generous for anything a rule-builder UI would produce by
+// hand while keeping worst-case cost bounded regardless of how the tree
+// was built.
+const maxRuleConditionsPerGroup = 16
+
 func ValidateCustomRuleDefinition(def CustomRuleDefinition) error {
 	if len(def.Entry.Conditions) == 0 {
 		return fmt.Errorf("at least one entry condition is required")
+	}
+	if len(def.Entry.Conditions) > maxRuleConditionsPerGroup {
+		return fmt.Errorf("entry conditions must be %d or fewer", maxRuleConditionsPerGroup)
+	}
+	if len(def.Exit.Conditions) > maxRuleConditionsPerGroup {
+		return fmt.Errorf("exit conditions must be %d or fewer", maxRuleConditionsPerGroup)
 	}
 	if def.Entry.Operator != "" && def.Entry.Operator != ruleOpAND && def.Entry.Operator != ruleOpOR {
 		return fmt.Errorf("entry operator must be AND or OR")
@@ -287,23 +305,59 @@ func describeExpr(e RuleExpr) string {
 	}
 }
 
+// indicatorMemoKey identifies one indicator's value at one point in the
+// candle history -- RuleExpr's fields (string/int/int/int/float64/float64)
+// are all comparable, so the struct can be used directly as a map key with
+// no serialization step.
+type indicatorMemoKey struct {
+	expr      RuleExpr
+	yesterday bool
+}
+
+// evalIndicatorMemo is evalIndicator with a per-evalGroup-call cache. The
+// same expression commonly appears more than once within one rule tree --
+// the same indicator referenced by two different conditions, or by both
+// the "today" and the crossed_above/crossed_below "yesterday" check within
+// a single condition -- and without this, each repeat recomputed the full
+// indicator from scratch (SMA/EMA/RSI/MACD/BB/ADX are all O(period) or
+// O(n) over the whole candle series). evalGroup creates one fresh memo per
+// call, so caching never leaks across different symbols or different
+// evaluations -- only within the one group evaluation it was built for.
+func evalIndicatorMemo(expr RuleExpr, c []marketdata.Candle, yesterday bool, memo map[indicatorMemoKey]float64) float64 {
+	key := indicatorMemoKey{expr: expr, yesterday: yesterday}
+	if v, ok := memo[key]; ok {
+		return v
+	}
+	slice := c
+	if yesterday {
+		if len(c) < 2 {
+			slice = nil // evalIndicator already returns 0 for an empty slice
+		} else {
+			slice = c[:len(c)-1]
+		}
+	}
+	v := evalIndicator(expr, slice)
+	memo[key] = v
+	return v
+}
+
 // evalCondition reports whether cond holds against the last bar of c, and a
 // human-readable explanation. crossed_above/crossed_below recompute both
 // sides one bar earlier (c[:len(c)-1]) and compare the sign flip -- the same
 // "recompute on yesterday's slice" technique GoldenCross/MACDCrossover
 // (strategies2.go) and maStack (strategies4.go) already use for a crossover
 // EVENT rather than a persisting state.
-func evalCondition(cond RuleCondition, c []marketdata.Candle) (bool, string) {
-	left := evalIndicator(cond.Left, c)
-	right := evalIndicator(cond.Right, c)
+func evalCondition(cond RuleCondition, c []marketdata.Candle, memo map[indicatorMemoKey]float64) (bool, string) {
+	left := evalIndicatorMemo(cond.Left, c, false, memo)
+	right := evalIndicatorMemo(cond.Right, c, false, memo)
 
 	switch cond.Comparator {
 	case "crossed_above", "crossed_below":
 		if len(c) < 2 {
 			return false, ""
 		}
-		leftYest := evalIndicator(cond.Left, c[:len(c)-1])
-		rightYest := evalIndicator(cond.Right, c[:len(c)-1])
+		leftYest := evalIndicatorMemo(cond.Left, c, true, memo)
+		rightYest := evalIndicatorMemo(cond.Right, c, true, memo)
 		var fired bool
 		if cond.Comparator == "crossed_above" {
 			fired = leftYest <= rightYest && left > right
@@ -341,9 +395,14 @@ func evalGroup(group RuleGroup, c []marketdata.Candle) (fired bool, reasons []st
 	if len(group.Conditions) == 0 {
 		return false, nil
 	}
+	// One memo per call -- see evalIndicatorMemo's own doc comment. Sized
+	// for the common case of each condition contributing two distinct
+	// indicator values (left/right); it grows past that harmlessly if a
+	// crossover comparator or a repeated expression needs more entries.
+	memo := make(map[indicatorMemoKey]float64, len(group.Conditions)*2)
 	if group.Operator == ruleOpOR {
 		for _, cond := range group.Conditions {
-			ok, reason := evalCondition(cond, c)
+			ok, reason := evalCondition(cond, c, memo)
 			if ok {
 				fired = true
 				reasons = append(reasons, reason)
@@ -353,7 +412,7 @@ func evalGroup(group RuleGroup, c []marketdata.Candle) (fired bool, reasons []st
 	}
 	fired = true
 	for _, cond := range group.Conditions {
-		ok, reason := evalCondition(cond, c)
+		ok, reason := evalCondition(cond, c, memo)
 		reasons = append(reasons, reason)
 		if !ok {
 			fired = false

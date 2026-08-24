@@ -269,9 +269,35 @@ func (h *StrategyHandler) GetRecommendations(c *gin.Context) {
 		return
 	}
 	userID, _ := c.Get("user_id")
-	recs, err := recommend.ForUser(userID.(uuid.UUID))
+	recs, err := recommend.ForUser(c.Request.Context(), userID.(uuid.UUID))
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to compute recommendations"})
+		return
+	}
+	if recs == nil {
+		recs = []recommend.Recommendation{}
+	}
+	c.JSON(http.StatusOK, recs)
+}
+
+// GetSimilarStrategies returns strategies that pair well with the one at
+// :id -- shown on its deploy page (see internal/recommend.SimilarTo for the
+// actual scoring). Same Phase 2 gate as GetRecommendations; this is the
+// same feature, just triggered by viewing one strategy instead of the
+// marketplace as a whole.
+func (h *StrategyHandler) GetSimilarStrategies(c *gin.Context) {
+	if requirePhase2Gate(c, featureflags.FlagAIRecommendations) {
+		return
+	}
+	strategyID, err := uuid.Parse(c.Param("id"))
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid strategy id"})
+		return
+	}
+	userID, _ := c.Get("user_id")
+	recs, err := recommend.SimilarTo(c.Request.Context(), strategyID, userID.(uuid.UUID))
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to compute similar strategies"})
 		return
 	}
 	if recs == nil {

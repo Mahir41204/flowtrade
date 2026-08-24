@@ -198,112 +198,6 @@ function Marketplace() {
         }
       />
       <PageBody>
-        {canSeeRecommendations && recommendations && recommendations.length > 0 && (
-          <Section
-            title="Recommended for you"
-            subtitle="Scored off what you already run and favorite -- not a ranking of the whole marketplace."
-          >
-            <div className="grid gap-3 p-4 sm:grid-cols-2 lg:grid-cols-3">
-              {recommendations.map((s) => (
-                <div
-                  key={s.id}
-                  className="flex flex-col rounded-lg border border-border bg-card p-4"
-                >
-                  <div className="flex items-center gap-1.5 text-[10px] uppercase tracking-widest text-muted-foreground">
-                    <Sparkles className="h-3 w-3 text-primary" /> {s.reason}
-                  </div>
-                  <h4 className="mt-1.5 text-sm font-medium">{s.name}</h4>
-                  <p className="mt-1 line-clamp-2 text-xs text-muted-foreground">{s.description}</p>
-                  <div className="mt-3 flex gap-2">
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      className="flex-1"
-                      onClick={() => setDetailId(s.id)}
-                    >
-                      Details
-                    </Button>
-                    <Link to="/app/deploy/$id" params={{ id: s.id }} className="flex-1">
-                      <Button size="sm" className="w-full gradient-primary text-primary-foreground">
-                        Deploy
-                      </Button>
-                    </Link>
-                  </div>
-                </div>
-              ))}
-            </div>
-          </Section>
-        )}
-
-        {beginnerStrategies.length > 0 && !beginnerOnly && !q && cat === "All" && (
-          <Section
-            title="New to trading? Start here"
-            subtitle="Simple, explainable rules, a short holding period, and real backtested performance -- picked for a first deploy, not the fastest possible return."
-          >
-            <div className="grid gap-3 p-4 sm:grid-cols-2 lg:grid-cols-3">
-              {beginnerStrategies.map((s) => (
-                <div
-                  key={s.id}
-                  className="flex flex-col rounded-lg border border-primary/20 bg-primary/5 p-4"
-                >
-                  <div className="flex items-center gap-1.5 text-[10px] uppercase tracking-widest text-primary">
-                    <GraduationCap className="h-3 w-3" /> Beginner friendly
-                  </div>
-                  <h4 className="mt-1.5 text-sm font-medium">{s.name}</h4>
-                  <p className="mt-1 line-clamp-2 text-xs text-muted-foreground">{s.description}</p>
-                  <div className="mt-3 flex gap-2">
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      className="flex-1"
-                      onClick={() => setDetailId(s.id)}
-                    >
-                      Details
-                    </Button>
-                    <Link to="/app/deploy/$id" params={{ id: s.id }} className="flex-1">
-                      <Button size="sm" className="w-full gradient-primary text-primary-foreground">
-                        Deploy
-                      </Button>
-                    </Link>
-                  </div>
-                </div>
-              ))}
-            </div>
-          </Section>
-        )}
-
-        {mine && mine.length > 0 && (
-          <Section title="My strategies" subtitle="Blends and custom strategies you've created">
-            <ul className="divide-y divide-border">
-              {mine.map((s) => (
-                <li key={s.id} className="flex items-center justify-between gap-4 p-4">
-                  <div className="min-w-0">
-                    <p className="flex items-center gap-2 text-sm font-medium">
-                      {s.name}
-                      {!s.is_public && (
-                        <span className="rounded-full bg-muted px-2 py-0.5 text-[10px] text-muted-foreground">
-                          Private
-                        </span>
-                      )}
-                    </p>
-                    <p className="truncate text-xs text-muted-foreground">{s.description}</p>
-                  </div>
-                  <div className="flex shrink-0 gap-2">
-                    <Button variant="outline" size="sm" onClick={() => setDetailId(s.id)}>
-                      Details
-                    </Button>
-                    <Link to="/app/deploy/$id" params={{ id: s.id }}>
-                      <Button size="sm" className="gradient-primary text-primary-foreground">
-                        Deploy <ArrowRight className="ml-1 h-3.5 w-3.5" />
-                      </Button>
-                    </Link>
-                  </div>
-                </li>
-              ))}
-            </ul>
-          </Section>
-        )}
-
         <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
           <div className="relative w-full md:w-96">
             <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
@@ -363,6 +257,43 @@ function Marketplace() {
             </select>
           </div>
         </div>
+
+        {canSeeRecommendations && recommendations && recommendations.length > 0 && (
+          <Section
+            title="Recommended for you"
+            subtitle="Scored off what you already run and favorite -- not a ranking of the whole marketplace."
+          >
+            <div className="grid gap-3 p-4 sm:grid-cols-2 lg:grid-cols-3">
+              {recommendations.map((s) => (
+                <div
+                  key={s.id}
+                  className="flex flex-col rounded-lg border border-border bg-card p-4"
+                >
+                  <div className="flex items-center gap-1.5 text-[10px] uppercase tracking-widest text-muted-foreground">
+                    <Sparkles className="h-3 w-3 text-primary" /> {s.reason}
+                  </div>
+                  <h4 className="mt-1.5 text-sm font-medium">{s.name}</h4>
+                  <p className="mt-1 line-clamp-2 text-xs text-muted-foreground">{s.description}</p>
+                  <div className="mt-3 flex gap-2">
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      className="flex-1"
+                      onClick={() => setDetailId(s.id)}
+                    >
+                      Details
+                    </Button>
+                    <Link to="/app/deploy/$id" params={{ id: s.id }} className="flex-1">
+                      <Button size="sm" className="w-full gradient-primary text-primary-foreground">
+                        Deploy
+                      </Button>
+                    </Link>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </Section>
+        )}
 
         {grouped.map(({ family, items }) => (
           <Section
@@ -484,6 +415,75 @@ function Marketplace() {
         {grouped.length === 0 && (
           <Section title="No matches">
             <div className="p-6 text-sm text-muted-foreground">Try clearing filters.</div>
+          </Section>
+        )}
+
+        {beginnerStrategies.length > 0 && !beginnerOnly && !q && cat === "All" && (
+          <Section
+            title="New to trading? Start here"
+            subtitle="Simple, explainable rules, a short holding period, and real backtested performance -- picked for a first deploy, not the fastest possible return."
+          >
+            <div className="grid gap-3 p-4 sm:grid-cols-2 lg:grid-cols-3">
+              {beginnerStrategies.map((s) => (
+                <div
+                  key={s.id}
+                  className="flex flex-col rounded-lg border border-primary/20 bg-primary/5 p-4"
+                >
+                  <div className="flex items-center gap-1.5 text-[10px] uppercase tracking-widest text-primary">
+                    <GraduationCap className="h-3 w-3" /> Beginner friendly
+                  </div>
+                  <h4 className="mt-1.5 text-sm font-medium">{s.name}</h4>
+                  <p className="mt-1 line-clamp-2 text-xs text-muted-foreground">{s.description}</p>
+                  <div className="mt-3 flex gap-2">
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      className="flex-1"
+                      onClick={() => setDetailId(s.id)}
+                    >
+                      Details
+                    </Button>
+                    <Link to="/app/deploy/$id" params={{ id: s.id }} className="flex-1">
+                      <Button size="sm" className="w-full gradient-primary text-primary-foreground">
+                        Deploy
+                      </Button>
+                    </Link>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </Section>
+        )}
+
+        {mine && mine.length > 0 && (
+          <Section title="My strategies" subtitle="Blends and custom strategies you've created">
+            <ul className="divide-y divide-border">
+              {mine.map((s) => (
+                <li key={s.id} className="flex items-center justify-between gap-4 p-4">
+                  <div className="min-w-0">
+                    <p className="flex items-center gap-2 text-sm font-medium">
+                      {s.name}
+                      {!s.is_public && (
+                        <span className="rounded-full bg-muted px-2 py-0.5 text-[10px] text-muted-foreground">
+                          Private
+                        </span>
+                      )}
+                    </p>
+                    <p className="truncate text-xs text-muted-foreground">{s.description}</p>
+                  </div>
+                  <div className="flex shrink-0 gap-2">
+                    <Button variant="outline" size="sm" onClick={() => setDetailId(s.id)}>
+                      Details
+                    </Button>
+                    <Link to="/app/deploy/$id" params={{ id: s.id }}>
+                      <Button size="sm" className="gradient-primary text-primary-foreground">
+                        Deploy <ArrowRight className="ml-1 h-3.5 w-3.5" />
+                      </Button>
+                    </Link>
+                  </div>
+                </li>
+              ))}
+            </ul>
           </Section>
         )}
       </PageBody>

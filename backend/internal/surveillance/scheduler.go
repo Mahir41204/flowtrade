@@ -2,7 +2,6 @@ package surveillance
 
 import (
 	"flowtrade/internal/alerts"
-	"flowtrade/internal/config"
 	"flowtrade/internal/database"
 	"flowtrade/internal/models"
 	"flowtrade/internal/notify"
@@ -186,15 +185,19 @@ func (s *Scheduler) report(userID uuid.UUID, finding Finding) {
 		s.logger.Warn("surveillance: failed to email user", zap.String("user_id", userID.String()), zap.Error(err))
 	}
 
-	if to := config.AppConfig.EarlyAccessOwnerEmail; to != "" {
+	if recipients, err := database.AdminEmails(); err != nil {
+		s.logger.Warn("surveillance: failed to load admin emails", zap.Error(err))
+	} else if len(recipients) > 0 {
 		adminParagraphs := []string{
 			"Rule: " + finding.Rule,
 			"User: " + user.Email + " (" + userID.String() + ")",
 			finding.Body,
 		}
 		htmlBody, textBody := alerts.RenderEmail("Suspicious activity flagged: "+finding.Title, adminParagraphs, "", "")
-		if err := alerts.SendEmail(to, "FlowTrade admin: suspicious activity -- "+finding.Title, htmlBody, textBody); err != nil {
-			s.logger.Warn("surveillance: failed to email admin", zap.Error(err))
+		for _, to := range recipients {
+			if err := alerts.SendEmail(to, "FlowTrade admin: suspicious activity -- "+finding.Title, htmlBody, textBody); err != nil {
+				s.logger.Warn("surveillance: failed to email admin", zap.String("to", to), zap.Error(err))
+			}
 		}
 	}
 }

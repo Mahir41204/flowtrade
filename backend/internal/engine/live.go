@@ -10,8 +10,10 @@ import (
 	"flowtrade/internal/models"
 	"flowtrade/internal/notify"
 	"flowtrade/internal/risk"
+	"flowtrade/internal/singleton"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -26,6 +28,17 @@ import (
 // genuinely deliberate trading cadence, not chase the simulated engine's
 // compressed-time granularity.
 const liveTickInterval = 60 * time.Second
+
+// liveMaxConcurrentBrokerConnections bounds how many broker connections'
+// worth of automations this runtime evaluates in parallel within one tick
+// -- see evaluateAll's own doc comment for why connections (not
+// automations) are the unit of concurrency here. Conservative on purpose:
+// each in-flight group holds a DB connection for the duration of its
+// broker round-trips, and DBMaxOpenConns is a small, shared budget (see
+// config.Config.DBMaxOpenConns's own doc comment on the Supabase pooler
+// ceiling) split across this process's other work (the 8s simulation tick,
+// and every HTTP handler too under ROLE=monolith).
+const liveMaxConcurrentBrokerConnections = 5
 
 // LiveRuntime evaluates every "live" mode automation on its own ticker,
 // isolated from SimulationRuntime's shared 8s loop -- a slow or failing
@@ -88,6 +101,7 @@ func (s *LiveRuntime) safeTick() {
 	defer func() {
 		if r := recover(); r != nil {
 			s.logger.Error("live tick panicked, recovered", zap.Any("panic", r), zap.Stack("stack"))
+			alertOnTickPanic("LiveRuntime", r)
 		}
 	}()
 	s.tick()
@@ -101,7 +115,29 @@ func (s *LiveRuntime) Stop() {
 }
 
 func (s *LiveRuntime) tick() {
+	// Acquired before any other work this tick -- see
+	// (*SimulationRuntime).tick's identical guard in engine.go and
+	// internal/singleton's own doc comment for why. Doubly important here:
+	// this path places REAL broker orders, so two replicas racing this same
+	// tick is not just wasted work, it's a real duplicate order (see also
+	// findOrderByIdemKey's per-decision guard below, which protects against
+	// a RETRY of the same decision -- this protects against two replicas
+	// evaluating it concurrently in the first place).
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	guard, ok := singleton.TryAcquire(ctx, database.DB, singleton.LockLiveTick)
+	if !ok {
+		LiveTickMetrics.recordLockMiss()
+		return // another replica has this tick
+	}
+	defer guard.Release(ctx)
+
+	// See (*SimulationRuntime).tick's identical defer for why this covers
+	// every return path below, not just the normal-completion one.
+	tickStart := time.Now()
 	var automations []models.Automation
+	defer func() { LiveTickMetrics.record(time.Since(tickStart), len(automations)) }()
+
 	// Suspended automations are included for the same reason the simulated
 	// tick includes them (see engine.go): a drawdown suspension must not
 	// disable exits. risk.Validate blocks their new entries; it can only do
@@ -124,8 +160,9 @@ func (s *LiveRuntime) tick() {
 	// Same two gates the simulated tick checks before any strategy runs --
 	// see engine.go's tick() for why these apply before per-automation
 	// work starts, not per-signal.
-	if ok, reason := checkDataGate(universeCandles); !ok {
+	if ok, reason := checkDataGate(universeCandles, now); !ok {
 		s.logger.Warn("live: data gate closed, skipping tick", zap.String("reason", reason))
+		alertOnDataGateClosed(reason, now)
 		return
 	}
 	if open, reason := risk.CheckMarketGate(now, universeCandles); !open {
@@ -133,9 +170,97 @@ func (s *LiveRuntime) tick() {
 		return
 	}
 
+	s.evaluateAll(automations, universeCandles, syntheticCandles, priceOf, now)
+}
+
+// evaluateAll runs evaluate for every automation this tick, bounded to at
+// most liveMaxConcurrentBrokerConnections broker connections in flight at
+// once -- previously this was a plain sequential loop, so one automation
+// stuck on a slow/hung broker call (Resolve/Positions/PlaceOrder, all real
+// network round-trips) delayed every other user's live automation for the
+// rest of that 60s tick, worst case pushing some automations' evaluation
+// past their own next tick entirely.
+//
+// The unit of concurrency is the broker CONNECTION, not the automation:
+// automations sharing one connection run sequentially, in their original
+// order, on a single goroutine. Two automations on the same connection
+// evaluating concurrently would double the chance of a racy simultaneous
+// session refresh (see brokersession.Resolve reading/writing one
+// BrokerCredential row with no locking of its own) and place their orders
+// through that connection in no particular order. Automations on
+// different connections -- the common case, one broker connection per
+// user -- are fully independent and this is where the actual fix lives.
+// groupAutomationsByBrokerConnection partitions automations into
+// per-connection groups, preserving each group's original relative order,
+// and returns the group keys in first-seen order alongside the groups
+// themselves. Split out from evaluateAll as a pure function (no DB, no
+// broker, no goroutines) specifically so this partitioning -- the part of
+// W4-04 a bug would be easy to get subtly wrong in (a dropped automation,
+// a broken tie to the wrong connection) -- can be unit tested directly,
+// unlike the concurrency dispatch around it which needs a real database to
+// exercise end to end.
+func groupAutomationsByBrokerConnection(automations []models.Automation) ([]uuid.UUID, map[uuid.UUID][]models.Automation) {
+	groups := make(map[uuid.UUID][]models.Automation, len(automations))
+	// order is the groups map's keys in first-seen order -- iterating the
+	// map directly would dispatch groups in random order every tick, which
+	// costs nothing functionally (every group still runs this tick either
+	// way) but makes tick-to-tick log/trace comparisons needlessly noisy.
+	order := make([]uuid.UUID, 0, len(automations))
 	for _, auto := range automations {
-		s.evaluate(auto, universeCandles, syntheticCandles, priceOf, now)
+		// An automation with no broker connection is a data inconsistency
+		// evaluate's own defensive check below logs and bails out of
+		// immediately (see its BrokerConnectionID nil check) -- it still
+		// needs a group key so it doesn't collide with a real connection's
+		// group, so it gets a one-off group keyed by its own ID.
+		key := auto.ID
+		if auto.BrokerConnectionID != nil {
+			key = *auto.BrokerConnectionID
+		}
+		if _, seen := groups[key]; !seen {
+			order = append(order, key)
+		}
+		groups[key] = append(groups[key], auto)
 	}
+	return order, groups
+}
+
+func (s *LiveRuntime) evaluateAll(automations []models.Automation, universeCandles map[string][]marketdata.Candle,
+	syntheticCandles map[string]bool, priceOf func(string) float64, now time.Time) {
+	order, groups := groupAutomationsByBrokerConnection(automations)
+
+	sem := make(chan struct{}, liveMaxConcurrentBrokerConnections)
+	var wg sync.WaitGroup
+	for _, key := range order {
+		group := groups[key]
+		wg.Add(1)
+		sem <- struct{}{}
+		go func(group []models.Automation) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			for _, auto := range group {
+				s.evaluateSafely(auto, universeCandles, syntheticCandles, priceOf, now)
+			}
+		}(group)
+	}
+	wg.Wait()
+}
+
+// evaluateSafely wraps evaluate with its own panic recovery so one
+// automation's panic can't take the rest of this tick down with it.
+// Before evaluateAll, the only recover() in this runtime was safeTick's,
+// one level up -- which meant a single panicking automation aborted
+// evaluation for every OTHER automation still queued in that tick's
+// sequential loop too, not just itself.
+func (s *LiveRuntime) evaluateSafely(auto models.Automation, universeCandles map[string][]marketdata.Candle,
+	syntheticCandles map[string]bool, priceOf func(string) float64, now time.Time) {
+	defer func() {
+		if r := recover(); r != nil {
+			s.logger.Error("live: automation evaluation panicked, recovered",
+				zap.String("automation_id", auto.ID.String()), zap.Any("panic", r), zap.Stack("stack"))
+			alertOnTickPanic("LiveRuntime", r)
+		}
+	}()
+	s.evaluate(auto, universeCandles, syntheticCandles, priceOf, now)
 }
 
 func (s *LiveRuntime) evaluate(auto models.Automation, universeCandles map[string][]marketdata.Candle,
@@ -353,10 +478,10 @@ func (s *LiveRuntime) evaluate(auto models.Automation, universeCandles map[strin
 		// price, so trading against one means a PRNG picked the quantity. The
 		// tick-level data gate only proves the universe as a whole is
 		// healthy; this is the per-symbol guard. See tradeablePrice.
-		if !tradeablePrice(price, priceSource) {
+		if !tradeablePrice(price, priceSource, barTS, now) {
 			journal.Outcome = "noop"
 			journal.RiskReason = fmt.Sprintf(
-				"no real market price for %s (price source %q) -- refusing to size a real order against a synthetic series",
+				"no fresh real market price for %s (price source %q) -- refusing to size a real order against a synthetic or stale series",
 				target.Symbol, priceSource)
 			recordDecision(journal)
 			s.logger.Warn("live: skipping order, no real market price for symbol",
@@ -490,6 +615,23 @@ func liveTrackedSymbols(automationID uuid.UUID) map[string]bool {
 	return out
 }
 
+// findOrderByIdemKey looks up a previously-created order carrying this
+// idempotency key. Mirrors handlers.findOrderByIdemKey's identical
+// HTTP-layer query -- this package cannot import api/handlers (the
+// dependency runs the other way), so the one-line query is duplicated
+// rather than the two packages sharing a helper.
+//
+// Scoped to the key alone, not (also) the automation/user: idempotencyKey
+// already embeds the automation ID, and every automation belongs to
+// exactly one user, so the key alone is already unique to the right scope.
+func findOrderByIdemKey(idemKey string) (models.Order, bool) {
+	var o models.Order
+	if err := database.DB.Where("idempotency_key = ?", idemKey).First(&o).Error; err != nil {
+		return models.Order{}, false
+	}
+	return o, true
+}
+
 // place submits one approved signal to the real broker and records the
 // outcome. Mirrors engine.go's simulated fill recording as closely as the
 // two paths' realities allow -- see the Trade-booking comment below for
@@ -511,7 +653,31 @@ func (s *LiveRuntime) place(ctx context.Context, b broker.Broker, session broker
 	idemKey := idempotencyKey("engine-live", auto.ID, target.Symbol, decision.FinalSide, now)
 	riskEvalJSON, _ := json.Marshal(decision)
 
+	// Checked BEFORE the broker call, not just via the ON CONFLICT DO
+	// NOTHING on the later insert -- this used to call b.PlaceOrder first
+	// and rely solely on that insert's conflict clause to catch a repeat,
+	// which protects the local Order row but not the broker: by the time
+	// the duplicate insert is detected, a second real order has already
+	// been placed. A retried tick (this process crashing mid-place and
+	// resuming) must never reach b.PlaceOrder a second time for the same
+	// decision -- tick()'s own singleton.TryAcquire guard above stops a
+	// SECOND REPLICA from reaching this same code path concurrently in the
+	// first place, but can't protect against this same replica retrying
+	// its own just-completed attempt after a crash. See
+	// handlers.placeViaBroker's identical pre-check on the manual-order
+	// path, which this now mirrors -- the ON CONFLICT clause on the
+	// Create() calls below remains as a defense-in-depth backstop for the
+	// race between this check and the insert, not the primary guard.
+	if existing, found := findOrderByIdemKey(idemKey); found {
+		journal.Outcome = "noop"
+		journal.RiskReason = "duplicate signal, already actioned (idempotency key already exists)"
+		journal.OrderID = &existing.ID
+		recordDecision(*journal)
+		return
+	}
+
 	result, err := b.PlaceOrder(ctx, session, orderReq)
+	broker.RecordOrderPlaced(conn.Broker, err == nil)
 	if err != nil {
 		order := models.Order{
 			ID: uuid.New(), UserID: auto.UserID, AutomationID: &auto.ID, Mode: "live",
@@ -558,9 +724,9 @@ func (s *LiveRuntime) place(ctx context.Context, b broker.Broker, session broker
 		pnl = attributedRealizedPnL(auto.ID, target.Symbol, decision.FinalQty, price, (price-pos.AvgCost)*decision.FinalQty)
 		// Same allocation adjustment engine.go's simulated fill path makes
 		// -- see risk.CreditAutomationCapital's doc comment. Booked against
-		// the same provisional (submission-price) PnL this Trade row already
-		// carries; see the "Known gap" note below on reconciliation not yet
-		// correcting this row if the real fill differs.
+		// the same provisional (submission-price) PnL this Trade row
+		// carries; see the doc comment further below on how reconciliation
+		// corrects this row if the real fill differs.
 		if err := risk.CreditAutomationCapital(auto.ID, pnl); err != nil {
 			s.logger.Warn("failed to credit automation capital from realized P&L",
 				zap.String("automation_id", auto.ID.String()), zap.Error(err))
@@ -576,10 +742,11 @@ func (s *LiveRuntime) place(ctx context.Context, b broker.Broker, session broker
 	// This app's CheckRiskBudget (per-automation capital tracking) reads
 	// Trade rows, so a live automation needs one to participate in that
 	// same gate paper/live-sim automations already do -- see liveState.
-	// Known gap: reconciliation corrects Order.Status against the broker's
-	// real order book today (reconcile.go), but not yet this Trade row's
-	// price/PnL if the real fill differs or the order is later
-	// cancelled/rejected at the exchange.
+	// Corrected later by reconcile.reconcileTrade against the broker's real
+	// order book -- Order.Status, and this Trade row's own price/PnL if
+	// the real fill differs, if the order never filled at all, or if only
+	// PART of it filled before the rest was cancelled/rejected (see
+	// reconcile.reconcilePartialFillThenCancelled).
 	explanation, _ := json.Marshal(map[string]interface{}{
 		"strategy":       auto.Strategy.Name,
 		"reason":         genericTradeReason(auto.Strategy.Name, decision.FinalSide),
@@ -685,7 +852,15 @@ func (s *LiveRuntime) placeProtectiveStop(ctx context.Context, b broker.Broker, 
 	}
 	idemKey := idempotencyKey("engine-live-stop", auto.ID, target.Symbol, "sell", now)
 
+	// Same pre-check as place() above, and for the identical reason: a
+	// retried call must never place a second real stop order at the broker,
+	// only rediscover the one already resting there.
+	if _, found := findOrderByIdemKey(idemKey); found {
+		return
+	}
+
 	result, err := b.PlaceOrder(ctx, session, stopReq)
+	broker.RecordOrderPlaced(conn.Broker, err == nil)
 	if err != nil {
 		s.logger.Error("live: entry filled but its protective stop could not be placed -- position is UNPROTECTED",
 			zap.String("automation_id", auto.ID.String()), zap.String("symbol", target.Symbol),

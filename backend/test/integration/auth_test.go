@@ -626,3 +626,71 @@ func TestEarlyAccessGateAllowsOwnerAndAdmin(t *testing.T) {
 		t.Error("admin login with early access on was blocked by the gate -- admins must always pass")
 	}
 }
+
+// TestRefreshTokenReuseRevokesEveryToken is the W6-01 regression test: a
+// refresh token used a SECOND time, after a newer one has already rotated
+// it, must be treated as a reuse/theft signal -- rejecting the replay
+// AND revoking every other outstanding token for the account (including
+// the legitimately newer one), since the server can't tell which holder
+// is the attacker. See auth.Claims.RefreshJTI and handlers.Refresh's own
+// doc comments for the full reasoning.
+func TestRefreshTokenReuseRevokesEveryToken(t *testing.T) {
+	testutil.RequireDB(t)
+	r := testutil.NewRouter()
+	_, refreshCookie1, _ := registerAndVerify(t, r, "reuse-detect@example.com", "correct-horse-battery-staple")
+
+	// First refresh: legitimate, rotates refreshCookie1 -> refreshCookie2.
+	var refresh1Resp struct {
+		AccessToken string `json:"access_token"`
+	}
+	w1 := testutil.DoJSONWithCookies(t, r, http.MethodPost, "/api/auth/refresh", nil, "",
+		[]*http.Cookie{refreshCookie1}, &refresh1Resp)
+	if w1.Code != http.StatusOK {
+		t.Fatalf("first refresh (legitimate): status = %d, want 200, body: %s", w1.Code, w1.Body.String())
+	}
+	refreshCookie2 := testutil.CookieFrom(t, w1, "rf_refresh")
+
+	// Second refresh with the SAME, now-superseded refreshCookie1 --
+	// simulates a stolen/replayed token. Must be rejected specifically as
+	// reuse, not just an ordinary auth failure.
+	var reuseResp struct {
+		Error string `json:"error"`
+		Code  string `json:"code"`
+	}
+	wReuse := testutil.DoJSONWithCookies(t, r, http.MethodPost, "/api/auth/refresh", nil, "",
+		[]*http.Cookie{refreshCookie1}, &reuseResp)
+	if wReuse.Code != http.StatusUnauthorized {
+		t.Fatalf("refreshing with an already-superseded token: status = %d, want 401, body: %s", wReuse.Code, wReuse.Body.String())
+	}
+	if reuseResp.Code != "refresh_reuse_detected" {
+		t.Errorf(`reuse response code = %q, want "refresh_reuse_detected"`, reuseResp.Code)
+	}
+
+	// The NEWER, legitimately-issued refreshCookie2 must ALSO now be dead
+	// -- reuse detection revokes the whole account's token version, not
+	// just the specific replayed token, precisely because the server
+	// cannot tell which of the two callers was the legitimate one.
+	wNewerNowDead := testutil.DoJSONWithCookies(t, r, http.MethodPost, "/api/auth/refresh", nil, "",
+		[]*http.Cookie{refreshCookie2}, nil)
+	if wNewerNowDead.Code != http.StatusUnauthorized {
+		t.Errorf("the newer, legitimately-rotated refresh token should also be revoked after reuse was detected on the older one: status = %d, want 401", wNewerNowDead.Code)
+	}
+}
+
+// TestNormalRefreshChainDoesNotFalselyTriggerReuseDetection is the negative
+// case: a legitimate client that refreshes several times in a row, always
+// using the MOST RECENTLY issued cookie (never an old one), must never be
+// flagged as reuse.
+func TestNormalRefreshChainDoesNotFalselyTriggerReuseDetection(t *testing.T) {
+	testutil.RequireDB(t)
+	r := testutil.NewRouter()
+	_, cookie, _ := registerAndVerify(t, r, "normal-chain@example.com", "correct-horse-battery-staple")
+
+	for i := 1; i <= 3; i++ {
+		w := testutil.DoJSONWithCookies(t, r, http.MethodPost, "/api/auth/refresh", nil, "", []*http.Cookie{cookie}, nil)
+		if w.Code != http.StatusOK {
+			t.Fatalf("refresh #%d in a normal chain: status = %d, want 200, body: %s", i, w.Code, w.Body.String())
+		}
+		cookie = testutil.CookieFrom(t, w, "rf_refresh")
+	}
+}

@@ -9,6 +9,7 @@ import (
 	"flowtrade/internal/config"
 	"flowtrade/internal/database"
 	"flowtrade/internal/models"
+	"flowtrade/internal/ratelimit"
 	"fmt"
 	"net/http"
 	"strings"
@@ -100,6 +101,8 @@ func sendAuthLink(to, purpose, heading string, paragraphs []string, ctaText, lin
 		if strings.EqualFold(config.AppConfig.Environment, "production") {
 			zap.L().Error("auth: no email path is configured -- this account cannot complete verification/reset until SMTP_HOST or BREVO_API_KEY is set (link not logged)",
 				zap.String("to", to), zap.String("purpose", purpose))
+			alertOnEmailDeliveryFailure("No email path is configured in production (SMTP_HOST/BREVO_API_KEY both unset) -- " +
+				"nobody can complete email verification or a password reset until one is set.")
 			return
 		}
 		zap.L().Info("auth: no email path is configured -- logging the link that would have been emailed",
@@ -109,6 +112,31 @@ func sendAuthLink(to, purpose, heading string, paragraphs []string, ctaText, lin
 	htmlBody, textBody := alerts.RenderEmail(heading, paragraphs, ctaText, link)
 	if err := alerts.SendEmail(to, "FlowTrade: "+purpose, htmlBody, textBody); err != nil {
 		zap.L().Warn("auth: failed to send email", zap.String("to", to), zap.String("purpose", purpose), zap.Error(err))
+		alertOnEmailDeliveryFailure(fmt.Sprintf("SendEmail failed for purpose %q: %s", purpose, err.Error()))
+	}
+}
+
+// alertOnEmailDeliveryFailure raises a platform-wide OpsAlert the FIRST
+// time email delivery breaks within a 15-minute window, then stays quiet
+// for the rest of that window even if every subsequent attempt also fails
+// -- reuses internal/ratelimit's shared Postgres counter as a dedupe gate
+// (limit=1 per window; see ratelimit.FixedWindowAllow) rather than the
+// risk package's own day-bucketed idempotency key, since this needs to
+// fire far sooner than once a day when genuinely broken. Without this, a
+// customer stuck unable to verify their email or reset a password had no
+// symptom anywhere an operator would see -- sendAuthLink's failure path
+// was a log line and nothing else.
+func alertOnEmailDeliveryFailure(detail string) {
+	allowed, _ := ratelimit.FixedWindowAllow(database.DB, "opsalert-email-delivery-failure", 1, 15*time.Minute)
+	if !allowed {
+		return // already alerted within this window -- see this func's own doc comment
+	}
+	alert := models.OpsAlert{
+		ID: uuid.New(), Severity: models.AlertSeverityCritical, Source: models.AlertSourceEmailDelivery,
+		Title: "Email delivery is failing", Body: detail,
+	}
+	if err := database.DB.Create(&alert).Error; err != nil {
+		zap.L().Error("auth: failed to raise email-delivery-failure OpsAlert", zap.Error(err))
 	}
 }
 
@@ -136,10 +164,19 @@ func passwordResetEmailContent() (heading string, paragraphs []string) {
 // tail end of every flow that ends in a real, logged-in session (password
 // login, a freshly-verified email, a completed MFA challenge).
 func issueSession(c *gin.Context, user models.User, role string) {
-	access, refresh, err := auth.GenerateTokens(user.ID, role, scopesFor(user.ID), user.TokenVersion)
+	access, refresh, refreshJTI, err := auth.GenerateTokens(user.ID, role, scopesFor(user.ID), user.TokenVersion)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to generate token"})
 		return
+	}
+	// Best-effort, logged not fatal: a failure here means the NEXT refresh
+	// with this token won't match CurrentRefreshJTI and gets treated as a
+	// (false-positive) reuse -- annoying (a forced re-login) but not a
+	// security hole in either direction, so it doesn't block issuing the
+	// session that was actually requested.
+	if err := database.DB.Model(&models.User{}).Where("id = ?", user.ID).
+		Update("current_refresh_jti", refreshJTI).Error; err != nil {
+		zap.L().Warn("auth: failed to record new refresh token JTI", zap.String("user_id", user.ID.String()), zap.Error(err))
 	}
 	setRefreshCookie(c, refresh)
 	c.JSON(http.StatusOK, gin.H{
@@ -414,6 +451,86 @@ func (h *AuthHandler) Register(c *gin.Context) {
 	})
 }
 
+// ---------------------------------------------------------------------------
+// PER-ACCOUNT LOGIN ATTEMPT LIMITING
+// ---------------------------------------------------------------------------
+// middleware.RateLimit("auth", 10, time.Minute), mounted on the whole
+// /api/auth group, already bounds requests per IP across
+// register+login+refresh -- but it's keyed on the CALLER's address, which a
+// distributed attempt (many source IPs, one targeted account) never
+// touches: 10/minute/IP means effectively unlimited guesses against one
+// email as long as no single IP exceeds its own separate share. This closes
+// that gap the same way mfaAttemptsExceeded already closes it for the MFA
+// step (see that block's own doc comment in mfa.go for the identical
+// shared-Postgres-counter reasoning) -- duplicated here rather than shared
+// because the two key on different identifiers: userID there, since MFA
+// only ever runs once a password is already known-correct; the normalized
+// email here, since a login attempt may target an account that doesn't
+// even exist yet.
+// ---------------------------------------------------------------------------
+
+const (
+	// maxLoginAttempts bounds failed login attempts per email within
+	// loginAttemptWindow before Login refuses outright with the SAME
+	// generic message a wrong password already gets -- an attacker learns
+	// nothing more from hitting this limit than from an ordinary
+	// wrong-password response. Matches maxMFAAttempts (mfa.go) rather than
+	// the per-IP "auth" bucket's 10 -- a distinct number on purpose, so the
+	// two limiters' boundaries don't coincide and mask each other.
+	maxLoginAttempts = 5
+	// loginAttemptWindow is deliberately longer than mfaAttemptWindow: a
+	// real user mistyping their password a few times in a row clears
+	// mfa's window quickly by getting the NEXT step right, but a
+	// forgotten password can mean several genuine tries spread over
+	// several minutes before giving up and using "forgot password" --
+	// 15 minutes comfortably covers that without meaningfully helping a
+	// sustained guessing attempt, which needs orders of magnitude more
+	// than 10 attempts to matter against a real bcrypt-hashed password.
+	loginAttemptWindow = 15 * time.Minute
+)
+
+// loginAttemptsKey namespaces this limiter's rows within the shared
+// rate_limit_buckets table -- middleware.RateLimit uses the same table
+// with its own "<route>|<ip>" namespace, mfaAttemptsKey uses
+// "mfa-attempts|<user id>", and this must never collide with either.
+func loginAttemptsKey(email string) string {
+	return "login-attempts|" + email
+}
+
+// loginAttemptsExceeded is a read-only check, run before any real work (a
+// DB read, a bcrypt comparison) -- see mfaAttemptsExceeded's identical
+// reasoning: only an actual wrong guess, never this check itself, counts
+// against the limit.
+func loginAttemptsExceeded(email string) bool {
+	count, _, err := ratelimit.Peek(database.DB, loginAttemptsKey(email))
+	if err != nil {
+		// Fails open, matching middleware.RateLimit/mfaAttemptsExceeded's
+		// identical posture: this guards against a brute force, not a
+		// safety-critical trading gate, so a transient DB hiccup should
+		// degrade to "not limited" rather than lock every account out.
+		zap.L().Warn("auth: failed to check login attempt counter", zap.Error(err))
+		return false
+	}
+	return count >= maxLoginAttempts
+}
+
+func recordFailedLoginAttempt(email string) {
+	if err := ratelimit.Increment(database.DB, loginAttemptsKey(email), loginAttemptWindow); err != nil {
+		zap.L().Warn("auth: failed to record failed login attempt", zap.Error(err))
+	}
+}
+
+// clearLoginAttempts resets the counter once the password is proven
+// correct -- a legitimate user who fumbled their password a couple of
+// times before getting it right should not carry that against a future
+// login, the same forgiveness clearMFAAttempts already gives a correct
+// TOTP/backup code after prior wrong guesses.
+func clearLoginAttempts(email string) {
+	if err := ratelimit.Reset(database.DB, loginAttemptsKey(email)); err != nil {
+		zap.L().Warn("auth: failed to clear login attempt counter", zap.Error(err))
+	}
+}
+
 type LoginRequest struct {
 	Email    string `json:"email" binding:"required,email"`
 	Password string `json:"password" binding:"required"`
@@ -425,14 +542,34 @@ func (h *AuthHandler) Login(c *gin.Context) {
 		return
 	}
 
+	email := auth.NormalizeEmail(req.Email)
+	if loginAttemptsExceeded(email) {
+		c.JSON(http.StatusTooManyRequests, gin.H{"error": "too many failed login attempts -- please try again in a few minutes, or reset your password"})
+		return
+	}
+
 	var user models.User
-	if err := database.DB.Where("email = ?", auth.NormalizeEmail(req.Email)).First(&user).Error; err != nil {
+	if err := database.DB.Where("email = ?", email).First(&user).Error; err != nil {
+		recordFailedLoginAttempt(email)
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "invalid credentials"})
 		return
 	}
 
 	if !auth.CheckPassword(req.Password, user.PasswordHash) {
+		recordFailedLoginAttempt(email)
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "invalid credentials"})
+		return
+	}
+	clearLoginAttempts(email)
+
+	// Checked only after the password succeeds, same reasoning as every
+	// other post-password check below: a closed account's email is
+	// already scrubbed to an unreachable placeholder (see
+	// handlers.CloseAccount), so this can never be reached with a real
+	// email/password pair belonging to a still-open account anyway -- this
+	// is a defense-in-depth backstop, not the primary gate.
+	if user.ClosedAt != nil {
+		c.JSON(http.StatusForbidden, gin.H{"error": "this account has been closed"})
 		return
 	}
 
@@ -507,10 +644,43 @@ func (h *AuthHandler) Refresh(c *gin.Context) {
 		return
 	}
 
-	access, refresh, err := auth.GenerateTokens(user.ID, role, scopesFor(user.ID), user.TokenVersion)
+	// Reuse detection: this token's own JTI must match the most recently
+	// issued one on record. A mismatch means an OLDER refresh token is
+	// being presented after a NEWER one already rotated it -- which can
+	// only happen if the token was copied and used by someone other than
+	// whoever holds the current, legitimate one (a stolen cookie, a
+	// leaked backup, a browser extension that read it). The server can't
+	// tell which holder is legitimate and which is the attacker, so the
+	// safe response is the same one "sign out everywhere" already gives:
+	// bump TokenVersion, killing every outstanding token for this account
+	// -- including whichever one the attacker is now holding -- and force
+	// a fresh login. See auth.Claims.RefreshJTI's own doc comment for why
+	// an empty CurrentRefreshJTI on an unmigrated row never trips this.
+	if claims.RefreshJTI != user.CurrentRefreshJTI {
+		newVersion := user.TokenVersion + 1
+		if err := database.DB.Model(&user).Update("token_version", newVersion).Error; err != nil {
+			zap.L().Error("auth: failed to bump token version after detecting refresh token reuse",
+				zap.String("user_id", user.ID.String()), zap.Error(err))
+		} else {
+			middleware.InvalidateTokenVersionCache(user.ID)
+		}
+		zap.L().Warn("auth: refresh token reuse detected -- every session for this account has been revoked",
+			zap.String("user_id", user.ID.String()))
+		clearRefreshCookie(c)
+		c.JSON(http.StatusUnauthorized, gin.H{
+			"error": "a previously used session token was presented again -- every session on this account has been signed out as a precaution. Please log in again.",
+			"code":  "refresh_reuse_detected",
+		})
+		return
+	}
+
+	access, refresh, refreshJTI, err := auth.GenerateTokens(user.ID, role, scopesFor(user.ID), user.TokenVersion)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to generate token"})
 		return
+	}
+	if err := database.DB.Model(&user).Update("current_refresh_jti", refreshJTI).Error; err != nil {
+		zap.L().Warn("auth: failed to record rotated refresh token JTI", zap.String("user_id", user.ID.String()), zap.Error(err))
 	}
 
 	// Rotated, not reused -- a fresh refresh token on every exchange, same as

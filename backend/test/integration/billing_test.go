@@ -150,7 +150,7 @@ func TestAutomationLimitBlocksThirdStrategyDuringTrial(t *testing.T) {
 		t.Fatalf("EnsureDefined: %v", err)
 	}
 	t.Cleanup(func() {
-		db.Exec("UPDATE feature_flags SET enabled = false WHERE key = ?", featureflags.FlagPaidTrial)
+		_ = featureflags.SetEnabled(featureflags.FlagPaidTrial, false, uuid.Nil)
 	})
 
 	token, userID := deployPaperAutomationSetup(t, r, "trial-cap-"+uuid.NewString()[:8]+"@example.com")
@@ -176,7 +176,15 @@ func TestAutomationLimitBlocksThirdStrategyDuringTrial(t *testing.T) {
 		t.Fatalf("deploy 1 with flag off: status = 403 (cap should be a no-op), body: %s", w.Body.String())
 	}
 
-	db.Exec("UPDATE feature_flags SET enabled = true WHERE key = ?", featureflags.FlagPaidTrial)
+	// SetEnabled, not a raw SQL UPDATE: featureflags.Enabled() serves a
+	// process-wide 10s cache (see featureflags.go's cacheTTL) that only
+	// SetEnabled's write path invalidates immediately -- a direct DB write
+	// leaves the cache stale for the rest of this test's (well under 10s)
+	// lifetime, which is exactly why deploy 3 below used to silently pass
+	// straight through the cap instead of being blocked.
+	if err := featureflags.SetEnabled(featureflags.FlagPaidTrial, true, uuid.Nil); err != nil {
+		t.Fatalf("SetEnabled: %v", err)
+	}
 
 	if w := deploy(s2); w.Code == http.StatusForbidden {
 		t.Fatalf("deploy 2 (within the strategy cap): status = 403, body: %s", w.Body.String())

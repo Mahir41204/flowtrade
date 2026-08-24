@@ -31,9 +31,11 @@ import (
 	"flowtrade/internal/marketdata"
 	"flowtrade/internal/models"
 	"flowtrade/internal/notify"
+	"flowtrade/internal/ratelimit"
 	"fmt"
 	"math"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	"go.uber.org/zap"
@@ -224,9 +226,42 @@ func Run(ctx context.Context, conn models.BrokerConnection) models.Reconciliatio
 			fmt.Sprintf("Reconciliation found %d discrepancy(ies)", len(found)),
 			fmt.Sprintf("Broker connection review flagged %d issue(s) -- %d order(s) updated. Check the Reconciliation tab for details.", len(found), updated),
 			"")
+		alertOnReconciliationDrift(conn, len(found))
 	}
 
 	return run
+}
+
+// alertOnReconciliationDrift mirrors the customer-facing notify.Create
+// call just above with an admin-facing one -- before this, drift between
+// this app's local records and the broker's own was visible only to the
+// affected customer (an in-app notification), never to ops, even though
+// reconcile.Run already does the actual work of detecting and (for a
+// provisional-fill reversal) correcting it. Warning, not critical: the
+// discrepancies this function found are typically already self-corrected
+// by the time this fires (see reconcileOneOrder's reversal-trade
+// comment), so this is "worth knowing about", not "drop everything".
+//
+// Deduped per CONNECTION, not globally, via
+// internal/ratelimit.FixedWindowAllow (limit=1 per 15 minutes) -- the
+// scheduled sweep and a user-triggered "Run Now" can both call Run for
+// the same connection within a short window, but two DIFFERENT
+// connections' drift are two different incidents and must not suppress
+// each other.
+func alertOnReconciliationDrift(conn models.BrokerConnection, discrepancyCount int) {
+	allowed, _ := ratelimit.FixedWindowAllow(database.DB, "opsalert-reconciliation-drift-"+conn.ID.String(), 1, 15*time.Minute)
+	if !allowed {
+		return
+	}
+	alert := models.OpsAlert{
+		ID: uuid.New(), Severity: models.AlertSeverityWarning, Source: models.AlertSourceReconciliationDrift,
+		Title:  "Broker reconciliation found discrepancies",
+		Body:   fmt.Sprintf("Connection %s (%s): %d discrepancy(ies) found and corrected where possible -- see the Reconciliation tab.", conn.ID, conn.Broker, discrepancyCount),
+		UserID: &conn.UserID,
+	}
+	if err := database.DB.Create(&alert).Error; err != nil {
+		zap.L().Error("reconcile: failed to raise reconciliation-drift OpsAlert", zap.String("connection_id", conn.ID.String()), zap.Error(err))
+	}
 }
 
 // reconcileOneOrder does the status update AND the Trade correction for one
@@ -312,6 +347,25 @@ func reconcileTrade(tx *gorm.DB, local models.Order, brokerOrder broker.OrderRes
 	}
 
 	status := strings.ToLower(brokerOrder.Status)
+
+	// A terminal non-fill status (cancelled/rejected/expired) can still
+	// carry a nonzero FilledQty: broker.OrderResult reports Status and
+	// FilledQty as independent fields, and a real order can execute PART
+	// of its quantity before the rest is cancelled at the exchange (e.g.
+	// a partial fill followed by a day-order's remainder expiring
+	// unfilled). Treating every didNotFillStatuses order as a full
+	// non-fill -- what this function used to do unconditionally -- would
+	// reverse the real, executed portion right along with the genuinely
+	// unfilled remainder, which is wrong in the opposite direction from
+	// leaving it uncorrected: it erases a real fill from this account's
+	// own P&L and deployed-capital tracking. See
+	// reconcilePartialFillThenCancelled's own doc comment for the
+	// correction this applies instead. Falls through to the ordinary
+	// full-reversal path below when FilledQty is 0 or missing, which is
+	// the existing, unchanged behavior for a genuine full non-fill.
+	if didNotFillStatuses[status] && brokerOrder.FilledQty > 0 && brokerOrder.FilledQty < trade.Qty {
+		return reconcilePartialFillThenCancelled(tx, local, trade, brokerOrder)
+	}
 
 	if didNotFillStatuses[status] {
 		// Already reversed by an earlier run.
@@ -409,6 +463,102 @@ func reconcileTrade(tx *gorm.DB, local models.Order, brokerOrder broker.OrderRes
 		Type: "fill_price_adjusted", OrderID: local.ID.String(), Symbol: trade.Symbol,
 		Detail: fmt.Sprintf("real fill Rs.%.2f vs Rs.%.2f assumed at submission", brokerOrder.AvgPrice, trade.Price),
 	}, nil
+}
+
+// reconcilePartialFillThenCancelled handles the case reconcileTrade's own
+// doc comment describes: a terminal non-fill status (cancelled/rejected/
+// expired) carrying a nonzero FilledQty, meaning part of the order
+// genuinely executed before the rest was cancelled at the exchange.
+//
+// Unlike a full non-fill (reverse the entire provisional trade) or a full
+// fill (adjust price/PnL across the whole quantity), this needs BOTH,
+// scaled to the split: the unfilled remainder is reversed exactly like a
+// full non-fill would be, and -- if the broker's reported average price on
+// the filled portion differs from what was assumed at submission -- the
+// filled portion separately gets the same kind of price/PnL adjustment a
+// full fill would.
+//
+// Idempotent the same way as both paths it combines: a distinct source tag
+// ("reconciliation_partial_reversal") in the reversal row's own
+// explanation, checked before writing, so a later reconciliation run
+// against the same already-corrected order is a no-op rather than a
+// second reversal.
+func reconcilePartialFillThenCancelled(tx *gorm.DB, local models.Order, trade models.Trade, brokerOrder broker.OrderResult) (*discrepancy, error) {
+	var already int64
+	if err := tx.Model(&models.Trade{}).
+		Where("order_id = ? AND explanation::text LIKE ?", local.ID, `%"reconciliation_partial_reversal"%`).
+		Count(&already).Error; err != nil {
+		return nil, err
+	}
+	if already > 0 {
+		return nil, nil
+	}
+
+	unfilledQty := trade.Qty - brokerOrder.FilledQty
+	reversalSide := "sell"
+	if trade.Side == "sell" {
+		reversalSide = "buy"
+	}
+	// The original trade's own PnL (0 for a buy; a real realized amount
+	// for a sell that closed/reduced a position) attributed proportionally
+	// to the unfilled share -- the filled share's own PnL, if the price
+	// also drifted, is corrected separately below rather than folded in
+	// here, so each correction's Explanation stays about exactly one
+	// thing.
+	unfilledShare := unfilledQty / trade.Qty
+	explanation, _ := json.Marshal(reversalExplanation{
+		Source: "reconciliation_partial_reversal",
+		Reason: fmt.Sprintf("The broker reports this order as %q with only %.4f of %.4f filled -- the unfilled remainder's provisional booking is reversed.",
+			brokerOrder.Status, brokerOrder.FilledQty, trade.Qty),
+		BrokerStatus: brokerOrder.Status,
+	})
+	if err := tx.Create(&models.Trade{
+		ID: uuid.New(), UserID: trade.UserID, OrderID: trade.OrderID, AutomationID: trade.AutomationID,
+		Mode: trade.Mode, Symbol: trade.Symbol, Side: reversalSide, Qty: unfilledQty,
+		Price: trade.Price, IntendedPrice: trade.IntendedPrice,
+		PriceSource: "reconciliation_partial_reversal", PnL: -trade.PnL * unfilledShare,
+		Explanation: string(explanation),
+	}).Error; err != nil {
+		return nil, fmt.Errorf("writing partial-fill reversal trade: %w", err)
+	}
+	zap.L().Warn("reconcile: reversed the unfilled remainder of a partially-filled order",
+		zap.String("order_id", local.ID.String()), zap.String("broker_status", brokerOrder.Status),
+		zap.Float64("filled_qty", brokerOrder.FilledQty), zap.Float64("original_qty", trade.Qty))
+
+	notify.Create(trade.UserID, "reconciliation_drift",
+		fmt.Sprintf("Correction: %s %s partially filled", trade.Side, trade.Symbol),
+		fmt.Sprintf("Your broker reports this order as %q, with %.0f of %.0f shares filled before the rest was cancelled. FlowTrade has corrected your position and P&L to reflect only what actually filled.",
+			brokerOrder.Status, brokerOrder.FilledQty, trade.Qty), "")
+
+	result := &discrepancy{
+		Type: "partial_fill_then_cancelled", OrderID: local.ID.String(), Symbol: trade.Symbol,
+		Detail: fmt.Sprintf("broker reports %q with %.4f of %.4f filled; reversed the unfilled remainder", brokerOrder.Status, brokerOrder.FilledQty, trade.Qty),
+	}
+
+	// The filled PORTION may also have executed at a different average
+	// price than assumed at submission -- same correction full fills get
+	// in reconcileTrade, scaled to the filled quantity rather than the
+	// full original trade.Qty.
+	if brokerOrder.AvgPrice > 0 {
+		drift := brokerOrder.AvgPrice - trade.Price
+		if math.Abs(drift) > 0.01 {
+			if err := tx.Create(&models.Trade{
+				ID: uuid.New(), UserID: trade.UserID, OrderID: trade.OrderID, AutomationID: trade.AutomationID,
+				Mode: trade.Mode, Symbol: trade.Symbol, Side: trade.Side, Qty: 0,
+				Price: brokerOrder.AvgPrice, IntendedPrice: trade.Price,
+				PriceSource: "reconciliation_adjustment",
+				PnL:         -drift * brokerOrder.FilledQty,
+				Explanation: fmt.Sprintf(
+					`{"source":"reconciliation_adjustment","reason":"Real fill on the %.4f-share filled portion averaged Rs.%.2f against the Rs.%.2f assumed at submission.","slippage":%.4f,"filled_qty":%.4f}`,
+					brokerOrder.FilledQty, brokerOrder.AvgPrice, trade.Price, drift, brokerOrder.FilledQty),
+			}).Error; err != nil {
+				return nil, fmt.Errorf("writing partial-fill price adjustment trade: %w", err)
+			}
+			result.Detail += fmt.Sprintf("; filled portion averaged Rs.%.2f vs Rs.%.2f assumed", brokerOrder.AvgPrice, trade.Price)
+		}
+	}
+
+	return result, nil
 }
 
 // bookProtectiveStopFill creates the Trade a resting protective-stop order

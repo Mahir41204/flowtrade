@@ -54,6 +54,7 @@ const (
 	ActionBillingSubscriptionEvent   = "billing.subscription.event"
 	ActionRiskSettingsUpdate         = "risk.settings.update"
 	ActionAutomationCapital          = "automation.capital.update"
+	ActionAutomationConfig           = "automation.config.update"
 	ActionPortfolioDeposit           = "portfolio.deposit"
 	ActionAutomationDelete           = "automation.delete"
 	ActionAutomationStatus           = "automation.status.update"
@@ -70,6 +71,12 @@ const (
 	ActionAuthPasswordReset     = "auth.password.reset"
 	ActionAuthMFAEnabled        = "auth.mfa.enabled"
 	ActionAuthMFADisabled       = "auth.mfa.disabled"
+	// ActionUserDataExport/ActionUserAccountClosed cover the two DPDP
+	// self-serve endpoints (handlers.GetDataExport/CloseAccount) -- a
+	// user's own data-rights action against their own account, same
+	// actor-recording shape as every other audit.Record call here.
+	ActionUserDataExport    = "user.data.export"
+	ActionUserAccountClosed = "user.account.closed"
 )
 
 // Entry is the caller-facing shape. Before/After take arbitrary values and

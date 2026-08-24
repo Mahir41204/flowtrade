@@ -311,6 +311,22 @@ func TestValidateCustomRuleDefinition(t *testing.T) {
 			d.StopLossType = "vibes"
 			return d
 		}()},
+		{"too many entry conditions", func() CustomRuleDefinition {
+			d := valid
+			d.Entry.Conditions = make([]RuleCondition, maxRuleConditionsPerGroup+1)
+			for i := range d.Entry.Conditions {
+				d.Entry.Conditions[i] = valid.Entry.Conditions[0]
+			}
+			return d
+		}()},
+		{"too many exit conditions", func() CustomRuleDefinition {
+			d := valid
+			d.Exit.Conditions = make([]RuleCondition, maxRuleConditionsPerGroup+1)
+			for i := range d.Exit.Conditions {
+				d.Exit.Conditions[i] = valid.Exit.Conditions[0]
+			}
+			return d
+		}()},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -318,5 +334,55 @@ func TestValidateCustomRuleDefinition(t *testing.T) {
 				t.Errorf("expected validation to reject %q, got nil error", tc.name)
 			}
 		})
+	}
+}
+
+// TestValidateCustomRuleDefinitionAllowsExactlyTheConditionCap is the
+// boundary companion to the "too many ... conditions" cases above --
+// exactly maxRuleConditionsPerGroup must still be accepted, not just
+// rejected past it.
+func TestValidateCustomRuleDefinitionAllowsExactlyTheConditionCap(t *testing.T) {
+	valid := rsi2Below30()
+	d := valid
+	d.Entry.Conditions = make([]RuleCondition, maxRuleConditionsPerGroup)
+	for i := range d.Entry.Conditions {
+		d.Entry.Conditions[i] = valid.Entry.Conditions[0]
+	}
+	if err := ValidateCustomRuleDefinition(d); err != nil {
+		t.Errorf("exactly %d entry conditions should be accepted, got error: %v", maxRuleConditionsPerGroup, err)
+	}
+}
+
+// TestCustomRuleStrategyMemoizationDoesNotChangeResults is the correctness
+// check for evalIndicatorMemo (W4-02): a rule tree that references the
+// SAME expression from more than one condition -- which the memo cache now
+// serves from a single computed value instead of recomputing -- must
+// produce EXACTLY the same entry decision a strategy with no repeated
+// expressions would. Deliberately built with 8 conditions all requiring
+// the identical RSI(2) < 30 check to hold (AND), so a caching bug that
+// returned a stale or wrong value for a repeated key would show up as a
+// spurious pass or fail here, not just "happens to still work."
+func TestCustomRuleStrategyMemoizationDoesNotChangeResults(t *testing.T) {
+	repeated := RuleCondition{Left: RuleExpr{Indicator: "RSI", Period: 2}, Comparator: "<", Right: RuleExpr{Indicator: "CONST", Value: 30}}
+	conditions := make([]RuleCondition, 8)
+	for i := range conditions {
+		conditions[i] = repeated
+	}
+	def := CustomRuleDefinition{
+		Entry:        RuleGroup{Operator: ruleOpAND, Conditions: conditions},
+		Exit:         RuleGroup{Conditions: []RuleCondition{{Left: RuleExpr{Indicator: "RSI", Period: 2}, Comparator: ">", Right: RuleExpr{Indicator: "CONST", Value: 80}}}},
+		MaxPositions: 5, PositionSizePct: 0.2,
+	}
+
+	universe := []marketdata.Symbol{{Ticker: "TEST"}}
+	// RSI(2) reads near 0 on the last bar -- every repeated condition should hold.
+	candles := map[string][]marketdata.Candle{"TEST": candlesFromCloses(decliningCloses(60))}
+	ctx := baseCtx(universe, candles, map[string]models.Position{}, def)
+	result := CustomRuleStrategy(ctx)
+	if len(result.Targets) != 1 {
+		t.Fatalf("expected exactly one entry target with all 8 repeated conditions satisfied, got %d targets", len(result.Targets))
+	}
+	if result.Targets[0].Symbol != "TEST" {
+		t.Errorf("target symbol = %q, want TEST", result.Targets[0].Symbol)
 	}
 }

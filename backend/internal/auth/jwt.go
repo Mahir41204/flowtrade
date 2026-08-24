@@ -58,6 +58,29 @@ type Claims struct {
 	// counter now invalidates every token already in circulation for that
 	// user, which is what makes "sign out everywhere" mean anything.
 	TokenVersion int `json:"tv"`
+	// RefreshJTI is a fresh random ID generated for every REFRESH token
+	// issued (empty on access tokens -- they're too short-lived for reuse
+	// detection to matter). Compared against models.User.CurrentRefreshJTI
+	// on every /auth/refresh call: a match means this is the most recently
+	// issued refresh token being used normally; a mismatch means an OLDER
+	// refresh token is being replayed after a newer one has already
+	// rotated it, which can only happen if the token was copied and used
+	// by someone other than whoever holds the current, legitimate one --
+	// see handlers.Refresh's own doc comment for what happens on a
+	// mismatch (the whole account is force-logged-out, not just this one
+	// token, since the server can't tell which holder is the attacker).
+	//
+	// Deliberately a single "current" pointer per user, not a per-device
+	// family the way some refresh-rotation schemes track it: this
+	// mirrors TokenVersion's own existing "one shared revocation counter
+	// per user" model rather than introducing a second, differently-shaped
+	// session concept. A token issued before this field existed carries ""
+	// here, which compares equal to an unset CurrentRefreshJTI on an
+	// unmigrated user row -- see database's AutoMigrate/backfill
+	// conventions -- so an in-flight session isn't broken by this
+	// deploying; it starts getting real reuse detection from its very
+	// next refresh.
+	RefreshJTI string `json:"rjti,omitempty"`
 	jwt.RegisteredClaims
 }
 
@@ -74,17 +97,25 @@ const (
 	MFAPendingTokenTTL = 5 * time.Minute
 )
 
-func GenerateTokens(userID uuid.UUID, role string, scopes []string, tokenVersion int) (string, string, error) {
+// GenerateTokens mints a fresh access/refresh pair and returns the
+// refresh token's new RefreshJTI alongside them -- callers that issue a
+// real session (handlers.issueSession, handlers.Refresh) must persist this
+// as the user's new CurrentRefreshJTI so the NEXT refresh attempt can tell
+// "this is the token I just issued" apart from "this is an older one being
+// replayed" -- see Claims.RefreshJTI's own doc comment.
+func GenerateTokens(userID uuid.UUID, role string, scopes []string, tokenVersion int) (accessToken, refreshToken, refreshJTI string, err error) {
 	secret := []byte(config.AppConfig.JWTSecret)
 	now := time.Now()
+	refreshJTI = uuid.NewString()
 
-	sign := func(typ TokenType, ttl time.Duration) (string, error) {
+	sign := func(typ TokenType, ttl time.Duration, jti string) (string, error) {
 		claims := &Claims{
 			UserID:       userID,
 			Role:         role,
 			Scopes:       scopes,
 			Type:         typ,
 			TokenVersion: tokenVersion,
+			RefreshJTI:   jti,
 			RegisteredClaims: jwt.RegisteredClaims{
 				ExpiresAt: jwt.NewNumericDate(now.Add(ttl)),
 				IssuedAt:  jwt.NewNumericDate(now),
@@ -95,15 +126,15 @@ func GenerateTokens(userID uuid.UUID, role string, scopes []string, tokenVersion
 		return jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString(secret)
 	}
 
-	accessString, err := sign(AccessToken, AccessTokenTTL)
+	accessToken, err = sign(AccessToken, AccessTokenTTL, "")
 	if err != nil {
-		return "", "", err
+		return "", "", "", err
 	}
-	refreshString, err := sign(RefreshToken, RefreshTokenTTL)
+	refreshToken, err = sign(RefreshToken, RefreshTokenTTL, refreshJTI)
 	if err != nil {
-		return "", "", err
+		return "", "", "", err
 	}
-	return accessString, refreshString, nil
+	return accessToken, refreshToken, refreshJTI, nil
 }
 
 // GenerateMFAPendingToken issues the short-lived intermediate token used

@@ -1,15 +1,17 @@
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   strategiesApi,
   brokersApi,
   automationsApi,
   watchlistApi,
   marketApi,
+  riskApi,
 } from "@/lib/api/resources";
 import { ApiError } from "@/lib/api/http";
-import { useAuthUser, useIsAdmin } from "@/lib/use-auth";
+import { useAuthUser, useIsAdmin, useFeatureFlag } from "@/lib/use-auth";
+import { FLAG_AI_RECOMMENDATIONS } from "@/lib/feature-flags";
 import { PageBody, PageHeader, Section } from "@/components/rf/primitives";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -17,7 +19,7 @@ import { Label } from "@/components/ui/label";
 import { inr, pct } from "@/lib/format";
 import { toast } from "sonner";
 import { SIMULATED_BROKERS } from "@/lib/providers/broker/simulated";
-import { Rocket, ShieldCheck, AlertTriangle } from "lucide-react";
+import { Rocket, ShieldCheck, AlertTriangle, Sparkles } from "lucide-react";
 
 export const Route = createFileRoute("/_authenticated/app/deploy/$id")({
   component: Deploy,
@@ -51,6 +53,35 @@ const TIMEFRAME_OPTIONS = [
   { value: "6month", label: "Half-yearly" },
   { value: "1year", label: "Yearly" },
 ];
+
+// The full set of client-side gates on the one button that starts a real
+// automation -- extracted from the JSX (see the "Deploy"/"Go live" Button's
+// disabled prop below) so this combination can be tested directly, without
+// mounting the whole route (see tests/frontend/deploy-guard.test.ts). Every
+// one of these is ALSO enforced server-side (CLAUDE.md's Risk Engine gate
+// applies regardless of what this button does), so this function is a UX
+// safeguard against a wasted round trip and a confusing error, not the
+// actual safety boundary -- but a regression here would still mean "live"
+// mode's deploy button silently stops blocking on e.g. an unconfirmed
+// warning, which is worth catching before it ships.
+export function isDeployDisabled(opts: {
+  submitting: boolean;
+  belowMin: boolean;
+  customPoolEmpty: boolean;
+  phoneUnverified: boolean;
+  mode: string;
+  brokerId: string | null | undefined;
+  liveBlocked: boolean;
+  liveConfirmed: boolean;
+}): boolean {
+  return (
+    opts.submitting ||
+    opts.belowMin ||
+    opts.customPoolEmpty ||
+    opts.phoneUnverified ||
+    (opts.mode === "live" && (!opts.brokerId || opts.liveBlocked || !opts.liveConfirmed))
+  );
+}
 
 function Deploy() {
   const { id } = Route.useParams();
@@ -96,10 +127,41 @@ function Deploy() {
     queryFn: () => strategiesApi.getById(id),
   });
 
+  // Seeds the two risk-control fields below from this user's OWN current
+  // risk profile (see internal/risk.DefaultRiskSetting) instead of a fixed
+  // guess -- every deployment was previously defaulting to the same 3%/15%
+  // regardless of whether the account's actual profile was Conservative or
+  // Aggressive. Applied once (the ref guard), not on every refetch, so it
+  // seeds sensible starting values without clobbering an edit the user has
+  // already made to these fields.
+  const { data: riskSettings } = useQuery({
+    queryKey: ["risk", user?.id],
+    queryFn: () => riskApi.get(),
+    enabled: !!user,
+  });
+  const appliedRiskDefaults = useRef(false);
+  useEffect(() => {
+    if (riskSettings && !appliedRiskDefaults.current) {
+      appliedRiskDefaults.current = true;
+      setDailyLossText(String(riskSettings.max_daily_loss_pct));
+      setPosSizeText(String(riskSettings.max_position_pct));
+    }
+  }, [riskSettings]);
+
   const { data: shadowStatus } = useQuery({
     queryKey: ["shadow-status", id],
     queryFn: () => strategiesApi.shadowStatus(id),
     enabled: !!user,
+  });
+
+  // "Pairs well with this" -- see internal/recommend.SimilarTo. Same Phase 2
+  // flag as the marketplace's "Recommended for you" row; this is the same
+  // feature, just scoped to the one strategy being deployed.
+  const canSeeRecommendations = useFeatureFlag(FLAG_AI_RECOMMENDATIONS);
+  const { data: similarStrategies } = useQuery({
+    queryKey: ["similar-strategies", id],
+    queryFn: () => strategiesApi.similar(id),
+    enabled: !!user && canSeeRecommendations,
   });
   // The backend applies a paper-track-record gate before "live" is reachable
   // (see automation.go's Create) -- this mirrors that status.
@@ -589,7 +651,10 @@ function Deploy() {
               </div>
             </Section>
 
-            <Section title="Risk controls">
+            <Section
+              title="Risk controls"
+              subtitle={`Pre-filled from your account's "${riskSettings?.risk_profile ?? "balanced"}" risk profile -- narrow either further for just this automation.`}
+            >
               <div className="grid gap-4 p-5 md:grid-cols-2">
                 <div>
                   <Label>Max daily loss (% of portfolio)</Label>
@@ -620,6 +685,31 @@ function Deploy() {
           </div>
 
           <div className="space-y-4">
+            {canSeeRecommendations && similarStrategies && similarStrategies.length > 0 && (
+              <div className="rounded-xl border border-border bg-card p-5">
+                <p className="text-xs uppercase tracking-widest text-muted-foreground">
+                  Pairs well with this
+                </p>
+                <div className="mt-3 space-y-3">
+                  {similarStrategies.slice(0, 3).map((s) => (
+                    <div key={s.id} className="rounded-lg border border-border bg-surface p-3">
+                      <div className="flex items-center gap-1.5 text-[10px] uppercase tracking-widest text-muted-foreground">
+                        <Sparkles className="h-3 w-3 text-primary" /> {s.reason}
+                      </div>
+                      <p className="mt-1 text-sm font-medium">{s.name}</p>
+                      <p className="mt-0.5 line-clamp-2 text-xs text-muted-foreground">
+                        {s.description}
+                      </p>
+                      <Link to="/app/deploy/$id" params={{ id: s.id }}>
+                        <Button variant="outline" size="sm" className="mt-2 w-full">
+                          View &amp; deploy
+                        </Button>
+                      </Link>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
             <div className="rounded-xl border border-border bg-card p-5">
               <p className="text-xs uppercase tracking-widest text-muted-foreground">Summary</p>
               <div className="mt-4 space-y-3 text-sm">
@@ -689,13 +779,16 @@ function Deploy() {
               )}
               <Button
                 onClick={submit}
-                disabled={
-                  submitting ||
-                  belowMin ||
-                  customPoolEmpty ||
-                  phoneUnverified ||
-                  (mode === "live" && (!brokerId || liveBlocked || !liveConfirmed))
-                }
+                disabled={isDeployDisabled({
+                  submitting,
+                  belowMin,
+                  customPoolEmpty,
+                  phoneUnverified,
+                  mode,
+                  brokerId,
+                  liveBlocked,
+                  liveConfirmed,
+                })}
                 className={`mt-6 w-full text-primary-foreground ${mode === "live" ? "bg-destructive hover:bg-destructive/90" : "gradient-primary"}`}
               >
                 <Rocket className="mr-2 h-4 w-4" />{" "}

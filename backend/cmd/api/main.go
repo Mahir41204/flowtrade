@@ -45,6 +45,28 @@ func main() {
 	// 2. Load Configuration
 	config.LoadConfig()
 
+	// Role selects which parts of this file actually run -- see
+	// config.Config.Role's own doc comment. "monolith" (unset ROLE) runs
+	// everything below exactly as this process always has; "api"/"worker"
+	// split the HTTP server from the background engines/schedulers across
+	// two separately-scaled processes, deployed as two Render services
+	// pointed at the same DATABASE_URL. Boot-time setup above and below
+	// this point (DB connect/migrate/backfill, strategy seeding, feature
+	// flag registration, broker/KYC/billing adapter wiring, live market
+	// data wiring) stays unconditional in every role: it's all cheap and
+	// idempotent, and both roles need the resulting package-level globals
+	// (broker.Register, livemarket.Svc, etc.) populated to serve requests
+	// or run ticks correctly -- only the API role serves HTTP, but a
+	// "worker" process still calls into KYC/broker code paths indirectly
+	// through the engines, so nothing here is truly API-only.
+	role := config.AppConfig.Role
+	if role != "api" && role != "worker" && role != "monolith" {
+		zap.L().Fatal("Invalid ROLE -- must be \"api\", \"worker\", or \"monolith\"", zap.String("role", role))
+	}
+	runAPI := role == "api" || role == "monolith"
+	runWorker := role == "worker" || role == "monolith"
+	zap.L().Info("Starting", zap.String("role", role))
+
 	// 3. Connect to Database and Migrate
 	//
 	// This MUST happen before the simulation engine starts. Previously the
@@ -170,22 +192,28 @@ func main() {
 		PlanID:        config.AppConfig.RazorpayPlanID,
 	})
 
-	// 5. Start the simulation engine now that the database is ready.
-	simEngine := engine.NewSimulationRuntime(logger)
-	simEngine.Start()
-	defer simEngine.Stop()
+	// 5. Start the simulation engine now that the database is ready. Worker
+	// role only: both engine ticks already hold a singleton.TryAcquire
+	// advisory lock (see internal/singleton), so this is safe to run on
+	// exactly one "worker"/"monolith" replica -- running it on more than one
+	// wastes ticks (the lock loser skips silently) rather than double-firing.
+	if runWorker {
+		simEngine := engine.NewSimulationRuntime(logger)
+		simEngine.Start()
+		defer simEngine.Stop()
 
-	// 5a2. Live automation runtime -- real broker orders, gated to "live"
-	// mode automations only (see automation.go's Create: KYC verified,
-	// SEBI-registered strategy, a paper deployment on record for that
-	// strategy -- see shadowModeMinDays, currently 0 by product decision, not
-	// a timed holding period -- and a connected broker). Separate
-	// ticker/goroutine from simEngine on purpose -- see
-	// internal/engine/live.go's own doc comment for why a real broker
-	// round-trip must never share a goroutine with the fast simulated loop.
-	liveEngine := engine.NewLiveRuntime(logger)
-	liveEngine.Start()
-	defer liveEngine.Stop()
+		// 5a2. Live automation runtime -- real broker orders, gated to "live"
+		// mode automations only (see automation.go's Create: KYC verified,
+		// SEBI-registered strategy, a paper deployment on record for that
+		// strategy -- see shadowModeMinDays, currently 0 by product decision, not
+		// a timed holding period -- and a connected broker). Separate
+		// ticker/goroutine from simEngine on purpose -- see
+		// internal/engine/live.go's own doc comment for why a real broker
+		// round-trip must never share a goroutine with the fast simulated loop.
+		liveEngine := engine.NewLiveRuntime(logger)
+		liveEngine.Start()
+		defer liveEngine.Stop()
+	}
 
 	// 5b. Wire up live market data (watchlist quotes/charts). Works with no
 	// API key at all -- see internal/livemarket/service.go -- so this is
@@ -212,9 +240,12 @@ func main() {
 	// charts read from our own table instead of a vendor call per page load
 	// (see internal/marketfeed). It polls only during NSE's 09:15-15:30 IST
 	// session and sleeps through to the next open, which is what holds the
-	// closing data steady overnight.
+	// closing data steady overnight. Worker role only -- an "api" replica
+	// still reads models.MarketBar (via handlers.GetCandles) and still
+	// calls livemarket.Svc directly for on-demand quotes, it just isn't the
+	// one polling Yahoo to keep the table current.
 	var collector *marketfeed.Collector
-	if config.AppConfig.MarketFeedEnabled {
+	if runWorker && config.AppConfig.MarketFeedEnabled {
 		collector = marketfeed.New(livemarket.Svc.Provider(), marketfeed.Config{
 			DailyCallBudget:  config.AppConfig.MarketFeedDailyCallBudget,
 			MinInterval:      time.Duration(config.AppConfig.MarketFeedMinIntervalSeconds) * time.Second,
@@ -230,7 +261,7 @@ func main() {
 		})
 		collector.Start()
 		defer collector.Stop()
-	} else {
+	} else if runWorker {
 		zap.L().Warn("MARKET_FEED_ENABLED is false -- charts will only show bars already stored")
 	}
 
@@ -244,55 +275,100 @@ func main() {
 	// everything every time. Powers the long-horizon chart timeframes
 	// (1W/1M/3M/6M/1Y/All) in handlers.GetCandles, which resample from
 	// whatever's in models.MarketBar rather than calling Yahoo per-timeframe.
-	deepBackfillCtx, cancelDeepBackfill := context.WithCancel(context.Background())
-	defer cancelDeepBackfill()
-	go marketfeed.DeepBackfill(deepBackfillCtx, yahooClient, marketdata.CollectorSymbols())
+	// Worker role only, same reasoning as the collector above.
+	if runWorker {
+		deepBackfillCtx, cancelDeepBackfill := context.WithCancel(context.Background())
+		defer cancelDeepBackfill()
+		go marketfeed.DeepBackfill(deepBackfillCtx, yahooClient, marketdata.CollectorSymbols())
+	}
 
-	// 5d. Background broker reconciliation sweep (internal/reconcile) --
-	// periodically cross-checks local order/position records against
-	// Motilal Oswal for every connected user, alerting on drift instead of
-	// requiring someone to remember to check the Reconciliation tab.
-	reconcileScheduler := reconcile.NewScheduler(logger)
-	reconcileScheduler.Start()
-	defer reconcileScheduler.Stop()
+	// 5d-5g are all periodic DB-backed sweeps with no singleton lock of
+	// their own (unlike the two engine ticks above) -- correctness assumes
+	// exactly one replica runs them. That's true today (this whole function
+	// runs as one Render service) and stays true under a role split as long
+	// as "worker" is scaled at exactly one replica; scaling worker beyond
+	// one would need each of these given the same singleton.TryAcquire
+	// treatment engine.go/live.go already have. Not done here -- flagged as
+	// a followup, not silently assumed away.
+	if runWorker {
+		// 5d. Background broker reconciliation sweep (internal/reconcile) --
+		// periodically cross-checks local order/position records against
+		// Motilal Oswal for every connected user, alerting on drift instead of
+		// requiring someone to remember to check the Reconciliation tab.
+		reconcileScheduler := reconcile.NewScheduler(logger)
+		reconcileScheduler.Start()
+		defer reconcileScheduler.Stop()
 
-	// 5e. Background trade-report scheduler (internal/report) -- sends each
-	// user's daily/weekly/monthly report (weekly + monthly on by default)
-	// without anyone needing to visit the Reports tab.
-	reportScheduler := report.NewScheduler(logger)
-	reportScheduler.Start()
-	defer reportScheduler.Stop()
+		// 5e. Background trade-report scheduler (internal/report) -- sends each
+		// user's daily/weekly/monthly report (weekly + monthly on by default)
+		// without anyone needing to visit the Reports tab.
+		reportScheduler := report.NewScheduler(logger)
+		reportScheduler.Start()
+		defer reportScheduler.Stop()
 
-	// 5f. Background canonical backtest sweep (internal/backtest) -- keeps
-	// every public strategy's marketplace CAGR/Sharpe/Max DD current without
-	// depending on some user happening to run a backtest from an empty
-	// watchlist, the only way that number was ever getting set before this.
-	backtestScheduler := backtest.NewScheduler(logger)
-	backtestScheduler.Start()
-	defer backtestScheduler.Stop()
+		// 5f. Background canonical backtest sweep (internal/backtest) -- keeps
+		// every public strategy's marketplace CAGR/Sharpe/Max DD current without
+		// depending on some user happening to run a backtest from an empty
+		// watchlist, the only way that number was ever getting set before this.
+		backtestScheduler := backtest.NewScheduler(logger)
+		backtestScheduler.Start()
+		defer backtestScheduler.Stop()
 
-	// 5f2. Suspicious-activity monitoring: rule-based sweeps over real
-	// recorded activity (risk decisions, fills, broker disconnects), see
-	// internal/surveillance's own doc comment for why this is checked
-	// periodically rather than inline on every request.
-	surveillanceScheduler := surveillance.NewScheduler(logger)
-	surveillanceScheduler.Start()
-	defer surveillanceScheduler.Stop()
+		// 5f2. Suspicious-activity monitoring: rule-based sweeps over real
+		// recorded activity (risk decisions, fills, broker disconnects), see
+		// internal/surveillance's own doc comment for why this is checked
+		// periodically rather than inline on every request.
+		surveillanceScheduler := surveillance.NewScheduler(logger)
+		surveillanceScheduler.Start()
+		defer surveillanceScheduler.Stop()
 
-	// 5g. Periodic cleanup of expired rate-limit buckets (internal/ratelimit)
-	// -- without this, rate_limit_buckets grows by one row per distinct
-	// (route, IP)/(mfa-attempts, user) key forever, the same slow leak the
-	// old in-memory implementations' own cleanup tickers existed to avoid.
-	stopRateLimitCleanup := ratelimit.StartCleanup(database.DB, 10*time.Minute, time.Hour, func(err error) {
-		zap.L().Warn("ratelimit: failed to clean up expired buckets", zap.Error(err))
-	})
-	defer stopRateLimitCleanup()
+		// 5g. Periodic cleanup of expired rate-limit buckets (internal/ratelimit)
+		// -- without this, rate_limit_buckets grows by one row per distinct
+		// (route, IP)/(mfa-attempts, user) key forever, the same slow leak the
+		// old in-memory implementations' own cleanup tickers existed to avoid.
+		stopRateLimitCleanup := ratelimit.StartCleanup(database.DB, 10*time.Minute, time.Hour, func(err error) {
+			zap.L().Warn("ratelimit: failed to clean up expired buckets", zap.Error(err))
+		})
+		defer stopRateLimitCleanup()
+	}
+
+	// 5h. Periodic cleanup of expired token-revocation cache entries
+	// (internal/api/middleware) -- the in-memory (not DB-backed, unlike
+	// ratelimit above) revocation cache otherwise grows by one entry per
+	// distinct user who has ever made an authenticated request, forever.
+	// API role only: this cache is populated by middleware.JWTAuth, which
+	// only ever runs on a replica that's actually serving HTTP requests.
+	if runAPI {
+		stopRevocationCleanup := middleware.StartCleanup(middleware.RevocationCleanupInterval)
+		defer stopRevocationCleanup()
+	}
+
+	if !runAPI {
+		// Worker-only role: no HTTP server to run. Block here until the
+		// same shutdown signal the API role's server loop below listens
+		// for, so the deferred Stop() calls above still run in order on a
+		// graceful termination instead of being skipped by an early
+		// process exit.
+		quit := make(chan os.Signal, 1)
+		signal.Notify(quit, os.Interrupt, syscall.SIGTERM)
+		sig := <-quit
+		zap.L().Info("Shutdown signal received, stopping background runtimes", zap.String("signal", sig.String()))
+		return
+	}
 
 	// 6. Setup Router
 	if config.AppConfig.Environment == "production" {
 		gin.SetMode(gin.ReleaseMode)
 	}
-	r := gin.Default()
+	// gin.New() + explicit Recovery/RequestLogger, not gin.Default(): its
+	// bundled Logger() writes plain text with no request ID and no
+	// structured fields, which made "find the log line for this one
+	// failed request" a grep-and-guess exercise. gin.Recovery() is kept
+	// as-is; only the access-log half changes -- see
+	// middleware.RequestLogger's own doc comment.
+	r := gin.New()
+	r.Use(gin.Recovery())
+	r.Use(middleware.RequestLogger())
 
 	// Trust no proxy headers by default.
 	//
@@ -310,6 +386,12 @@ func main() {
 	}
 
 	// Middleware
+	// MaxBodySize first, ahead of everything else that touches the request
+	// body (including gzip's own request-decompression, which sits below):
+	// wrapping c.Request.Body as early as possible means every later
+	// middleware and every handler already reads through the capped
+	// reader, rather than only some of them.
+	r.Use(middleware.MaxBodySize(middleware.DefaultMaxBodyBytes))
 	r.Use(middleware.SecurityHeaders())
 	r.Use(middleware.CORS())
 	// Every response was going out uncompressed -- for a JSON API this is

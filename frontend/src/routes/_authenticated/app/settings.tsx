@@ -1,7 +1,7 @@
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { userApi, reportsApi, mfaApi } from "@/lib/api/resources";
+import { userApi, reportsApi, mfaApi, authApi, dataRightsApi } from "@/lib/api/resources";
 import { ApiError } from "@/lib/api/http";
 import { useAuthUser, useIsAdmin, useFeatureFlag } from "@/lib/use-auth";
 import { FLAG_IDENTITY_VERIFICATION, FLAG_PAID_TRIAL } from "@/lib/feature-flags";
@@ -183,6 +183,122 @@ function MFASection({ enabled, isAdmin }: { enabled: boolean; isAdmin: boolean }
             <div className="flex gap-2">
               <Button type="submit" variant="destructive" disabled={busy}>
                 Disable MFA
+              </Button>
+              <Button type="button" variant="ghost" onClick={() => setStep({ kind: "idle" })}>
+                Cancel
+              </Button>
+            </div>
+          </form>
+        )}
+      </div>
+    </Section>
+  );
+}
+
+type CloseAccountStep = { kind: "idle" } | { kind: "confirming"; password: string };
+
+/** DPDP self-serve data rights -- "download a copy of my data" and "close
+ * my account", the same two actions RUNBOOK.md's breach section and
+ * backend handlers.GetDataExport/CloseAccount's own doc comments describe.
+ * Modeled on MFASection's inline-step pattern above rather than a modal,
+ * for the same reason: a destructive action re-confirmed with a password
+ * belongs in the flow, not hidden behind an extra dialog layer. */
+function DataRightsSection() {
+  const navigate = useNavigate();
+  const [step, setStep] = useState<CloseAccountStep>({ kind: "idle" });
+  const [exporting, setExporting] = useState(false);
+  const [busy, setBusy] = useState(false);
+
+  async function exportData() {
+    setExporting(true);
+    try {
+      const data = await dataRightsApi.export();
+      const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `flowtrade-data-export-${new Date().toISOString().slice(0, 10)}.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      toast.error(err instanceof ApiError ? err.message : "Failed to export your data");
+    } finally {
+      setExporting(false);
+    }
+  }
+
+  async function closeAccount(e: React.FormEvent) {
+    e.preventDefault();
+    if (step.kind !== "confirming") return;
+    setBusy(true);
+    try {
+      await dataRightsApi.closeAccount(step.password);
+      toast.success("Your account has been closed");
+      authApi.logout();
+      navigate({ to: "/" });
+    } catch (err) {
+      toast.error(err instanceof ApiError ? err.message : "Incorrect password");
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Section title="Your data" className="lg:col-span-2">
+      <div className="space-y-4 p-5 text-sm">
+        {step.kind === "idle" && (
+          <>
+            <div className="flex items-center justify-between">
+              <div>
+                <p className="font-medium">Download a copy of your data</p>
+                <p className="text-xs text-muted-foreground">
+                  A JSON file with your profile, trades, orders, automations, and everything else
+                  this app stores about your account.
+                </p>
+              </div>
+              <Button variant="outline" onClick={exportData} disabled={exporting}>
+                {exporting ? "Preparing…" : "Download"}
+              </Button>
+            </div>
+            <div className="flex items-center justify-between border-t border-border pt-4">
+              <div>
+                <p className="font-medium text-destructive">Close account</p>
+                <p className="text-xs text-muted-foreground">
+                  Signs you out everywhere and removes your personal details. Your trade and order
+                  history is kept as an unalterable financial record, as required by CLAUDE.md's
+                  append-only rule and standard brokerage recordkeeping practice.
+                </p>
+              </div>
+              <Button
+                variant="outline"
+                className="border-destructive text-destructive hover:bg-destructive/10"
+                onClick={() => setStep({ kind: "confirming", password: "" })}
+              >
+                Close account
+              </Button>
+            </div>
+          </>
+        )}
+
+        {step.kind === "confirming" && (
+          <form onSubmit={closeAccount} className="space-y-3">
+            <p className="text-destructive">
+              This can't be undone. Every running automation will be stopped and your broker
+              connections disconnected. Confirm your password to proceed.
+            </p>
+            <div>
+              <Label>Password</Label>
+              <Input
+                type="password"
+                autoFocus
+                required
+                value={step.password}
+                onChange={(e) => setStep({ ...step, password: e.target.value })}
+                className="mt-1.5"
+              />
+            </div>
+            <div className="flex gap-2">
+              <Button type="submit" variant="destructive" disabled={busy}>
+                Permanently close my account
               </Button>
               <Button type="button" variant="ghost" onClick={() => setStep({ kind: "idle" })}>
                 Cancel
@@ -762,6 +878,7 @@ function Settings() {
               </Button>
             </div>
           </Section>
+          <DataRightsSection />
         </div>
       </PageBody>
     </>

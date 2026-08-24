@@ -23,7 +23,7 @@ func TestGenerateAndValidateAccessToken(t *testing.T) {
 	setTestJWTSecret(t)
 	userID := uuid.New()
 
-	access, refresh, err := auth.GenerateTokens(userID, "user", nil, 0)
+	access, refresh, _, err := auth.GenerateTokens(userID, "user", nil, 0)
 	if err != nil {
 		t.Fatalf("GenerateTokens returned an error: %v", err)
 	}
@@ -57,7 +57,7 @@ func TestRefreshTokenCannotBeUsedAsAccessToken(t *testing.T) {
 	setTestJWTSecret(t)
 	userID := uuid.New()
 
-	_, refresh, err := auth.GenerateTokens(userID, "user", nil, 0)
+	_, refresh, _, err := auth.GenerateTokens(userID, "user", nil, 0)
 	if err != nil {
 		t.Fatalf("GenerateTokens returned an error: %v", err)
 	}
@@ -71,7 +71,7 @@ func TestAccessTokenCannotBeUsedAsRefreshToken(t *testing.T) {
 	setTestJWTSecret(t)
 	userID := uuid.New()
 
-	access, _, err := auth.GenerateTokens(userID, "user", nil, 0)
+	access, _, _, err := auth.GenerateTokens(userID, "user", nil, 0)
 	if err != nil {
 		t.Fatalf("GenerateTokens returned an error: %v", err)
 	}
@@ -85,7 +85,7 @@ func TestValidateRefreshTokenAcceptsARealRefreshToken(t *testing.T) {
 	setTestJWTSecret(t)
 	userID := uuid.New()
 
-	_, refresh, err := auth.GenerateTokens(userID, "admin", nil, 0)
+	_, refresh, _, err := auth.GenerateTokens(userID, "admin", nil, 0)
 	if err != nil {
 		t.Fatalf("GenerateTokens returned an error: %v", err)
 	}
@@ -128,6 +128,69 @@ func TestTokenWithNoTypeClaimIsTreatedAsAccessOnly(t *testing.T) {
 	}
 	if _, err := auth.ValidateRefreshToken(signed); err == nil {
 		t.Error("a token with no typ claim must NOT be accepted as a refresh token")
+	}
+}
+
+// TestGenerateTokensProducesDistinctRefreshJTIsEachCall is the W6-01
+// foundation check: reuse detection depends entirely on every issued
+// refresh token carrying a fresh, unpredictable RefreshJTI -- if two calls
+// ever produced the same one, an old and a new token would look identical
+// to handlers.Refresh's reuse check and a real replay would go undetected.
+func TestGenerateTokensProducesDistinctRefreshJTIsEachCall(t *testing.T) {
+	setTestJWTSecret(t)
+	userID := uuid.New()
+
+	_, refresh1, jti1, err := auth.GenerateTokens(userID, "user", nil, 0)
+	if err != nil {
+		t.Fatalf("GenerateTokens returned an error: %v", err)
+	}
+	_, refresh2, jti2, err := auth.GenerateTokens(userID, "user", nil, 0)
+	if err != nil {
+		t.Fatalf("GenerateTokens returned an error: %v", err)
+	}
+
+	if jti1 == "" || jti2 == "" {
+		t.Fatal("GenerateTokens returned an empty RefreshJTI")
+	}
+	if jti1 == jti2 {
+		t.Fatal("two separate GenerateTokens calls produced the same RefreshJTI -- reuse detection depends on these being unique per issuance")
+	}
+
+	claims1, err := auth.ValidateRefreshToken(refresh1)
+	if err != nil {
+		t.Fatalf("ValidateRefreshToken rejected a genuine refresh token: %v", err)
+	}
+	if claims1.RefreshJTI != jti1 {
+		t.Errorf("refresh token's embedded RefreshJTI claim = %q, want the returned value %q", claims1.RefreshJTI, jti1)
+	}
+
+	claims2, err := auth.ValidateRefreshToken(refresh2)
+	if err != nil {
+		t.Fatalf("ValidateRefreshToken rejected a genuine refresh token: %v", err)
+	}
+	if claims2.RefreshJTI != jti2 {
+		t.Errorf("refresh token's embedded RefreshJTI claim = %q, want the returned value %q", claims2.RefreshJTI, jti2)
+	}
+}
+
+// TestGenerateTokensAccessTokenHasNoRefreshJTI: reuse detection is a
+// refresh-token-specific concern (access tokens are already short-lived
+// enough that replaying one has a hard 15-minute ceiling) -- the access
+// token half of the pair should carry no RefreshJTI at all.
+func TestGenerateTokensAccessTokenHasNoRefreshJTI(t *testing.T) {
+	setTestJWTSecret(t)
+	userID := uuid.New()
+
+	access, _, _, err := auth.GenerateTokens(userID, "user", nil, 0)
+	if err != nil {
+		t.Fatalf("GenerateTokens returned an error: %v", err)
+	}
+	claims, err := auth.ValidateToken(access)
+	if err != nil {
+		t.Fatalf("ValidateToken rejected a freshly-issued access token: %v", err)
+	}
+	if claims.RefreshJTI != "" {
+		t.Errorf("access token's RefreshJTI = %q, want empty -- reuse detection only applies to refresh tokens", claims.RefreshJTI)
 	}
 }
 
@@ -195,7 +258,7 @@ func TestValidateTokenRejectsTamperedSignature(t *testing.T) {
 	setTestJWTSecret(t)
 	userID := uuid.New()
 
-	access, _, err := auth.GenerateTokens(userID, "user", nil, 0)
+	access, _, _, err := auth.GenerateTokens(userID, "user", nil, 0)
 	if err != nil {
 		t.Fatalf("GenerateTokens returned an error: %v", err)
 	}

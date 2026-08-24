@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"context"
 	"encoding/json"
 	"flowtrade/internal/database"
 	"flowtrade/internal/ledger"
@@ -8,7 +9,9 @@ import (
 	"flowtrade/internal/marketfeed"
 	"flowtrade/internal/models"
 	"flowtrade/internal/notify"
+	"flowtrade/internal/ratelimit"
 	"flowtrade/internal/risk"
+	"flowtrade/internal/singleton"
 	"fmt"
 	"time"
 
@@ -78,6 +81,7 @@ func (s *SimulationRuntime) safeTick() {
 	defer func() {
 		if r := recover(); r != nil {
 			s.logger.Error("simulation tick panicked, recovered", zap.Any("panic", r), zap.Stack("stack"))
+			alertOnTickPanic("SimulationRuntime", r)
 		}
 	}()
 	s.tick()
@@ -143,13 +147,21 @@ func buildUniverseCandles() (map[string][]marketdata.Candle, map[string]bool) {
 	out := make(map[string][]marketdata.Candle, len(marketdata.NSESymbols)+len(marketdata.AssetClasses))
 	synthetic := make(map[string]bool)
 
+	// One batched query for the whole universe, not one per symbol -- see
+	// marketfeed.LoadBarsForSymbols' own doc comment for why this stopped
+	// being optional once the universe grew past ~500 symbols.
+	tickers := make([]string, len(marketdata.NSESymbols))
+	for i, sym := range marketdata.NSESymbols {
+		tickers[i] = sym.Ticker
+	}
+	barsBySymbol, err := marketfeed.LoadBarsForSymbols(tickers, dailyBarInterval, 400)
+	if err != nil {
+		zap.L().Warn("engine: failed to batch-load stored bars for the universe", zap.Error(err))
+	}
+
 	var thin int
 	for _, sym := range marketdata.NSESymbols {
-		bars, err := marketfeed.LoadBars(sym.Ticker, dailyBarInterval, 400)
-		if err != nil {
-			zap.L().Debug("engine: failed to load stored bars for symbol",
-				zap.String("symbol", sym.Ticker), zap.Error(err))
-		}
+		bars := barsBySymbol[sym.Ticker]
 		if len(bars) < minCandlesForSignal {
 			thin++
 		}
@@ -289,6 +301,48 @@ func referencePrice(candles []marketdata.Candle, symbol string, now time.Time, c
 	return marketdata.PriceAtAny(symbol, now.UnixMilli()), PriceSourceSynthetic, nil
 }
 
+// dataFreshnessGraceMinutes is how long after today's 09:15 IST open a bar
+// dated a PRIOR trading day is still accepted as tradeable, before today's
+// own first bar has necessarily landed yet. marketfeed.Collector's poll
+// cadence tops out at MarketFeedMaxIntervalSeconds (30 minutes under a
+// tight call budget, see internal/config) -- 45 leaves headroom above that
+// so a single slow poll cycle right at the open isn't mistaken for an
+// outage. Once this window has passed, only a bar dated TODAY (IST
+// calendar date) counts as fresh.
+const dataFreshnessGraceMinutes = 45
+
+// maxStaleBarAge is the absolute outer bound on how old a "real" bar may
+// be before tradeablePrice refuses it outright, regardless of the grace
+// window above. 5 days comfortably covers a weekend plus one adjacent
+// market holiday (see risk.IsMarketHoliday) without special-casing the
+// calendar -- this exists specifically so dataFreshnessGraceMinutes'
+// "not today, but it's early" allowance can never be satisfied by a bar
+// that is actually days or weeks old, which is the literal failure mode
+// this whole check exists to catch (a collector that has silently stopped
+// updating).
+const maxStaleBarAge = 5 * 24 * time.Hour
+
+// barIsFresh reports whether a bar timestamped barTS counts as fresh at
+// `now` -- dated today (IST calendar date), or dated the prior trading day
+// and still within dataFreshnessGraceMinutes of today's open. Shared by
+// tradeablePrice (the per-symbol, per-fill guard) and checkDataGate (the
+// whole-universe, once-per-tick guard) so the two can't quietly define
+// "fresh" two different ways. See tradeablePrice's own doc comment for why
+// a flat age cutoff alone is wrong across the overnight gap.
+//
+// Doesn't itself enforce maxStaleBarAge -- callers needing that absolute
+// ceiling combine it separately (tradeablePrice does, since a single stale
+// symbol sizing a single order is the higher-stakes case; checkDataGate's
+// whole-universe threshold has no comparable need, since a feed that's
+// been dead long enough to matter fails FAR short of covering half the
+// universe with even a same-day bar, let alone within the grace window).
+func barIsFresh(barTS, now time.Time) bool {
+	if istDate(barTS).Equal(istDate(now)) {
+		return true
+	}
+	return minutesIntoSession(now) >= 0 && minutesIntoSession(now) < dataFreshnessGraceMinutes
+}
+
 // tradeablePrice reports whether a reference price may be acted on.
 //
 // A synthetic price is a seeded random walk anchored to a hardcoded 2024 base
@@ -299,8 +353,37 @@ func referencePrice(candles []marketdata.Candle, symbol string, now time.Time, c
 // (checkDataGate) only guarantees the universe as a WHOLE is healthy; an
 // individual symbol can still be missing, and this is the per-symbol guard
 // for that case.
-func tradeablePrice(price float64, source string) bool {
-	return price > 0 && source == PriceSourceStoredBar
+//
+// barTS additionally bounds how OLD an otherwise-real bar may be. Before
+// this, a real stored bar was accepted at any age -- checkDataGate only
+// proves that MOST of the universe still has *some* history, which stays
+// true for months after a feed genuinely stops updating (the bar count
+// never drops), so a dead collector previously meant silently filling
+// every order against whatever real price happened to be stored last,
+// however stale, with no symptom anywhere. barTS is nil only for a
+// synthetic price (source != PriceSourceStoredBar already fails above in
+// that case) or, if it's ever non-nil on a stored-bar price without a
+// timestamp, that's a contract violation in referencePrice and is treated
+// as "unknown age, refuse" rather than trusted.
+//
+// A bar dated TODAY (IST calendar date) always passes, at any time of day
+// -- same-day intraday staleness (the collector merely running behind
+// schedule during an otherwise-live session) is a materially smaller risk
+// than the multi-day dead-feed case this exists to catch, and is out of
+// scope here on purpose. A bar dated any earlier day passes only within
+// dataFreshnessGraceMinutes of today's open (today's own first bar hasn't
+// necessarily landed yet) and only if it's within maxStaleBarAge -- both
+// conditions must hold, so the grace window can never be satisfied by a
+// bar that is actually old, only by yesterday's genuinely-real close.
+func tradeablePrice(price float64, source string, barTS *time.Time, now time.Time) bool {
+	if price <= 0 || source != PriceSourceStoredBar || barTS == nil {
+		return false
+	}
+	age := now.Sub(*barTS)
+	if age < 0 || age > maxStaleBarAge {
+		return false
+	}
+	return barIsFresh(*barTS, now)
 }
 
 // priceLookup builds the symbol->price function the ledger and the risk
@@ -332,8 +415,27 @@ func priceLookup(universeCandles map[string][]marketdata.Candle, synthetic map[s
 // automation+symbol+side within the same tick collide on this key by
 // construction -- the ON CONFLICT DO NOTHING on Create() then makes the
 // second one a no-op instead of a duplicate fill.
+//
+// Truncated to the calendar minute rather than keyed on now.UnixNano(): a
+// nanosecond timestamp is unique to the tick that generated it, which is
+// exactly wrong for cross-process/cross-retry dedupe -- the SAME process
+// retrying after a crash gets a DIFFERENT nanosecond `now` on the retry, so
+// the key never collides even when the underlying decision is the one this
+// same automation already acted on moments earlier. This is defense in
+// depth alongside internal/singleton's advisory lock (see tick()'s own
+// guard above), which stops two REPLICAS from evaluating the same
+// automation concurrently in the first place but can't by itself protect
+// against a single replica retrying its own just-completed tick after a
+// mid-tick crash and restart. Minute granularity loses no real dedupe
+// power here:
+// pacing.go's dueForEvaluation floors every automation to at least
+// defaultMinDecisionMinutes (15) between evaluations, so two genuinely
+// different decisions for the same automation+symbol+side are always more
+// than a minute apart and still produce distinct keys. What collides now
+// that didn't before is exactly the case that matters -- a retry of the
+// SAME decision within the SAME minute, on this process or another one.
 func idempotencyKey(scope string, automationID uuid.UUID, symbol, side string, now time.Time) string {
-	return fmt.Sprintf("%s:%s:%s:%s:%d", scope, automationID, symbol, side, now.UnixNano())
+	return fmt.Sprintf("%s:%s:%s:%s:%d", scope, automationID, symbol, side, now.Truncate(time.Minute).Unix())
 }
 
 // recordDecision appends one trade-journal row. Best-effort by design: a
@@ -395,16 +497,32 @@ func candlesFromBars(bars []models.MarketBar) []marketdata.Candle {
 // So the gate belongs here, before any strategy runs, rather than in each
 // strategy: the safe response to "I can't see the market" is to do nothing at
 // all, not to trade on the absence of information.
-func checkDataGate(universeCandles map[string][]marketdata.Candle) (ok bool, reason string) {
+//
+// Bar COUNT alone -- the only thing this checked before -- proves the
+// universe has history, not that the feed is still ALIVE: a collector that
+// silently stopped updating leaves every symbol's stored bar count exactly
+// where it was, so this gate stayed open indefinitely through a real,
+// multi-day outage. The second half of this function closes that gap by
+// also requiring most of the universe's NEWEST bar to be fresh (see
+// barIsFresh) -- the same half-of-universe threshold the count check uses,
+// for the same "individual thin/stale symbols are normal, losing half at
+// once is a broken feed" reasoning.
+func checkDataGate(universeCandles map[string][]marketdata.Candle, now time.Time) (ok bool, reason string) {
 	total := len(marketdata.NSESymbols)
 	if total == 0 {
 		return true, ""
 	}
 
-	usable := 0
+	usable, fresh := 0, 0
 	for _, sym := range marketdata.NSESymbols {
-		if len(universeCandles[sym.Ticker]) >= minCandlesForSignal {
-			usable++
+		candles := universeCandles[sym.Ticker]
+		if len(candles) < minCandlesForSignal {
+			continue
+		}
+		usable++
+		newest := time.UnixMilli(candles[len(candles)-1].Ts).UTC()
+		if barIsFresh(newest, now) {
+			fresh++
 		}
 	}
 
@@ -417,7 +535,71 @@ func checkDataGate(universeCandles map[string][]marketdata.Candle) (ok bool, rea
 			"only %d of %d symbols have at least %d daily bars -- treating this as a data outage rather than a signal",
 			usable, total, minCandlesForSignal)
 	}
+	if fresh*2 < total {
+		return false, fmt.Sprintf(
+			"only %d of %d symbols have a bar dated today (or yesterday within the post-open grace window) -- treating this as a stalled feed rather than a signal",
+			fresh, total)
+	}
 	return true, ""
+}
+
+// alertOnDataGateClosed raises a platform-wide, critical OpsAlert the
+// FIRST time checkDataGate closes DURING MARKET HOURS within a 15-minute
+// window, then stays quiet for the rest of that window -- see
+// alertOnTickPanic's identical ratelimit.FixedWindowAllow dedupe shape and
+// reasoning, reused here for the same "don't flood the alerts table with
+// one row per tick" concern (every 8s for SimulationRuntime).
+//
+// Gated on risk.IsMarketOpen, not just "the gate is closed": the data
+// gate is checked every tick regardless of session state, and a closed
+// gate OUTSIDE market hours is completely normal -- marketfeed.Collector
+// only polls 09:15-15:30 IST, so every night and weekend the freshest bar
+// is naturally hours or days old by the time this next runs, which is by
+// design, not an outage. Alerting on that would page someone every single
+// night. A closed gate WHILE the market should be open is the genuinely
+// abnormal case this exists to catch.
+func alertOnDataGateClosed(reason string, now time.Time) {
+	open, _ := risk.IsMarketOpen(now)
+	if !open {
+		return
+	}
+	allowed, _ := ratelimit.FixedWindowAllow(database.DB, "opsalert-data-gate-closed", 1, 15*time.Minute)
+	if !allowed {
+		return
+	}
+	alert := models.OpsAlert{
+		ID: uuid.New(), Severity: models.AlertSeverityCritical, Source: models.AlertSourceDataFeed,
+		Title: "Market-data feed closed the data gate during market hours",
+		Body:  reason,
+	}
+	if err := database.DB.Create(&alert).Error; err != nil {
+		zap.L().Error("engine: failed to raise data-gate OpsAlert", zap.Error(err))
+	}
+}
+
+// alertOnTickPanic raises a platform-wide, critical OpsAlert the FIRST
+// time a named runtime's tick panics within a 15-minute window, then stays
+// quiet for the rest of that window even if it panics again on the very
+// next cycle -- reuses internal/ratelimit's shared Postgres counter as a
+// dedupe gate (limit=1 per window), the same pattern
+// handlers.alertOnEmailDeliveryFailure uses. Before this, a recovered
+// panic (see (*SimulationRuntime).safeTick/(*LiveRuntime).safeTick) was
+// ONLY a zap.Error log line -- something serious enough to crash a
+// strategy or risk evaluation mid-tick had no symptom an operator would
+// see without going looking for it.
+func alertOnTickPanic(runtimeName string, r any) {
+	allowed, _ := ratelimit.FixedWindowAllow(database.DB, "opsalert-tick-panic-"+runtimeName, 1, 15*time.Minute)
+	if !allowed {
+		return
+	}
+	alert := models.OpsAlert{
+		ID: uuid.New(), Severity: models.AlertSeverityCritical, Source: models.AlertSourceEngineTickPanic,
+		Title: runtimeName + " tick panicked and recovered",
+		Body:  fmt.Sprintf("%v", r),
+	}
+	if err := database.DB.Create(&alert).Error; err != nil {
+		zap.L().Error("engine: failed to raise tick-panic OpsAlert", zap.Error(err))
+	}
 }
 
 func loadRiskSettings(userID uuid.UUID) models.RiskSetting {
@@ -446,7 +628,32 @@ func loadOrCreatePortfolio(auto models.Automation) (models.Portfolio, error) {
 }
 
 func (s *SimulationRuntime) tick() {
+	// Acquired before any other work this tick, including the automations
+	// query below: a replica that doesn't hold this lock has nothing to do
+	// this tick, so it shouldn't spend a DB round-trip finding that out.
+	// See internal/singleton's own doc comment for why this is the fix for
+	// running more than one replica of this process at once -- without it,
+	// two replicas evaluate every automation and can each fill the same
+	// signal independently.
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	guard, ok := singleton.TryAcquire(ctx, database.DB, singleton.LockSimulationTick)
+	if !ok {
+		SimulationTickMetrics.recordLockMiss()
+		return // another replica has this tick
+	}
+	defer guard.Release(ctx)
+
+	// Recorded via defer so every return path below (the automations query
+	// failing, the data/market gates closing, or a normal completion)
+	// still reports -- see tickMetrics' own doc comment. automations is
+	// captured by reference: whatever it holds at the time this actually
+	// runs (possibly still nil, on an early return before the query below)
+	// is what gets reported.
+	tickStart := time.Now()
 	var automations []models.Automation
+	defer func() { SimulationTickMetrics.record(time.Since(tickStart), len(automations)) }()
+
 	// status IN (running, suspended) rather than just running: a SUSPENDED
 	// automation must keep being evaluated. Suspension is a drawdown circuit
 	// breaker, and risk.Validate already blocks every new entry for a
@@ -524,13 +731,14 @@ func (s *SimulationRuntime) tick() {
 	// Data gate, checked before the market gate: if the feed is broken there's
 	// nothing meaningful to evaluate, and letting strategies run on an empty
 	// universe would liquidate live portfolios (see checkDataGate).
-	if ok, reason := checkDataGate(universeCandles); !ok {
+	if ok, reason := checkDataGate(universeCandles, now); !ok {
 		ids := make([]uuid.UUID, len(automations))
 		for i, a := range automations {
 			ids[i] = a.ID
 		}
 		database.DB.Model(&models.Automation{}).Where("id IN ?", ids).Update("last_tick_at", now)
 		s.logger.Warn("data gate closed, skipping tick", zap.String("reason", reason))
+		alertOnDataGateClosed(reason, now)
 		return
 	}
 
@@ -767,10 +975,10 @@ func (s *SimulationRuntime) tick() {
 			// filling against it would book a position whose size and P&L are
 			// both fiction. Refuse rather than trade on it; the collector will
 			// have real bars for this symbol shortly. See tradeablePrice.
-			if !tradeablePrice(price, priceSource) {
+			if !tradeablePrice(price, priceSource, barTS, now) {
 				journal.Outcome = "noop"
 				journal.RiskReason = fmt.Sprintf(
-					"no real market price for %s yet (price source %q) -- skipping rather than trading against a synthetic series",
+					"no fresh real market price for %s yet (price source %q) -- skipping rather than trading against a synthetic or stale series",
 					target.Symbol, priceSource)
 				recordDecision(journal)
 				continue

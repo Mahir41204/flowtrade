@@ -55,7 +55,16 @@ func humanizeCryptoErr(err error) error {
 // connections have no password on file, so a lapsed session there is
 // reported as an error the user must act on (reconnect), not silently
 // retried.
-func Resolve(ctx context.Context, conn models.BrokerConnection) (broker.Session, error) {
+func Resolve(ctx context.Context, conn models.BrokerConnection) (session broker.Session, err error) {
+	// Named returns + defer so every return path below -- the cache hit,
+	// a fresh login, or any of the several error returns (missing
+	// credential row, no adapter, hosted-login expired, a decrypt
+	// failure, a broker login failure) -- reports through one place. See
+	// broker.RecordSessionResolve's own doc comment for why a cache HIT
+	// still counts as success: this measures whether the connection HAS a
+	// usable session, not whether a network call just happened.
+	defer func() { broker.RecordSessionResolve(conn.Broker, err == nil) }()
+
 	var cred models.BrokerCredential
 	if err := database.DB.Where("broker_connection_id = ?", conn.ID).First(&cred).Error; err != nil {
 		return broker.Session{}, errors.New("this connection never completed login")
@@ -99,7 +108,7 @@ func Resolve(ctx context.Context, conn models.BrokerConnection) (broker.Session,
 		}
 	}
 
-	session, err := b.Login(ctx, broker.Credentials{
+	session, err = b.Login(ctx, broker.Credentials{
 		ExternalUserID: cred.ExternalUserID,
 		Password:       password,
 		DOB:            dob,

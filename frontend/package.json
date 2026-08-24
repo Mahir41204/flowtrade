@@ -14,7 +14,8 @@
     "format": "prettier --write .",
     "typecheck": "npm run generate-routes && tsc --noEmit",
     "test": "npm run generate-routes && vitest run",
-    "test:watch": "vitest"
+    "test:watch": "vitest",
+    "test:e2e": "npm run generate-routes && playwright test"
   },
   "dependencies": {
     "@fontsource-variable/geist": "5.3.0",
@@ -76,6 +77,7 @@
   },
   "devDependencies": {
     "@eslint/js": "^9.32.0",
+    "@playwright/test": "^1.62.1",
     "@testing-library/jest-dom": "^6.6.3",
     "@testing-library/react": "^16.1.0",
     "@testing-library/user-event": "^14.5.2",

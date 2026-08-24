@@ -18,7 +18,6 @@ import {
   DialogDescription,
   DialogFooter,
 } from "@/components/ui/dialog";
-import { NIFTY50_INDEX_SYMBOL, isNifty50Index } from "@/lib/nifty50";
 import { TradingChart } from "@/components/rf/trading-chart";
 import { inr, pct, price as formatPrice } from "@/lib/format";
 import { toast } from "sonner";
@@ -34,6 +33,15 @@ export const Route = createFileRoute("/_authenticated/app/trade")({
 // since every other broker code is still a placeholder that can't actually
 // execute.
 const PAPER_VENUE = "paper";
+
+// Exported so this specific safety rule -- a real order always gets an
+// extra confirmation step, a paper order never needs one -- can be tested
+// directly (see tests/frontend/trade-confirm-gate.test.ts) without mounting
+// the whole 700+-line route component. See handleSubmitClick's own call
+// site below for why this exists at all.
+export function shouldConfirmBeforePlacing(venue: string): boolean {
+  return venue !== PAPER_VENUE;
+}
 
 // Quotes/candles come from GET /api/market/* (Yahoo-backed, see
 // internal/livemarket/yahoo.go) -- no broker connection needed to VIEW a
@@ -125,7 +133,7 @@ function ManualTrade() {
   const { data: openOrders } = useQuery({
     queryKey: ["open-orders", symbol],
     queryFn: () => ordersApi.list({ symbol, open: true }),
-    enabled: !!user && !isNifty50Index(symbol),
+    enabled: !!user,
     refetchInterval: marketOpen ? 15_000 : false,
   });
   // Raw text per field, same reasoning as qtyText/limitPriceText/stopPriceText
@@ -180,13 +188,10 @@ function ManualTrade() {
     }
   }
 
-  const isIndex = isNifty50Index(symbol);
-
   const { data: quote, error: quoteError } = useQuery({
     queryKey: ["market-quote", symbol],
     queryFn: () => marketApi.quote(symbol),
     refetchInterval: marketOpen ? POLL_MS : false,
-    enabled: !isIndex,
     retry: (failureCount, err) => {
       // A 4xx isn't worth retrying on a tight loop: 400 means the symbol
       // genuinely isn't tracked (retrying can't change that), and 429 means
@@ -216,19 +221,13 @@ function ManualTrade() {
       ? ((quote.price - quote.previous_close) / quote.previous_close) * 100
       : 0;
 
-  // Real backend symbol list (ticker/name/sector) plus the index itself,
-  // special-cased since it isn't a trackable stock -- see isNifty50Index.
-  // This replaces the old static frontend-only NIFTY50_ALL list, which had
-  // no sector field at all.
   const { data: apiSymbols } = useQuery({
     queryKey: ["market-symbols"],
     queryFn: () => marketApi.symbols(),
     enabled: !!user,
     staleTime: 60 * 60_000,
   });
-  const allSymbols = apiSymbols
-    ? [{ ticker: NIFTY50_INDEX_SYMBOL, name: "Nifty 50 Index", sector: "Index" }, ...apiSymbols]
-    : [];
+  const allSymbols = apiSymbols ?? [];
   const symbolName = allSymbols.find((s) => s.ticker === symbol)?.name;
 
   const results = allSymbols.filter((s) => {
@@ -257,10 +256,10 @@ function ManualTrade() {
   // reasoning as deploy/$id.tsx's identical guard.
   const phoneUnverified = !user?.phone_verified;
   function handleSubmitClick() {
-    if (venue === PAPER_VENUE) {
-      place();
-    } else {
+    if (shouldConfirmBeforePlacing(venue)) {
       setConfirmOpen(true);
+    } else {
+      place();
     }
   }
   async function confirmAndPlace() {
@@ -383,17 +382,14 @@ function ManualTrade() {
       <PageBody>
         <div className="grid gap-6 lg:grid-cols-3">
           <div className="space-y-4">
-            <Section
-              title="Symbol"
-              subtitle="NIFTY 50 index + the tracked NSE universe -- browse or search"
-            >
+            <Section title="Symbol" subtitle="The tracked NSE universe -- browse or search">
               <div className="p-4">
                 <div className="relative">
                   <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
                   <Input
                     value={search}
                     onChange={(e) => setSearch(e.target.value)}
-                    placeholder="Browse below, or search: RELIANCE, TCS, NIFTY 50…"
+                    placeholder="Browse below, or search: RELIANCE, TCS…"
                     className="pl-9"
                   />
                 </div>
@@ -429,18 +425,12 @@ function ManualTrade() {
                   <p className="text-xs uppercase tracking-widest text-muted-foreground">
                     {symbolName}
                   </p>
-                  {isIndex ? (
-                    <p className="mt-1 text-sm text-muted-foreground">
-                      Reference index -- not individually tracked here, see below
-                    </p>
-                  ) : (
-                    <p
-                      key={quote ? price.toFixed(2) : "--"}
-                      className="value-flash -mx-1 mt-1 num px-1 text-3xl font-semibold"
-                    >
-                      {quote ? formatPrice(price) : "--"}
-                    </p>
-                  )}
+                  <p
+                    key={quote ? price.toFixed(2) : "--"}
+                    className="value-flash -mx-1 mt-1 num px-1 text-3xl font-semibold"
+                  >
+                    {quote ? formatPrice(price) : "--"}
+                  </p>
                   {quote && (
                     <p
                       className={`num text-xs ${changePct >= 0 ? "text-success" : "text-destructive"}`}
@@ -449,28 +439,27 @@ function ManualTrade() {
                     </p>
                   )}
                 </div>
-                {!isIndex &&
-                  (quoteUntracked ? (
-                    <span className="rounded-full bg-muted px-3 py-1 text-xs text-muted-foreground">
-                      Not tracked yet
-                    </span>
-                  ) : quoteUnavailable ? (
-                    <span className="rounded-full bg-muted px-3 py-1 text-xs text-muted-foreground">
-                      Price unavailable -- retrying
-                    </span>
-                  ) : (
-                    <span
-                      className={cn(
-                        "flex items-center gap-1.5 rounded-full px-3 py-1 text-xs",
-                        quote?.source === "live"
-                          ? "bg-success/10 text-success"
-                          : "bg-muted text-muted-foreground",
-                      )}
-                    >
-                      <Radio className="h-3 w-3" />
-                      {quote?.source === "live" ? "Live · NSE" : "Simulated"}
-                    </span>
-                  ))}
+                {quoteUntracked ? (
+                  <span className="rounded-full bg-muted px-3 py-1 text-xs text-muted-foreground">
+                    Not tracked yet
+                  </span>
+                ) : quoteUnavailable ? (
+                  <span className="rounded-full bg-muted px-3 py-1 text-xs text-muted-foreground">
+                    Price unavailable -- retrying
+                  </span>
+                ) : (
+                  <span
+                    className={cn(
+                      "flex items-center gap-1.5 rounded-full px-3 py-1 text-xs",
+                      quote?.source === "live"
+                        ? "bg-success/10 text-success"
+                        : "bg-muted text-muted-foreground",
+                    )}
+                  >
+                    <Radio className="h-3 w-3" />
+                    {quote?.source === "live" ? "Live · NSE" : "Simulated"}
+                  </span>
+                )}
               </div>
 
               {quote && (
@@ -495,13 +484,7 @@ function ManualTrade() {
               )}
             </div>
 
-            {isIndex ? (
-              <div className="flex h-[240px] items-center justify-center rounded-xl border border-dashed border-border text-xs text-muted-foreground">
-                Chart not available for the index itself -- shown as a live level for reference.
-                Trade the underlying stocks, or use futures/options/an ETF (e.g. NIFTYBEES) directly
-                with your broker.
-              </div>
-            ) : quoteUntracked ? (
+            {quoteUntracked ? (
               <div className="flex h-[240px] items-center justify-center rounded-xl border border-dashed border-border text-xs text-muted-foreground">
                 {symbol} isn't in the tracked NSE universe yet -- no real-time chart available for
                 it here.
@@ -510,173 +493,163 @@ function ManualTrade() {
               <TradingChart symbol={symbol} height={420} />
             )}
 
-            {isIndex ? (
-              <Section title="Order">
-                <div className="p-4 text-xs text-muted-foreground">
-                  NIFTY 50 is a reference index, not a directly tradeable equity -- select one of
-                  its constituent stocks to place an order.
-                </div>
-              </Section>
-            ) : (
-              <Section title="Order">
-                <div className="space-y-4 p-4">
-                  <div>
-                    <label className="text-xs text-muted-foreground">Execute via</label>
-                    <select
-                      value={venue}
-                      onChange={(e) => setVenue(e.target.value)}
-                      className="mt-1 w-full rounded-md border border-border bg-surface px-3 py-2 text-sm"
-                    >
-                      <option value={PAPER_VENUE}>Paper (simulated fill, live price)</option>
-                      {liveVenues.map((c) => (
-                        <option key={c.id} value={c.id}>
-                          {c.account_label || (c.broker === "upstox" ? "Upstox" : "Motilal Oswal")}{" "}
-                          (live)
-                        </option>
-                      ))}
-                    </select>
-                    {venue !== PAPER_VENUE && (
-                      <p className="mt-1 text-xs text-muted-foreground">
-                        Real order via your connected broker account's login.
-                      </p>
-                    )}
-                    {connectionsError && !connectionsFetching && (
-                      <p className="mt-1 text-xs text-destructive">
-                        Couldn't load your connected brokers, so live venues may be missing below --
-                        this isn't the same as having none connected. Reload the page to retry.
-                      </p>
-                    )}
-                  </div>
-                  <div className="grid grid-cols-2 gap-2">
-                    <button
-                      onClick={() => setSide("buy")}
-                      className={cn(
-                        "rounded-md border py-2 text-sm font-medium",
-                        side === "buy"
-                          ? "border-success bg-success/10 text-success"
-                          : "border-border",
-                      )}
-                    >
-                      Buy
-                    </button>
-                    <button
-                      onClick={() => setSide("sell")}
-                      className={cn(
-                        "rounded-md border py-2 text-sm font-medium",
-                        side === "sell"
-                          ? "border-destructive bg-destructive/10 text-destructive"
-                          : "border-border",
-                      )}
-                    >
-                      Sell
-                    </button>
-                  </div>
-                  <div className="grid grid-cols-3 gap-2 text-xs">
-                    {(["market", "limit", "stop"] as const).map((t) => (
-                      <button
-                        key={t}
-                        onClick={() => setType(t)}
-                        className={cn(
-                          "rounded-md border py-2 uppercase tracking-widest",
-                          type === t
-                            ? "border-primary bg-primary/10 text-primary"
-                            : "border-border text-muted-foreground",
-                        )}
-                      >
-                        {t}
-                      </button>
+            <Section title="Order">
+              <div className="space-y-4 p-4">
+                <div>
+                  <label className="text-xs text-muted-foreground">Execute via</label>
+                  <select
+                    value={venue}
+                    onChange={(e) => setVenue(e.target.value)}
+                    className="mt-1 w-full rounded-md border border-border bg-surface px-3 py-2 text-sm"
+                  >
+                    <option value={PAPER_VENUE}>Paper (simulated fill, live price)</option>
+                    {liveVenues.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.account_label || (c.broker === "upstox" ? "Upstox" : "Motilal Oswal")}{" "}
+                        (live)
+                      </option>
                     ))}
-                  </div>
+                  </select>
+                  {venue !== PAPER_VENUE && (
+                    <p className="mt-1 text-xs text-muted-foreground">
+                      Real order via your connected broker account's login.
+                    </p>
+                  )}
+                  {connectionsError && !connectionsFetching && (
+                    <p className="mt-1 text-xs text-destructive">
+                      Couldn't load your connected brokers, so live venues may be missing below --
+                      this isn't the same as having none connected. Reload the page to retry.
+                    </p>
+                  )}
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    onClick={() => setSide("buy")}
+                    className={cn(
+                      "rounded-md border py-2 text-sm font-medium",
+                      side === "buy"
+                        ? "border-success bg-success/10 text-success"
+                        : "border-border",
+                    )}
+                  >
+                    Buy
+                  </button>
+                  <button
+                    onClick={() => setSide("sell")}
+                    className={cn(
+                      "rounded-md border py-2 text-sm font-medium",
+                      side === "sell"
+                        ? "border-destructive bg-destructive/10 text-destructive"
+                        : "border-border",
+                    )}
+                  >
+                    Sell
+                  </button>
+                </div>
+                <div className="grid grid-cols-3 gap-2 text-xs">
+                  {(["market", "limit", "stop"] as const).map((t) => (
+                    <button
+                      key={t}
+                      onClick={() => setType(t)}
+                      className={cn(
+                        "rounded-md border py-2 uppercase tracking-widest",
+                        type === t
+                          ? "border-primary bg-primary/10 text-primary"
+                          : "border-border text-muted-foreground",
+                      )}
+                    >
+                      {t}
+                    </button>
+                  ))}
+                </div>
+                <div>
+                  <label className="text-xs text-muted-foreground">Quantity</label>
+                  <Input
+                    type="number"
+                    min={1}
+                    step={1}
+                    value={qtyText}
+                    onChange={(e) => setQtyText(e.target.value)}
+                    className="mt-1"
+                  />
+                  <p className="mt-1 text-[11px] text-muted-foreground">
+                    Whole shares only — NSE cash equity has no fractional quantity.
+                  </p>
+                </div>
+                {type === "limit" && (
                   <div>
-                    <label className="text-xs text-muted-foreground">Quantity</label>
+                    <label className="text-xs text-muted-foreground">Limit price</label>
                     <Input
                       type="number"
-                      min={1}
-                      step={1}
-                      value={qtyText}
-                      onChange={(e) => setQtyText(e.target.value)}
+                      step="0.05"
+                      value={limitPriceText}
+                      onChange={(e) => setLimitPriceText(e.target.value)}
                       className="mt-1"
                     />
                     <p className="mt-1 text-[11px] text-muted-foreground">
-                      Whole shares only — NSE cash equity has no fractional quantity.
+                      {side === "buy"
+                        ? "Fills only at or below this price. If the market is already there it fills now; otherwise it rests until the close."
+                        : "Fills only at or above this price. If the market is already there it fills now; otherwise it rests until the close."}
                     </p>
                   </div>
-                  {type === "limit" && (
-                    <div>
-                      <label className="text-xs text-muted-foreground">Limit price</label>
-                      <Input
-                        type="number"
-                        step="0.05"
-                        value={limitPriceText}
-                        onChange={(e) => setLimitPriceText(e.target.value)}
-                        className="mt-1"
-                      />
-                      <p className="mt-1 text-[11px] text-muted-foreground">
-                        {side === "buy"
-                          ? "Fills only at or below this price. If the market is already there it fills now; otherwise it rests until the close."
-                          : "Fills only at or above this price. If the market is already there it fills now; otherwise it rests until the close."}
-                      </p>
-                    </div>
-                  )}
-                  {type === "stop" && (
-                    <div>
-                      <label className="text-xs text-muted-foreground">Stop (trigger) price</label>
-                      <Input
-                        type="number"
-                        step="0.05"
-                        value={stopPriceText}
-                        onChange={(e) => setStopPriceText(e.target.value)}
-                        className="mt-1"
-                      />
-                      <p className="mt-1 text-[11px] text-muted-foreground">
-                        {side === "buy"
-                          ? "Arms a market buy once the price breaks above this level."
-                          : "Arms a market sell once the price falls to this level."}{" "}
-                        Fills at the market once triggered, which may differ from the trigger.
-                      </p>
-                    </div>
-                  )}
-                  <div className="flex justify-between border-t border-border pt-3 text-sm">
-                    <span className="text-muted-foreground">Notional</span>
-                    <span className="num">{inr(notional)}</span>
+                )}
+                {type === "stop" && (
+                  <div>
+                    <label className="text-xs text-muted-foreground">Stop (trigger) price</label>
+                    <Input
+                      type="number"
+                      step="0.05"
+                      value={stopPriceText}
+                      onChange={(e) => setStopPriceText(e.target.value)}
+                      className="mt-1"
+                    />
+                    <p className="mt-1 text-[11px] text-muted-foreground">
+                      {side === "buy"
+                        ? "Arms a market buy once the price breaks above this level."
+                        : "Arms a market sell once the price falls to this level."}{" "}
+                      Fills at the market once triggered, which may differ from the trigger.
+                    </p>
                   </div>
-                  {type === "market" && (
-                    <p className="text-[11px] text-muted-foreground">
-                      Fills against FlowTrade's latest stored price (updated every few minutes
-                      during market hours), not the live quote shown above -- the two can differ
-                      slightly.
-                    </p>
-                  )}
-                  {phoneUnverified && (
-                    <p className="flex items-center gap-1.5 text-xs text-warning">
-                      <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
-                      Verify your phone number before trading.{" "}
-                      <Link to="/app/settings" className="font-medium underline underline-offset-2">
-                        Go to Settings
-                      </Link>
-                    </p>
-                  )}
-                  <Button
-                    onClick={handleSubmitClick}
-                    disabled={placing || phoneUnverified}
-                    className={cn(
-                      "w-full",
-                      side === "buy"
-                        ? "bg-success text-success-foreground hover:bg-success/90"
-                        : "bg-destructive text-destructive-foreground hover:bg-destructive/90",
-                    )}
-                  >
-                    {placing
-                      ? "Placing…"
-                      : venue === PAPER_VENUE
-                        ? `${side === "buy" ? "Buy" : "Sell"} ${qty} ${symbol}`
-                        : `Review ${side === "buy" ? "buy" : "sell"} order`}
-                  </Button>
+                )}
+                <div className="flex justify-between border-t border-border pt-3 text-sm">
+                  <span className="text-muted-foreground">Notional</span>
+                  <span className="num">{inr(notional)}</span>
                 </div>
-              </Section>
-            )}
+                {type === "market" && (
+                  <p className="text-[11px] text-muted-foreground">
+                    Fills against FlowTrade's latest stored price (updated every few minutes during
+                    market hours), not the live quote shown above -- the two can differ slightly.
+                  </p>
+                )}
+                {phoneUnverified && (
+                  <p className="flex items-center gap-1.5 text-xs text-warning">
+                    <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                    Verify your phone number before trading.{" "}
+                    <Link to="/app/settings" className="font-medium underline underline-offset-2">
+                      Go to Settings
+                    </Link>
+                  </p>
+                )}
+                <Button
+                  onClick={handleSubmitClick}
+                  disabled={placing || phoneUnverified}
+                  className={cn(
+                    "w-full",
+                    side === "buy"
+                      ? "bg-success text-success-foreground hover:bg-success/90"
+                      : "bg-destructive text-destructive-foreground hover:bg-destructive/90",
+                  )}
+                >
+                  {placing
+                    ? "Placing…"
+                    : venue === PAPER_VENUE
+                      ? `${side === "buy" ? "Buy" : "Sell"} ${qty} ${symbol}`
+                      : `Review ${side === "buy" ? "buy" : "sell"} order`}
+                </Button>
+              </div>
+            </Section>
 
-            {!isIndex && openOrders && openOrders.length > 0 && (
+            {openOrders && openOrders.length > 0 && (
               <Section
                 title="Open orders"
                 subtitle={`Resting real orders for ${symbol} -- modify a stop's quantity or price, or cancel it`}

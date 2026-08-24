@@ -1,21 +1,27 @@
-// Package recommend scores the public marketplace against what one user has
-// already favorited or deployed, and returns a short "Recommended for you"
-// list -- the recommendations half of SPEC.md §7's Phase 2 "AI-assisted
-// features" bullet. Deliberately rule-based and explainable rather than any
-// kind of trained/scored ML model, the same posture internal/surveillance
-// already committed to for the anomaly-detection half of that same bullet
-// (see that package's own doc comment) -- FlowTrade's actual user base is
-// small enough that a trained model would have nothing real to learn from,
-// and every recommendation here carries a plain-English reason a customer
-// can read, matching CLAUDE.md's explainability rule.
+// Package recommend scores the public marketplace two ways -- ForUser
+// against what one user has already favorited or deployed ("Recommended for
+// you"), SimilarTo against one specific strategy's own attributes (shown on
+// its deploy page, "pairs well with this") -- the recommendations half of
+// SPEC.md §7's Phase 2 "AI-assisted features" bullet. Deliberately
+// rule-based and explainable rather than any kind of trained/scored ML
+// model, the same posture internal/surveillance already committed to for
+// the anomaly-detection half of that same bullet (see that package's own
+// doc comment) -- FlowTrade's actual user base is small enough that a
+// trained model would have nothing real to learn from, and every
+// recommendation here carries a plain-English reason a customer can read,
+// matching CLAUDE.md's explainability rule.
 //
 // Reads only data this app already records (models.Automation,
 // models.UserStrategy) -- nothing new is tracked just to feed this.
 package recommend
 
 import (
+	"context"
 	"flowtrade/internal/database"
+	"flowtrade/internal/livemarket"
+	"flowtrade/internal/marketdata"
 	"flowtrade/internal/models"
+	"flowtrade/internal/risk"
 	"fmt"
 	"sort"
 
@@ -45,23 +51,33 @@ type signal struct {
 	holdingPeriod map[string]int
 }
 
-// ForUser returns up to maxRecommendations public strategies this user
-// hasn't already engaged with, ranked by similarity to the strategies they
-// HAVE engaged with (category weighted highest, then risk level, then
-// holding period -- in that order because two strategies in the same
-// category are the closest thing this catalog has to "more of what you
-// already use"). A user with no engagement yet, or whose engaged attributes
-// don't overlap any other public strategy, gets the platform's most-liked
-// public strategies instead -- a deliberately simple cold-start fallback,
-// each one honestly labeled "Popular with other FlowTrade users" rather
-// than dressed up as a personalized pick.
-func ForUser(userID uuid.UUID) ([]Recommendation, error) {
+// ForUser returns up to maxRecommendations public, non-beginner-friendly
+// strategies this user hasn't already engaged with, ranked by similarity to
+// the strategies they HAVE engaged with (category weighted highest, then
+// risk level, then holding period -- in that order because two strategies
+// in the same category are the closest thing this catalog has to "more of
+// what you already use"). Beginner-friendly strategies are excluded
+// entirely -- they already have their own dedicated section on the
+// marketplace page ("New to trading? Start here"), and don't need a second,
+// possibly-conflicting home in this row.
+//
+// A user with no engagement yet, or whose engaged attributes don't overlap
+// any other public strategy, gets the platform's most-profitable public
+// strategies instead -- realized + unrealized P&L combined, summed across
+// every user who has ever run each one (see aggregateProfitByStrategy).
+// Deliberately not a like/popularity count: "other people liked it" isn't
+// the same claim as "this actually makes money," and a recommendation with
+// no personal signal behind it should lean on the more honest of the two.
+func ForUser(ctx context.Context, userID uuid.UUID) ([]Recommendation, error) {
 	engagedIDs, sig, err := engagedSignals(userID)
 	if err != nil {
 		return nil, fmt.Errorf("recommend: loading engagement signals: %w", err)
 	}
 
-	q := database.DB.Where("is_public = ? AND (author_id IS NULL OR author_id != ?)", true, userID)
+	q := database.DB.Where(
+		"is_public = ? AND beginner_friendly = ? AND (author_id IS NULL OR author_id != ?)",
+		true, false, userID,
+	)
 	if len(engagedIDs) > 0 {
 		q = q.Where("id NOT IN ?", engagedIDs)
 	}
@@ -73,6 +89,67 @@ func ForUser(userID uuid.UUID) ([]Recommendation, error) {
 		return nil, nil
 	}
 
+	return rankAndAssemble(ctx, candidates, sig, scoreAndReason)
+}
+
+// SimilarTo returns up to maxRecommendations OTHER public,
+// non-beginner-friendly strategies that share the TARGET strategy's own
+// category, risk level, or holding period -- shown on the deploy page so a
+// user picking one strategy can see what else might pair well alongside
+// it, not just what's popular platform-wide. Unlike ForUser, the signal
+// here comes from one strategy's own attributes, not the user's broader
+// history, so a first-time user with no engagement at all still gets a
+// real, explainable set of neighbors rather than only the profit fallback.
+// Excludes what the user already runs/favorites the same way ForUser does,
+// plus the target strategy itself -- recommending it alongside its own
+// deploy page would be circular.
+func SimilarTo(ctx context.Context, strategyID, userID uuid.UUID) ([]Recommendation, error) {
+	var target models.Strategy
+	if err := database.DB.First(&target, "id = ?", strategyID).Error; err != nil {
+		return nil, fmt.Errorf("recommend: loading target strategy: %w", err)
+	}
+
+	sig := signal{
+		category:      map[string]int{target.Category: 1},
+		riskLevel:     map[string]int{target.RiskLevel: 1},
+		holdingPeriod: map[string]int{target.HoldingPeriod: 1},
+	}
+
+	engagedIDs, _, err := engagedSignals(userID)
+	if err != nil {
+		return nil, fmt.Errorf("recommend: loading engagement signals: %w", err)
+	}
+	excludeIDs := append(engagedIDs, strategyID)
+
+	var candidates []models.Strategy
+	if err := database.DB.Where(
+		"is_public = ? AND beginner_friendly = ? AND (author_id IS NULL OR author_id != ?) AND id NOT IN ?",
+		true, false, userID, excludeIDs,
+	).Find(&candidates).Error; err != nil {
+		return nil, fmt.Errorf("recommend: loading candidates: %w", err)
+	}
+	if len(candidates) == 0 {
+		return nil, nil
+	}
+
+	return rankAndAssemble(ctx, candidates, sig, func(cand models.Strategy, s signal) (int, string) {
+		return scoreAndReasonSimilar(cand, s, target.Name)
+	})
+}
+
+// rankAndAssemble scores every candidate with scorer, splits into a
+// personalized bucket (score > 0) and a fallback bucket (score == 0, i.e.
+// nothing about it overlaps the given signal), ranks each, and returns up
+// to maxRecommendations -- personalized first, then fallback. Shared by
+// ForUser and SimilarTo; they differ only in how sig is built and how
+// scorer phrases its reason string (see scoreAndReason vs
+// scoreAndReasonSimilar).
+func rankAndAssemble(
+	ctx context.Context,
+	candidates []models.Strategy,
+	sig signal,
+	scorer func(models.Strategy, signal) (int, string),
+) ([]Recommendation, error) {
 	ids := make([]uuid.UUID, len(candidates))
 	for i, cand := range candidates {
 		ids[i] = cand.ID
@@ -84,18 +161,18 @@ func ForUser(userID uuid.UUID) ([]Recommendation, error) {
 
 	type ranked struct {
 		Recommendation
-		score int
+		score  int
+		profit float64
 	}
 	personalized := make([]ranked, 0, len(candidates))
-	popular := make([]ranked, 0, len(candidates))
+	fallback := make([]ranked, 0, len(candidates))
 	for _, cand := range candidates {
-		score, reason := scoreAndReason(cand, sig)
+		score, reason := scorer(cand, sig)
 		r := ranked{Recommendation: Recommendation{Strategy: cand, LikeCount: likeCounts[cand.ID], Reason: reason}, score: score}
 		if score > 0 {
 			personalized = append(personalized, r)
 		} else {
-			r.Reason = "Popular with other FlowTrade users"
-			popular = append(popular, r)
+			fallback = append(fallback, r)
 		}
 	}
 
@@ -108,12 +185,26 @@ func ForUser(userID uuid.UUID) ([]Recommendation, error) {
 		}
 		return personalized[i].Name < personalized[j].Name
 	})
-	sort.SliceStable(popular, func(i, j int) bool {
-		if popular[i].LikeCount != popular[j].LikeCount {
-			return popular[i].LikeCount > popular[j].LikeCount
+
+	if len(fallback) > 0 {
+		profitByStrategy, err := aggregateProfitByStrategy(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("recommend: loading aggregate profit: %w", err)
 		}
-		return popular[i].Name < popular[j].Name
-	})
+		for i := range fallback {
+			fallback[i].profit = profitByStrategy[fallback[i].ID]
+			fallback[i].Reason = "One of the most profitable strategies on FlowTrade"
+		}
+		sort.SliceStable(fallback, func(i, j int) bool {
+			if fallback[i].profit != fallback[j].profit {
+				return fallback[i].profit > fallback[j].profit
+			}
+			if fallback[i].LikeCount != fallback[j].LikeCount {
+				return fallback[i].LikeCount > fallback[j].LikeCount
+			}
+			return fallback[i].Name < fallback[j].Name
+		})
+	}
 
 	out := make([]Recommendation, 0, maxRecommendations)
 	for _, r := range personalized {
@@ -122,7 +213,7 @@ func ForUser(userID uuid.UUID) ([]Recommendation, error) {
 		}
 		out = append(out, r.Recommendation)
 	}
-	for _, r := range popular {
+	for _, r := range fallback {
 		if len(out) >= maxRecommendations {
 			break
 		}
@@ -206,6 +297,31 @@ func scoreAndReason(cand models.Strategy, sig signal) (int, string) {
 	}
 }
 
+// scoreAndReasonSimilar mirrors scoreAndReason's exact weighting (category
+// 3x, risk level 2x, holding period 1x) but phrases the reason around the
+// specific strategy the user is about to deploy rather than their broader
+// history -- SimilarTo's candidates are scored against one target
+// strategy's own attributes, not "what you already use," so reusing
+// scoreAndReason's phrasing verbatim would claim a history the user might
+// not have (e.g. a first-ever deployment).
+func scoreAndReasonSimilar(cand models.Strategy, sig signal, targetName string) (int, string) {
+	categoryScore := sig.category[cand.Category] * 3
+	riskScore := sig.riskLevel[cand.RiskLevel] * 2
+	holdingScore := sig.holdingPeriod[cand.HoldingPeriod] * 1
+	total := categoryScore + riskScore + holdingScore
+
+	switch {
+	case categoryScore > 0 && categoryScore >= riskScore && categoryScore >= holdingScore:
+		return total, fmt.Sprintf("Same %s category as %s", cand.Category, targetName)
+	case riskScore > 0 && riskScore >= holdingScore:
+		return total, fmt.Sprintf("Same %s risk level as %s", cand.RiskLevel, targetName)
+	case holdingScore > 0:
+		return total, fmt.Sprintf("Same %s holding period as %s", cand.HoldingPeriod, targetName)
+	default:
+		return 0, ""
+	}
+}
+
 // likeCountsByStrategy mirrors handlers.likeCountsByStrategy exactly (same
 // query, same reasoning: UserStrategy.IsFavorite rows ARE the like count,
 // no separate ratings table) -- kept as its own copy rather than an
@@ -228,4 +344,80 @@ func likeCountsByStrategy(strategyIDs []uuid.UUID) (map[uuid.UUID]int64, error) 
 		counts[r.StrategyID] = r.Count
 	}
 	return counts, nil
+}
+
+// aggregateProfitByStrategy computes realized + unrealized P&L, summed
+// across every user's automation of each strategy -- the fallback ranking
+// signal ForUser uses once a candidate has no personalized similarity to
+// lean on. Realized comes straight off models.Trade.PnL (populated only on
+// a closing sell, see handlers.AutomationHandler.GetPnL's doc comment).
+// Unrealized reconstructs every automation's open book the same way that
+// same handler does for one user's own automations (risk.HeldLots, marked
+// to the latest available price) -- just unscoped to every automation on
+// the platform instead of one user's. Walking every automation on every
+// call is fine at this app's current scale; would need caching or a
+// materialized view well before that stops being true.
+func aggregateProfitByStrategy(ctx context.Context) (map[uuid.UUID]float64, error) {
+	type realizedRow struct {
+		StrategyID uuid.UUID
+		Sum        float64
+	}
+	var realizedRows []realizedRow
+	if err := database.DB.Model(&models.Trade{}).
+		Select("automations.strategy_id AS strategy_id, SUM(trades.pn_l) AS sum").
+		Joins("JOIN automations ON automations.id = trades.automation_id").
+		Where("trades.automation_id IS NOT NULL").
+		Group("automations.strategy_id").
+		Scan(&realizedRows).Error; err != nil {
+		return nil, err
+	}
+	profit := make(map[uuid.UUID]float64, len(realizedRows))
+	for _, r := range realizedRows {
+		profit[r.StrategyID] += r.Sum
+	}
+
+	var automations []models.Automation
+	if err := database.DB.Find(&automations).Error; err != nil {
+		return nil, err
+	}
+	lotsByAutomation := make(map[uuid.UUID]map[string]risk.HeldLot, len(automations))
+	symbolSet := map[string]bool{}
+	for _, a := range automations {
+		lots := risk.HeldLots(a.ID)
+		lotsByAutomation[a.ID] = lots
+		for symbol := range lots {
+			symbolSet[symbol] = true
+		}
+	}
+	symbols := make([]string, 0, len(symbolSet))
+	for s := range symbolSet {
+		symbols = append(symbols, s)
+	}
+	feedSymbols := make([]string, len(symbols))
+	for i, s := range symbols {
+		feedSymbols[i] = marketdata.ResolveFeedSymbol(s)
+	}
+	quotes := map[string]livemarket.Quote{}
+	if len(symbols) > 0 {
+		if q, err := livemarket.Svc.Quotes(ctx, feedSymbols); err == nil {
+			for i, s := range symbols {
+				quotes[s] = q[feedSymbols[i]]
+			}
+		}
+		// A quote-fetch failure isn't fatal, same stance as GetPnL: affected
+		// positions just mark at cost (zero unrealized contribution) instead
+		// of failing the whole recommendation response.
+	}
+
+	for _, a := range automations {
+		for symbol, lot := range lotsByAutomation[a.ID] {
+			price := lot.AvgBuyPrice
+			if q, ok := quotes[symbol]; ok && q.Price > 0 && q.Source != "synthetic" {
+				price = q.Price
+			}
+			profit[a.StrategyID] += (price - lot.AvgBuyPrice) * lot.Qty
+		}
+	}
+
+	return profit, nil
 }

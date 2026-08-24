@@ -584,6 +584,7 @@ func placeViaBroker(c *gin.Context, userID uuid.UUID, req PlaceManualTradeReques
 	}
 
 	result, err := b.PlaceOrder(c.Request.Context(), session, orderReq)
+	broker.RecordOrderPlaced(conn.Broker, err == nil)
 	if err != nil {
 		status := http.StatusBadGateway
 		if errors.Is(err, broker.ErrTradingNotConfigured) || errors.Is(err, broker.ErrNotImplemented) || errors.Is(err, broker.ErrNotConfigured) {

@@ -2,6 +2,16 @@ module flowtrade
 
 go 1.25.0
 
+// Pins the actual build/test toolchain to 1.26.6, well above the go
+// directive's 1.25.0 floor -- govulncheck flagged 16 Go standard-library
+// vulnerabilities (net/http, crypto/tls, html/template, net/mail, and
+// others) all fixed somewhere between 1.26.3 and 1.26.6, none of them
+// requiring anything beyond a toolchain bump. `go` commands auto-download
+// this exact version (Go's toolchain management, active since 1.21) if a
+// lower one is what's actually installed -- see .github/workflows/ci.yml's
+// setup-go step, which requests 1.25 and lets this directive raise it.
+toolchain go1.26.6
+
 require (
 	github.com/gin-gonic/gin v1.12.0
 	github.com/golang-jwt/jwt/v5 v5.3.1

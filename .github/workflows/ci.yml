@@ -55,6 +55,54 @@ jobs:
         working-directory: backend
         run: go test ./... -timeout 300s
 
+      # Race detector, scoped to internal/engine rather than the whole
+      # suite: that's the one package with goroutine-based concurrency this
+      # detector can actually catch something in (LiveRuntime.evaluateAll's
+      # bounded worker pool, see live.go) -- CGO_ENABLED=1 needs a C
+      # toolchain -race requires and this developer's local Windows
+      # environment doesn't have one, so this is the only place that
+      # invariant gets checked at all. -race roughly triples run time,
+      # which is why this doesn't also wrap the full go test step above.
+      - name: go test -race (internal/engine)
+        working-directory: backend
+        env:
+          CGO_ENABLED: 1
+        run: go test -race ./internal/engine/... -timeout 300s
+
+      - name: govulncheck
+        working-directory: backend
+        run: |
+          go install golang.org/x/vuln/cmd/govulncheck@latest
+          govulncheck ./...
+
+      - name: Coverage ratchet
+        working-directory: backend
+        # backend/.coverage-baseline is the floor this step enforces --
+        # see that file's own comment for why it's currently a
+        # deliberately conservative placeholder (15%) rather than a tight
+        # number: it was set without a locally reachable TEST_DATABASE_URL
+        # to measure the REAL figure against (this developer's environment
+        # had no working local Postgres at the time), and CI's own
+        # coverage -- with the 143 tests in test/integration actually
+        # running against a real database -- is almost certainly well
+        # above it. Tighten this once: take the percentage this step
+        # prints on a real CI run and set it as the new baseline (a few
+        # points below that measurement, for headroom) in a normal PR.
+        # This step only ever fails on a DROP past a small tolerance, so a
+        # loose floor costs nothing except catching a smaller regression
+        # than a tight one would.
+        run: |
+          go test ./... -timeout 300s -coverprofile=coverage.out
+          pct=$(go tool cover -func=coverage.out | tail -1 | awk '{print $NF}' | tr -d '%')
+          baseline=$(cat .coverage-baseline)
+          echo "Current backend test coverage: ${pct}% (baseline: ${baseline}%)"
+          below=$(awk -v p="$pct" -v b="$baseline" 'BEGIN { print (p + 0.5 < b) ? "1" : "0" }')
+          if [ "$below" = "1" ]; then
+            echo "Coverage dropped from ${baseline}% to ${pct}% -- more than the 0.5-point tolerance."
+            echo "If this drop is deliberate and reviewed, update backend/.coverage-baseline in this PR."
+            exit 1
+          fi
+
   frontend:
     name: Frontend (typecheck, test, build)
     runs-on: ubuntu-latest
@@ -72,6 +120,15 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: npm audit (high/critical only)
+        # --audit-level=high, not the default (any severity): a low/
+        # moderate advisory on a transitive dev-only dependency is a
+        # constant-noise false blocker at strict settings, and this repo
+        # had no dependency scanning at all before this step existed --
+        # start at a threshold worth actually acting on every time it
+        # fires, tighten later once the backlog (if any) is triaged.
+        run: npm audit --audit-level=high
+
       - name: Typecheck
         run: npm run typecheck:frontend
 
@@ -80,3 +137,61 @@ jobs:
 
       - name: Build
         run: npm run build:frontend
+
+  e2e:
+    name: End-to-end (Playwright)
+    runs-on: ubuntu-latest
+    # Separate from both jobs above: this is the only one that needs the Go
+    # toolchain, Node, AND a Postgres service all at once, since
+    # playwright.config.ts's webServer entries boot the real backend AND
+    # the real frontend dev server before any spec runs -- see that file's
+    # own doc comment, and tests/e2e/golden-path.spec.ts for what's covered.
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: flowtrade
+          POSTGRES_PASSWORD: flowtrade_dev_only
+          POSTGRES_DB: flowtrade
+        ports:
+          # Host port matches playwright.config.ts's hardcoded DATABASE_URL
+          # (5433, the same mapping RUNBOOK.md's local host-process setup
+          # uses) -- keeps the config identical between local dev and CI
+          # rather than needing an env-var override for one or the other.
+          - 5433:5432
+        options: >-
+          --health-cmd "pg_isready -U flowtrade -d flowtrade"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.25"
+          cache-dependency-path: backend/go.sum
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Install Playwright browsers
+        working-directory: frontend
+        run: npx playwright install --with-deps chromium
+
+      - name: Run golden-path e2e spec
+        working-directory: frontend
+        run: npm run test:e2e
+
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: playwright-report
+          path: frontend/playwright-report/
+          retention-days: 14

@@ -95,6 +95,9 @@ func TestMetricsWithValidTokenIsPrometheusFormatted(t *testing.T) {
 		"flowtrade_orders_pending",
 		"flowtrade_orders_rejected_24h",
 		"flowtrade_market_open",
+		"flowtrade_market_data_freshest_bar_age_seconds",
+		"flowtrade_engine_simulation_last_tick_duration_seconds",
+		"flowtrade_engine_live_last_tick_duration_seconds",
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("body missing metric %q, body: %s", want, body)

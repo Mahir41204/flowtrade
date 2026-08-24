@@ -171,6 +171,36 @@ reconciliation scheduler, report scheduler) in that order. A `docker stop`
 or a rolling deploy that sends `SIGTERM` and waits is safe; a hard kill
 (`SIGKILL`, OOM) is not — it can interrupt a live engine tick mid-order.
 
+### Splitting API and worker roles (optional)
+
+**Not in use today** — the single `flowtrade-backend` Render service above
+runs everything (HTTP server + every engine/scheduler) in one process,
+exactly as it always has. `ROLE` (default `monolith`) exists so that can
+change later without a rewrite, if HTTP traffic and background-job load
+ever need to scale independently:
+
+| `ROLE` | Runs |
+|---|---|
+| `monolith` (default) | HTTP server + every engine/scheduler — today's behavior. |
+| `api` | HTTP server only. No engine ticks, no reconciliation/report/backtest/surveillance sweeps, no market-bar collector. |
+| `worker` | Every engine/scheduler, no HTTP server. |
+
+To split: create a second Render service from the same repo/Dockerfile
+with `ROLE=worker` and no public port, and set `ROLE=api` on the existing
+`flowtrade-backend` service — both pointed at the same `DATABASE_URL`.
+Scale each independently from there.
+
+**Before running more than one `worker` replica**, note that only the two
+engine ticks (simulation/live) hold a `singleton.TryAcquire` advisory
+lock (see `internal/singleton`) — the reconciliation/report/backtest/
+surveillance schedulers and the rate-limit-bucket cleanup do not. A single
+`worker` replica is safe today; a second one would double-fire those four
+sweeps until they're given the same lock treatment. `api` scales to any
+number of replicas without this caveat — nothing it runs assumes a single
+writer beyond what's already true of the monolith today (the in-memory
+token-revocation cache is already per-replica by design, see
+`middleware.StartCleanup`'s doc comment).
+
 ## Required environment variables
 
 See `backend/.env.example` for the full annotated list. The ones that
@@ -187,6 +217,7 @@ change behavior materially:
 | `MO_CLIENT_IP` / `MO_CLIENT_DEVICE_ID` | Dev/UAT: falls back to a placeholder. **Production with `MOTILAL_ENVIRONMENT=production`: refuses to start** rather than send a fake identity to a real-money broker call. |
 | `SMTP_HOST` (+ `SMTP_*`) | Verification/reset/report emails silently no-op; in the response body a `dev_link` is returned instead so local dev still works. In-app notifications and webhook alerts are unaffected. |
 | `STATIC_IP_CONFIRMED` | Record-keeping only — doesn't gate anything, it's an operator's note that a prerequisite was checked. |
+| `ROLE` | Defaults to `monolith` (everything, in one process). `api`/`worker` split the process — see "Splitting API and worker roles" above. An invalid value refuses to start. |
 
 ## Log locations
 
@@ -369,6 +400,68 @@ if one is found, it's a bug.
   fail individual order attempts; it does not fabricate fills. Paper and
   live_sim automations are unaffected (they never call a real broker).
 
+### Suspected data breach
+
+Not a drill checklist to memorize the exact order of — the point is what to
+touch and what to check, before anyone decides on notification obligations
+(that's a legal question, not an engineering one; get counsel involved
+early, not after the technical response).
+
+**What's actually sensitive here**, so triage can scope the exposure
+honestly rather than assuming either "nothing to worry about" or "everything
+leaked":
+
+- Passwords: bcrypt-hashed (`auth.HashPassword`), never stored or logged in
+  plain text anywhere in this codebase.
+- Broker credentials (password, DOB, TOTP secret for direct-login
+  connections): AES-256-encrypted at rest (`internal/crypto`,
+  `CREDENTIAL_ENCRYPTION_KEY`) — a database-only leak does **not** expose
+  these in plain text; a leak of the encryption key itself (env var,
+  secrets manager, a process memory dump) is the scenario that does.
+- PAN and date of birth (`models.Profile`): stored for KYC, masked in every
+  admin-facing view (see the admin-privacy memory/`internal/kyc` — full
+  values are never returned through the API to anyone but the profile's own
+  owner).
+- Session tokens (JWT access/refresh): short-lived (15 min access, 7 day
+  refresh) and revocable — see "Suspicious admin action" above and
+  `auth.Claims.TokenVersion`. A leaked token is bounded by TTL and can be
+  killed instantly with `POST /api/auth/logout` (bumps `TokenVersion`,
+  invalidating every outstanding token for that user).
+- Email/phone/full name: not encrypted at rest (ordinary PII, not a secret).
+
+**First few minutes:**
+
+1. Identify the actual exposure before acting: a leaked `DATABASE_URL` is a
+   different (and much larger) event than a leaked `CREDENTIAL_ENCRYPTION_KEY`,
+   which is different again from a compromised admin account. Check
+   `audit_logs` for anomalous admin activity and `risk_events`/
+   `strategy_decisions` for anomalous trading activity in the affected
+   window — both are append-only and can't have been altered to hide
+   themselves.
+2. Rotate whatever was actually exposed: `JWT_SECRET` (invalidates every
+   session platform-wide the instant it changes — plan for that user
+   impact, don't do it reflexively), `CREDENTIAL_ENCRYPTION_KEY` (existing
+   encrypted broker credentials become unreadable with a new key — every
+   affected user needs to reconnect their broker; there is no
+   re-encryption migration for this today), `DATABASE_URL`/the Postgres
+   password itself, or any individual admin account's password + forced
+   MFA re-enrollment, depending on what triggered this.
+3. If a broker-side credential may be compromised (not just this app's
+   encrypted copy of it, but reason to think the underlying broker
+   password/TOTP itself is exposed): tell the affected user directly to
+   change it at their broker. This app has no ability to do that on their
+   behalf.
+4. Once the exposure is bounded, decide on user/regulator notification with
+   counsel — this depends on what data category was exposed and to whom,
+   which is exactly what step 1 exists to establish first.
+
+**Third parties that may need their own notification**, depending on what
+was exposed: Supabase (database host), Render (app host), Persona/Cashfree
+(if identity-verification data specifically was exposed), Razorpay (if
+billing/payment data specifically was exposed). None of these hold this
+app's own encryption keys or JWT secret — those live only in this app's own
+environment variables.
+
 ## CI
 
 `.github/workflows/ci.yml` runs on every push to `main` and every PR:
@@ -377,3 +470,61 @@ service container, and frontend `tsc --noEmit`/unit tests/build. There is
 no separate deploy step in CI — deployment is manual (see README.md's
 Deployment section) until there's a second environment worth automating
 promotion to.
+
+### Running the backend integration suite locally
+
+`backend/test/integration` (143 tests) and a handful of `backend/test/unit`
+tests need a real Postgres reachable via `TEST_DATABASE_URL` — every one of
+them calls `t.Skip()` immediately without it (see
+`backend/internal/testdb/db.go`), so `go test ./...` passes locally even
+when this suite never actually ran. CI always sets `TEST_DATABASE_URL`
+against its own service container; get the same coverage locally with:
+
+```bash
+eval "$(./scripts/test-db.sh)"   # starts/reuses a disposable postgres:17-alpine container, prints the export
+cd backend && go test ./...
+```
+
+`./scripts/test-db.sh down` stops and removes the container. It's a
+separate container from Docker Compose's own `postgres` dev-database
+service on purpose — running the test suite should never touch a
+developer's own local dev data.
+
+### Running the end-to-end suite locally
+
+`tests/e2e/golden-path.spec.ts` (Playwright) drives a real Chromium browser
+through register → verify email (via the dev-only verify link, same escape
+hatch the frontend UI itself renders when no real inbox is configured) →
+log in → verify phone → deposit paper cash → deploy a real seeded
+marketplace strategy → confirm it shows up running in Automations. It stops
+there rather than waiting for an actual filled position -- see the spec's
+own comment for why (real prices only, no way to force a signal
+deterministically against whatever market data happens to be seeded).
+
+Needs the same Postgres Docker Compose already starts, on the same port
+`playwright.config.ts` hardcodes (5433) -- its `webServer` entries start the
+backend and frontend dev servers themselves, so nothing else needs to be
+running first:
+
+```bash
+docker compose up -d postgres
+cd frontend && npx playwright install --with-deps chromium   # first run only
+npm run test:e2e
+```
+
+CI runs this in its own `e2e` job (separate Postgres service, separate from
+the `backend`/`frontend` jobs) on every push/PR; a failure uploads
+`playwright-report/` as a build artifact.
+
+### Smoke-testing a deploy
+
+`render.yaml`'s `healthCheckPath: /health` only proves the process itself
+came up; `/health` has no database check at all. `./scripts/smoke-test.sh
+[base-url]` adds one more check that actually exercises the database and
+auth handler chain (a deliberately-wrong login attempt, expecting 401 —
+or 429 if the script has run against the same URL recently). Run it by
+hand after a deploy:
+
+```bash
+./scripts/smoke-test.sh https://flowtrade-backend.onrender.com
+```

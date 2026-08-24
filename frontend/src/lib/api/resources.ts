@@ -225,12 +225,34 @@ export const mfaApi = {
     }),
 };
 
+/** DPDP self-serve data rights -- see backend handlers.GetDataExport /
+ * handlers.CloseAccount doc comments for exactly what's included and what
+ * "closing" an account does (scrub PII, keep the append-only financial/
+ * audit trail). */
+export const dataRightsApi = {
+  export: () => apiRequest<Record<string, unknown>>("/api/user/data-export"),
+  closeAccount: (password: string) =>
+    apiRequest<{ message: string }>("/api/user/close-account", {
+      method: "POST",
+      body: { password },
+    }),
+};
+
 /** Every known Phase 2 feature flag's current on/off state -- no admin
  * scope required, see handlers.ListEnabledFeatureFlags. Distinct from
  * adminApi.featureFlags() below, which returns the full admin-panel rows
  * (description/updated_by included) and needs an admin token. */
 export const flagsApi = {
   list: () => apiRequest<Record<string, boolean>>("/api/feature-flags"),
+};
+
+/** GET /health -- the same endpoint Render's own healthCheckPath and
+ * scripts/smoke-test.sh use, reused here for the public status page
+ * (routes/status.tsx). No auth needed: this is a public, unauthenticated
+ * route (see backend/internal/api/routes.go), unlike everything else in
+ * this file. */
+export const statusApi = {
+  health: () => apiRequest<{ status: string; runtime: boolean }>("/health", { anonymous: true }),
 };
 
 export const userApi = {
@@ -458,6 +480,8 @@ export const riskApi = {
   get: () => apiRequest<RiskSettings>("/api/risk"),
   update: (settings: RiskSettings) =>
     apiRequest<RiskSettings>("/api/risk", { method: "POST", body: settings }),
+  profileDefaults: (profile: string) =>
+    apiRequest<RiskSettings>(`/api/risk/profile-defaults/${profile}`),
 };
 
 export const strategiesApi = {
@@ -495,8 +519,15 @@ export const strategiesApi = {
     (await apiRequest<Recommendation[]>("/api/strategies/recommendations")).map(
       (r) => mapStrategy(r) as Recommendation,
     ),
+  similar: async (id: string) =>
+    (await apiRequest<Recommendation[]>(`/api/strategies/${id}/similar`)).map(
+      (r) => mapStrategy(r) as Recommendation,
+    ),
   rate: (id: string, stars: number) =>
-    apiRequest<{ stars: number }>(`/api/strategies/${id}/rate`, { method: "POST", body: { stars } }),
+    apiRequest<{ stars: number }>(`/api/strategies/${id}/rate`, {
+      method: "POST",
+      body: { stars },
+    }),
   report: (id: string, reason: string) =>
     apiRequest<{ id: string }>(`/api/strategies/${id}/report`, {
       method: "POST",
@@ -562,6 +593,34 @@ export const automationsApi = {
     apiRequest<Automation>(`/api/automations/${id}/capital`, {
       method: "PATCH",
       body: { capital },
+    }).then(mapAutomation),
+  /**
+   * Change every field chosen at deploy time -- mode, broker, capital, risk
+   * overrides, candidate pool/symbols, timeframe -- not just capital. Mirrors
+   * `create`'s input shape (minus strategy_id, which never changes post-
+   * deploy) and re-runs the same server-side validation `create` does, since
+   * KYC/SEBI/broker status and the account's own capital can all have moved
+   * since the automation was first deployed. See AutomationHandler.UpdateConfig.
+   */
+  updateConfig: (
+    id: string,
+    input: {
+      mode: "paper" | "live";
+      broker_connection_id?: string | null;
+      capital: number;
+      risk_config?: Record<string, unknown>;
+      universe_mode?: "all" | "watchlist" | "custom";
+      symbols?: string[];
+      timeframe?: string;
+      custom_timeframe_days?: number;
+    },
+  ) =>
+    apiRequest<Automation>(`/api/automations/${id}/config`, {
+      method: "PATCH",
+      body: {
+        ...input,
+        risk_config: input.risk_config ? JSON.stringify(input.risk_config) : undefined,
+      },
     }).then(mapAutomation),
   remove: (id: string) =>
     apiRequest<{ success: boolean }>(`/api/automations/${id}`, { method: "DELETE" }),

@@ -637,6 +637,14 @@ export interface AdminSystemStats {
   market_status: string;
   engine_tick_seconds: number;
   static_ip_confirmed: boolean;
+  /** Whether each "ready but not activated" third-party integration has
+   * real credentials set in the RUNNING process right now -- see
+   * handlers.integrationStatus's own doc comment for why this exists
+   * (FT-01: a silently-unbound env var or a forgotten setup step was
+   * previously only discoverable by the integration failing at the exact
+   * moment a customer needed it). Keys: motilal_oswal, upstox, persona,
+   * cashfree, razorpay, email. */
+  integrations: Record<string, boolean>;
 }
 
 /** A Phase 2 rollout switch -- see backend internal/featureflags and

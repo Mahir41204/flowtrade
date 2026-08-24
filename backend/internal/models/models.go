@@ -22,6 +22,16 @@ type User struct {
 	// the tokens themselves are stateless and can't otherwise be recalled
 	// before their own expiry (7 days for a refresh token).
 	TokenVersion int `gorm:"not null;default:0" json:"-"`
+	// CurrentRefreshJTI is the JTI (see auth.Claims.RefreshJTI) of the
+	// most recently issued refresh token -- the reuse-detection pointer
+	// checked on every /auth/refresh call. A presented refresh token
+	// whose JTI doesn't match this is an OLDER token being replayed after
+	// a newer one already rotated it, which bumps TokenVersion (revoking
+	// every outstanding token for this user) rather than silently issuing
+	// yet another pair. Empty ("") for a row that predates this column or
+	// hasn't refreshed since -- see Claims.RefreshJTI's own doc comment
+	// for why that's the safe default, not a gap.
+	CurrentRefreshJTI string `gorm:"type:text;not null;default:''" json:"-"`
 
 	// EmailVerifiedAt is nil until the user follows the link from their
 	// verification email (see handlers.AuthHandler.VerifyEmail). New
@@ -55,6 +65,25 @@ type User struct {
 	MFAEnabled         bool   `gorm:"not null;default:false" json:"mfa_enabled"`
 	MFASecretEncrypted string `gorm:"type:text" json:"-"`
 	MFABackupCodesHash string `gorm:"type:text" json:"-"`
+
+	// ClosedAt is set once by handlers.CloseAccount and never cleared --
+	// this app has no "reopen a closed account" flow, matching CLAUDE.md's
+	// broader posture that a historical fact, once recorded, isn't quietly
+	// reversed. A closed account can no longer log in (see AuthHandler.
+	// Login's own check) -- everything identifying WHO the account belonged
+	// to is scrubbed at closure time (email replaced with an
+	// unreachable placeholder, full name/phone/PAN/DOB cleared, broker
+	// credentials deleted outright), but the row itself, and every
+	// financial/audit record tied to its UserID (Trade, Order, RiskEvent,
+	// AuditLog, StrategyDecision), is deliberately NOT deleted -- CLAUDE.md's
+	// append-only rule for those tables holds regardless of an account
+	// closure request. See handlers.CloseAccount's own doc comment for the
+	// full scope of what is and isn't touched, and for why this is framed
+	// as "close" rather than "delete" -- the two are not the same request
+	// and this app can only safely offer the former without a definitive
+	// answer (see SPEC's own open question) on which historical fields
+	// India's DPDP Act actually requires retaining.
+	ClosedAt *time.Time `json:"closed_at"`
 
 	CreatedAt time.Time `gorm:"default:now();not null" json:"created_at"`
 	UpdatedAt time.Time `gorm:"default:now();not null" json:"updated_at"`
@@ -1119,6 +1148,36 @@ const (
 	AlertSourceBacktest           = "backtest"
 	AlertSourceSupportMessage     = "support_message"
 	AlertSourceSuspiciousActivity = "suspicious_activity"
+	// AlertSourceEmailDelivery covers both an unconfigured email path in
+	// production and a real SMTP/Brevo send failure -- see
+	// handlers.sendAuthLink, the one place either of those was previously
+	// only a log line: a customer stuck unable to complete email
+	// verification or a password reset had no symptom anywhere an
+	// operator would see it.
+	AlertSourceEmailDelivery = "email_delivery"
+	// AlertSourceEngineTickPanic covers a recovered panic inside either
+	// tick loop (see engine.SimulationRuntime.safeTick/
+	// engine.LiveRuntime.safeTick) -- previously only a zap.Error log
+	// line, which meant something serious enough to crash a strategy or
+	// risk evaluation mid-tick had no symptom an operator would see
+	// without going looking for it in the logs.
+	AlertSourceEngineTickPanic = "engine_tick_panic"
+	// AlertSourceDataFeed covers checkDataGate closing during market
+	// hours (see engine.checkDataGate) -- the feed FT-05 exists to guard
+	// against going stale/empty long enough to matter. Previously a
+	// log-only Warn/Debug line.
+	AlertSourceDataFeed = "data_feed"
+	// AlertSourceBrokerSession covers a live automation's broker session
+	// repeatedly failing to resolve (see engine.LiveRuntime.evaluate) --
+	// previously a log-only Warn line, distinct from the connection-
+	// missing case (which already suspends the automation and raises a
+	// customer notification, see LiveRuntime.suspend).
+	AlertSourceBrokerSession = "broker_session"
+	// AlertSourceReconciliationDrift mirrors reconcile.Run's existing
+	// customer-facing notify.Create calls with an admin-facing one --
+	// previously drift between this app's local records and the broker's
+	// own was visible only to the affected customer, never to ops.
+	AlertSourceReconciliationDrift = "reconciliation_drift"
 )
 
 // FeatureFlag is a named on/off switch an admin can flip without a code

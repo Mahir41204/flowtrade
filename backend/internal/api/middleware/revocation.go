@@ -87,3 +87,50 @@ func InvalidateTokenVersionCache(userID uuid.UUID) {
 	delete(revocationCache, userID)
 	revocationMu.Unlock()
 }
+
+// RevocationCleanupInterval bounds how long an expired entry can sit in
+// revocationCache before StartCleanup removes it -- the interval
+// cmd/api/main.go's own StartCleanup call passes, kept here (not as a bare
+// literal at that call site) so this file's own reasoning about the
+// tradeoff stays attached to the number. An expired entry costs nothing
+// correctness-wise -- currentTokenVersion already treats
+// now.Before(entry.expiresAt) == false as a cache miss and refetches --
+// this exists purely to stop the map from growing by one entry per
+// DISTINCT user who has ever made an authenticated request, forever. Five
+// minutes is generous slack above revocationCacheTTL (30s): the point is
+// bounding total memory, not tight timing.
+const RevocationCleanupInterval = 5 * time.Minute
+
+// StartCleanup runs on a timer until the returned stop func is called,
+// evicting every revocationCache entry whose TTL has already elapsed.
+// Mirrors internal/ratelimit.StartCleanup's identical shape and reasoning
+// for rate_limit_buckets -- see that package's own doc comment.
+func StartCleanup(interval time.Duration) (stop func()) {
+	ticker := time.NewTicker(interval)
+	done := make(chan struct{})
+
+	go func() {
+		for {
+			select {
+			case <-ticker.C:
+				cleanupExpiredRevocationEntries()
+			case <-done:
+				ticker.Stop()
+				return
+			}
+		}
+	}()
+
+	return func() { close(done) }
+}
+
+func cleanupExpiredRevocationEntries() {
+	now := time.Now()
+	revocationMu.Lock()
+	defer revocationMu.Unlock()
+	for userID, entry := range revocationCache {
+		if now.After(entry.expiresAt) {
+			delete(revocationCache, userID)
+		}
+	}
+}

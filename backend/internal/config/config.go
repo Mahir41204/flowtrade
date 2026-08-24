@@ -1,6 +1,7 @@
 package config
 
 import (
+	"reflect"
 	"strings"
 
 	"github.com/spf13/viper"
@@ -12,6 +13,19 @@ type Config struct {
 	DatabaseURL string `mapstructure:"DATABASE_URL"`
 	JWTSecret   string `mapstructure:"JWT_SECRET"`
 	Environment string `mapstructure:"ENVIRONMENT"`
+	// Role selects which parts of cmd/api/main.go this process runs:
+	// "monolith" (default -- everything, the only mode this app has ever
+	// run in) starts the HTTP server AND every background engine/scheduler
+	// in one process, exactly as before this field existed. "api" starts
+	// only the HTTP server, no background work. "worker" starts every
+	// background engine/scheduler and no HTTP server. Splitting is opt-in:
+	// deploying two Render services (one per role) lets HTTP throughput and
+	// background-job capacity scale independently, but running exactly one
+	// replica of each is still required -- see cmd/api/main.go's own doc
+	// comment on the split for which schedulers still assume a single
+	// writer (only the two engine ticks hold a singleton.TryAcquire lock;
+	// reconcile/report/backtest/surveillance do not).
+	Role string `mapstructure:"ROLE"`
 	// Comma-separated list of origins allowed to make cross-origin requests
 	// (e.g. "https://app.flowtrade.example,http://localhost:8080").
 	CORSAllowedOrigins string `mapstructure:"CORS_ALLOWED_ORIGINS"`
@@ -180,6 +194,23 @@ type Config struct {
 	// same "conservative, self-imposed, raise later" philosophy while
 	// actually landing near the formula's own math -- see
 	// MarketFeedMaxIntervalSeconds' matching change below.
+	//
+	// Retuned AGAIN 2026-08-23 for the beyond-NIFTY-500 expansion (~2530
+	// collector symbols now, ~5x this value's own 502-symbol baseline):
+	// following the SAME "raise the budget less than the symbol count grew,
+	// let per-symbol cadence lengthen" pattern as the 2026-08-01 change above
+	// (that one raised the budget only 2x for a 10x symbol jump) rather than
+	// scaling it proportionally, which would mean ~40000 unauthenticated
+	// calls/session against Yahoo -- a real risk of the app's own IP getting
+	// rate-limited or blocked outright, which would break data collection
+	// for EVERY symbol, not just the newly added ones. 16000 keeps that risk
+	// bounded while still refreshing the whole universe roughly hourly
+	// instead of the ~25-minute cadence smaller universes got -- see
+	// MarketFeedMaxIntervalSeconds' matching change for why the ceiling had
+	// to move too, and marketfeed.Collector's own collectorConcurrency for
+	// the OTHER half of this fix (raising the budget alone doesn't help if a
+	// single cycle still can't finish a pass over 2500+ symbols before its
+	// own timeout).
 	MarketFeedDailyCallBudget int `mapstructure:"MARKET_FEED_DAILY_CALL_BUDGET"`
 	// Clamps on the derived interval: the floor stops a large budget from
 	// becoming a hot loop, the ceiling stops a small one from leaving charts
@@ -188,6 +219,15 @@ type Config struct {
 	// budget-derived interval is ~25 minutes, and clamping that down to 900s
 	// is what caused the real-call overshoot MarketFeedDailyCallBudget's
 	// comment describes.
+	//
+	// Raised AGAIN 2026-08-23 to 4200 (70 min) alongside that same day's
+	// budget change: at ~2530 symbols and a 16000 budget, the formula derives
+	// ~3800s (~63 min) per cycle, and leaving the ceiling at 1800 would clamp
+	// that back down -- silently forcing ~2.3x more cycles, and therefore
+	// ~2.3x more real Yahoo calls, than MarketFeedDailyCallBudget was just
+	// raised to allow. Exactly the same clamp-causes-overshoot failure mode
+	// as the 2026-08-01 change's own doc comment describes, just triggered by
+	// this expansion instead.
 	MarketFeedMinIntervalSeconds int `mapstructure:"MARKET_FEED_MIN_INTERVAL_SECONDS"`
 	MarketFeedMaxIntervalSeconds int `mapstructure:"MARKET_FEED_MAX_INTERVAL_SECONDS"`
 	// MarketFeedIntradayInterval is the bar granularity stored during the
@@ -307,9 +347,58 @@ type Config struct {
 	// DefaultRiskSetting's profile table was never touched by this and
 	// still holds its original, doc-derived values throughout.
 	RiskUnlimitedOpenPositions bool `mapstructure:"RISK_UNLIMITED_OPEN_POSITIONS"`
+
+	// DBMaxOpenConns/DBMaxIdleConns are a PER-REPLICA budget, not a
+	// whole-deployment one -- see database.Connect's own doc comment for
+	// the full story (production runs against Supabase's Supavisor pooler
+	// in session mode, whose pool_size on this project is a hard ceiling
+	// of 15 connections shared across EVERY replica plus anything else
+	// touching the same project). These used to be hardcoded constants,
+	// which meant "run more than one replica" required a code change and a
+	// redeploy just to shrink this number to fit -- now it's an env var an
+	// operator sets alongside the decision to scale out, computed as
+	// dbPoolCeiling / replica count (with headroom held back for
+	// out-of-band access like the Supabase SQL editor). Defaults (12/8)
+	// match this app's historical single-replica values, so an existing
+	// single-replica deployment's behavior is unchanged unless this is
+	// explicitly set.
+	DBMaxOpenConns int `mapstructure:"DB_MAX_OPEN_CONNS"`
+	DBMaxIdleConns int `mapstructure:"DB_MAX_IDLE_CONNS"`
 }
 
 var AppConfig Config
+
+// configEnvKeys returns every mapstructure tag on Config, in field order --
+// the full list of env var names LoadConfig can populate. Shared by
+// bindAllConfigEnvVars (which needs the list to bind) and this package's
+// own tests (which need it to assert nothing was missed) so the two can
+// never drift apart from each other the way the old hand-written BindEnv
+// list drifted from the struct.
+func configEnvKeys() []string {
+	t := reflect.TypeOf(Config{})
+	keys := make([]string, 0, t.NumField())
+	for i := 0; i < t.NumField(); i++ {
+		if tag := t.Field(i).Tag.Get("mapstructure"); tag != "" {
+			keys = append(keys, tag)
+		}
+	}
+	return keys
+}
+
+// bindAllConfigEnvVars registers every Config field as an env var viper
+// will read. See LoadConfig's call site for why this replaced a
+// hand-maintained list of key name strings: reflection over the struct
+// itself cannot fall a field behind the way a parallel list can.
+//
+// Binding a key that also carries a viper.SetDefault (below, in LoadConfig)
+// is harmless -- BindEnv only registers where a value MAY come from, it
+// doesn't override anything already set, so this loop and the SetDefault
+// calls don't conflict for a key present in both.
+func bindAllConfigEnvVars() {
+	for _, key := range configEnvKeys() {
+		_ = viper.BindEnv(key)
+	}
+}
 
 // devOnlyJWTSecret is intentionally obvious and grep-able so it can never be
 // mistaken for a real secret if it leaks into a log or a screenshot.
@@ -319,25 +408,38 @@ const devOnlyJWTSecret = "dev-only-insecure-jwt-secret-do-not-use-in-production"
 // brute-forceable string in production.
 const minJWTSecretLength = 32
 
+// supabaseSessionPoolCeiling documents the actual hard limit
+// DBMaxOpenConns is a share of: Supabase's Supavisor pooler, in session
+// mode, on this project's plan, allows 15 total connections across every
+// consumer -- see database.Connect's own doc comment for the 2026-08-11
+// outage that established this number. This is a documentation constant
+// for the boot-time sanity check below, not itself a limit this process
+// enforces beyond a warning -- the actual enforcement is Supabase refusing
+// the connection.
+const supabaseSessionPoolCeiling = 15
+
 func LoadConfig() {
 	viper.SetConfigFile(".env")
 	viper.AutomaticEnv()
 
 	viper.SetDefault("PORT", "3000")
 	viper.SetDefault("ENVIRONMENT", "development")
+	viper.SetDefault("ROLE", "monolith")
 	viper.SetDefault("CORS_ALLOWED_ORIGINS", "http://localhost:8080")
 	viper.SetDefault("TRUSTED_PROXIES", "")
 
 	viper.SetDefault("MARKET_FEED_ENABLED", true)
-	// 8000 calls across a 6h20m session, ~500 tracked symbols (NIFTY 500 as
-	// of 2026-08-01) -- derives to roughly a 25-minute cadence per symbol.
-	// See MarketFeedDailyCallBudget/MarketFeedMaxIntervalSeconds' own doc
+	// 16000 calls across a 6h20m session, ~2530 tracked symbols (every NSE
+	// stock Yahoo has data for, beyond just NIFTY 500, as of 2026-08-23) --
+	// derives to roughly an hourly cadence per symbol. See
+	// MarketFeedDailyCallBudget/MarketFeedMaxIntervalSeconds' own doc
 	// comments in the Config struct above for why both moved together from
-	// their NIFTY-50-era values (4000 / 900s). Conservative on purpose while
-	// MO's real limit is unknown, same philosophy as before the expansion.
-	viper.SetDefault("MARKET_FEED_DAILY_CALL_BUDGET", 8000)
+	// their NIFTY-500-era values (8000 / 1800s). Conservative on purpose
+	// while MO's real limit is unknown, same philosophy as before both
+	// expansions.
+	viper.SetDefault("MARKET_FEED_DAILY_CALL_BUDGET", 16000)
 	viper.SetDefault("MARKET_FEED_MIN_INTERVAL_SECONDS", 30)
-	viper.SetDefault("MARKET_FEED_MAX_INTERVAL_SECONDS", 1800)
+	viper.SetDefault("MARKET_FEED_MAX_INTERVAL_SECONDS", 4200)
 	viper.SetDefault("MARKET_FEED_INTRADAY_INTERVAL", "5min")
 	viper.SetDefault("STATIC_IP_CONFIRMED", false)
 	viper.SetDefault("SMTP_PORT", 587)
@@ -345,46 +447,35 @@ func LoadConfig() {
 	viper.SetDefault("BETA_MODE", true)
 	viper.SetDefault("RISK_UNLIMITED_OPEN_POSITIONS", true)
 	viper.SetDefault("BCRYPT_COST", 12)
+	viper.SetDefault("DB_MAX_OPEN_CONNS", 12)
+	viper.SetDefault("DB_MAX_IDLE_CONNS", 8)
 
-	// Every key below has no meaningful default, so unlike the SetDefault
-	// keys above, AutomaticEnv alone won't make Unmarshal see them -- viper
-	// only unmarshals keys it already knows about (from a default, a config
-	// file entry, or an explicit bind). Without this, a real env var goes
-	// unnoticed and the corresponding AppConfig field comes back empty --
-	// invisibly, since nothing here errors, it just silently doesn't take
-	// effect. This is exactly the deployment style .env.example itself
-	// documents as the production path ("set these as real environment
-	// variables ... don't ship a .env file"), so it has to work with no
-	// .env file present at all, not just alongside one.
+	// Every Config field needs an explicit viper.BindEnv, or AutomaticEnv()
+	// alone won't make Unmarshal see it -- viper only unmarshals keys it
+	// already knows about (from a default, a config file entry, or an
+	// explicit bind). Without this, a real env var goes unnoticed and the
+	// corresponding AppConfig field comes back empty -- invisibly, since
+	// nothing here errors, it just silently doesn't take effect. This is
+	// exactly the deployment style .env.example itself documents as the
+	// production path ("set these as real environment variables ... don't
+	// ship a .env file"), so it has to work with no .env file present at
+	// all, not just alongside one.
 	//
-	// A regression here was caught by test/unit/config_test.go's
-	// MO_CLIENT_IP scenario running with no .env file: MOTILAL_APP_KEY was
-	// silently read as empty even though the env var was set, which masked
-	// the production client-identity check below entirely.
-	for _, key := range []string{
-		"JWT_SECRET", "DATABASE_URL",
-		"TWELVE_DATA_API_KEY",
-		"MOTILAL_APP_KEY", "MOTILAL_APP_SECRET", "MOTILAL_ENVIRONMENT",
-		"MO_CLIENT_IP", "MO_CLIENT_DEVICE_ID", "MOTILAL_PROXY_URL",
-		"UPSTOX_CLIENT_ID", "UPSTOX_CLIENT_SECRET", "UPSTOX_REDIRECT_URI", "UPSTOX_PROXY_URL",
-		"CASHFREE_CLIENT_ID", "CASHFREE_CLIENT_SECRET", "CASHFREE_ENVIRONMENT",
-		"CREDENTIAL_ENCRYPTION_KEY",
-		"SMTP_HOST", "SMTP_USERNAME", "SMTP_PASSWORD", "SMTP_FROM",
-		"PUBLIC_APP_URL",
-		"EARLY_ACCESS_OWNER_EMAIL",
-		"BREVO_API_KEY",
-		// Missing from this list, METRICS_TOKEN unmarshals as "" whenever no
-		// .env file is present (the production/distroless case) even with the
-		// real env var set -- viper's Unmarshal only sees keys it already
-		// knows about via SetDefault/config-file/BindEnv, and AutomaticEnv()
-		// alone doesn't register one. handlers.Metrics then takes its "no
-		// token configured" branch and 404s every request, including one
-		// carrying the correct token. Confirmed against viper directly with
-		// no .env present and the env var set.
-		"METRICS_TOKEN",
-	} {
-		_ = viper.BindEnv(key)
-	}
+	// bindAllConfigEnvVars (below) used to be a hand-maintained list of key
+	// name strings here, kept in sync with the struct by hand. It wasn't:
+	// METRICS_TOKEN was added to the struct without ever being added to the
+	// list (caught by test/unit/config_test.go's MO_CLIENT_IP scenario, see
+	// that comment's history), and later PERSONA_API_KEY/
+	// PERSONA_WEBHOOK_SECRET/PERSONA_INQUIRY_TEMPLATE_ID and all four
+	// RAZORPAY_* keys were added to the struct and never added here either
+	// -- confirmed by building and running this exact Unmarshal against the
+	// module with no .env file present: METRICS_TOKEN (on the old list)
+	// came back correctly set, PERSONA_API_KEY and RAZORPAY_KEY_ID (not on
+	// it) both came back "". That left Persona/Razorpay permanently
+	// unConfigured() in every production deployment with no error anywhere.
+	// A hand-maintained list can only ever be a step behind the struct it's
+	// supposed to mirror; reflection over the struct itself cannot drift.
+	bindAllConfigEnvVars()
 
 	if err := viper.ReadInConfig(); err != nil {
 		zap.L().Warn("No .env file found, relying on environment variables")
@@ -526,5 +617,32 @@ func LoadConfig() {
 			zap.L().Info("EARLY_ACCESS_MODE is on -- Register/Login are restricted to the owner email and admins",
 				zap.String("owner_email", AppConfig.EarlyAccessOwnerEmail))
 		}
+	}
+
+	// A single replica claiming the WHOLE shared pool ceiling on its own
+	// leaves nothing for the Supabase SQL editor, a one-off admin script,
+	// or a second replica -- Fatal rather than Warn, since this repeats
+	// the exact continuous-failure shape the 2026-08-11 incident already
+	// caused once (see database.Connect's doc comment), just moved earlier
+	// to boot time instead of surfacing as a wall of "max clients reached"
+	// errors under load. Production-only: supabaseSessionPoolCeiling
+	// documents THIS project's Supabase plan specifically, and doesn't
+	// apply to a local/dev Postgres with its own, unrelated connection
+	// limit (or none at all).
+	if isProd && AppConfig.DBMaxOpenConns > supabaseSessionPoolCeiling {
+		zap.L().Fatal("DB_MAX_OPEN_CONNS exceeds the entire shared connection pool ceiling for one replica alone",
+			zap.Int("db_max_open_conns", AppConfig.DBMaxOpenConns),
+			zap.Int("pool_ceiling", supabaseSessionPoolCeiling))
+	}
+	// Purely a reminder, not a violation: this process has no way to know
+	// how many OTHER replicas are also about to claim DBMaxOpenConns each
+	// -- see DBMaxOpenConns' own doc comment on why this is a PER-REPLICA
+	// number the operator must divide by hand when scaling out.
+	if AppConfig.DBMaxOpenConns != 12 || AppConfig.DBMaxIdleConns != 8 {
+		zap.L().Info("DB_MAX_OPEN_CONNS/DB_MAX_IDLE_CONNS overridden from their single-replica defaults -- "+
+			"remember this is a PER-REPLICA budget against a shared ceiling of a few connections",
+			zap.Int("db_max_open_conns", AppConfig.DBMaxOpenConns),
+			zap.Int("db_max_idle_conns", AppConfig.DBMaxIdleConns),
+			zap.Int("pool_ceiling", supabaseSessionPoolCeiling))
 	}
 }

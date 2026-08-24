@@ -49,7 +49,12 @@ const RISK_PROFILES = [
   "long_term_investing",
 ];
 
-function NumberField({
+// Exported (only the name changed -- no behavior change) so its min/max/
+// finite bounds-checking, the one thing standing between a user and typing
+// a nonsensical risk limit (e.g. a 200% daily loss cap) into a field the
+// backend also validates, can be tested directly. See
+// tests/frontend/risk-number-field.test.tsx.
+export function NumberField({
   label,
   value,
   onChange,
@@ -144,6 +149,22 @@ function Risk() {
     }
   }, [rs]);
 
+  // Switching the dropdown re-fetches that profile's actual preset numbers
+  // (risk.DefaultRiskSetting on the backend) and replaces every field below
+  // with them -- previously this only changed the `risk_profile` label
+  // string while every limit stayed whatever it was before, so the profile
+  // name and the numbers enforcing it could silently disagree. Nothing is
+  // persisted until Save; the user can still tweak any field afterward.
+  async function applyProfile(profile: string) {
+    try {
+      const preset = await riskApi.profileDefaults(profile);
+      setSettings(preset);
+      setFormVersion((v) => v + 1);
+    } catch (err) {
+      toast.error(err instanceof ApiError ? err.message : "Couldn't load that profile's defaults");
+    }
+  }
+
   async function save() {
     if (!user || !settings) return;
     setSaving(true);
@@ -184,7 +205,7 @@ function Risk() {
                 <Label>Risk profile</Label>
                 <select
                   value={settings.risk_profile}
-                  onChange={(e) => setSettings({ ...settings, risk_profile: e.target.value })}
+                  onChange={(e) => applyProfile(e.target.value)}
                   className="mt-1.5 w-full rounded-md border border-input bg-surface px-3 py-2 text-sm capitalize"
                 >
                   {RISK_PROFILES.map((p) => (
@@ -194,7 +215,8 @@ function Risk() {
                   ))}
                 </select>
                 <p className="mt-1 text-xs text-muted-foreground">
-                  A starting point -- every limit below is still yours to tune independently.
+                  Switching this loads that profile's own limits below -- a starting point you can
+                  still tune independently before saving.
                 </p>
               </div>
             </Section>

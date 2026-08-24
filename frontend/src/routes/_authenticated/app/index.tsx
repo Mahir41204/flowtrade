@@ -13,7 +13,7 @@ import {
   authApi,
 } from "@/lib/api/resources";
 import { ApiError } from "@/lib/api/http";
-import { useAuthUser, useIsAdmin } from "@/lib/use-auth";
+import { useAuthUser } from "@/lib/use-auth";
 import { useMarketOpen } from "@/lib/use-market-status";
 import { PageHeader, PageBody, StatCard, Section, Empty } from "@/components/rf/primitives";
 import { Side, PnL } from "@/components/rf/badges";
@@ -109,9 +109,21 @@ function bookModeLabel(m: BookMode): string {
   return m === "paper" ? "Paper" : "Live";
 }
 
+// Exported so this validation -- the only thing standing between a blank/
+// zero/negative deposit and a wasted round trip to portfoliosApi.deposit --
+// can be tested directly (see tests/frontend/deposit-validation.test.ts).
+// Takes the raw input string, same shape as the controlled <Input>'s value
+// below, rather than a pre-parsed number: a blank field must NOT show an
+// error (the user hasn't finished typing yet), which only the raw string
+// distinguishes from an explicit "0".
+export function isValidDepositAmount(raw: string): boolean {
+  if (raw.trim() === "") return false;
+  const n = Number(raw);
+  return Number.isFinite(n) && n > 0;
+}
+
 function Dashboard() {
   const { user } = useAuthUser();
-  const isAdmin = useIsAdmin();
   const { isOpen: marketOpen, reason: marketClosedReason } = useMarketOpen();
   const qc = useQueryClient();
   const navigate = useNavigate();
@@ -152,19 +164,18 @@ function Dashboard() {
   const [depositOpen, setDepositOpen] = useState(false);
   const [depositAmount, setDepositAmount] = useState("");
   const [depositing, setDepositing] = useState(false);
-  const depositAmountNum = Number(depositAmount);
   const depositError =
-    depositAmount.trim() !== "" && (!Number.isFinite(depositAmountNum) || depositAmountNum <= 0)
+    depositAmount.trim() !== "" && !isValidDepositAmount(depositAmount)
       ? "Enter an amount greater than zero"
       : null;
 
   async function addFunds() {
     if (mode === "live") return; // the trigger button is hidden for this mode; belt-and-braces
-    const amount = Number(depositAmount);
-    if (!Number.isFinite(amount) || amount <= 0) {
+    if (!isValidDepositAmount(depositAmount)) {
       toast.error("Enter an amount greater than zero");
       return;
     }
+    const amount = Number(depositAmount);
     setDepositing(true);
     try {
       await portfoliosApi.deposit(mode, amount);
@@ -416,28 +427,28 @@ function Dashboard() {
         actions={
           <>
             {/* Which book everything below describes. Previously there was no
-                such choice and the two were silently added together. Only
-                admins currently have a second mode to pick from -- "live" is
-                admin-only during rollout (see automation.go's Create) -- so a
-                non-admin's book is always paper and there's nothing to
-                toggle. */}
-            {isAdmin && (
-              <div className="flex items-center rounded-md border border-border bg-surface p-0.5 text-xs">
-                {(["paper", "live"] as const).map((m) => (
-                  <button
-                    key={m}
-                    onClick={() => setMode(m)}
-                    className={`rounded px-3 py-1.5 font-medium transition-colors ${
-                      mode === m
-                        ? "bg-primary/10 text-primary"
-                        : "text-muted-foreground hover:text-foreground"
-                    }`}
-                  >
-                    {bookModeLabel(m)}
-                  </button>
-                ))}
-              </div>
-            )}
+                such choice and the two were silently added together. Shown
+                to every user, not just admins: "live" deployment/trading
+                itself is still gated elsewhere (automation.go's Create,
+                manual_trade.go's placeViaBroker) while that's being rolled
+                out, but the toggle merely picks which book's numbers this
+                dashboard shows -- a non-admin who can't deploy live yet just
+                sees an empty live book, which is correct, not confusing. */}
+            <div className="flex items-center rounded-md border border-border bg-surface p-0.5 text-xs">
+              {(["paper", "live"] as const).map((m) => (
+                <button
+                  key={m}
+                  onClick={() => setMode(m)}
+                  className={`rounded px-3 py-1.5 font-medium transition-colors ${
+                    mode === m
+                      ? "bg-primary/10 text-primary"
+                      : "text-muted-foreground hover:text-foreground"
+                  }`}
+                >
+                  {bookModeLabel(m)}
+                </button>
+              ))}
+            </div>
             <Button
               variant="outline"
               size="icon"

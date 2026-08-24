@@ -103,7 +103,12 @@ func (c *Collector) run(interval time.Duration) {
 			zap.L().Info("marketfeed: collector stopped")
 			return
 		case <-timer.C:
-			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+			// 8 minutes, not 2: this cycle now has to cover
+			// len(marketdata.NSESymbols) symbols (2000+ after the 2026-08-23
+			// beyond-NIFTY-500 expansion, up from ~500), and even with
+			// collectOnce's own concurrency a full pass needs more wall-clock
+			// headroom than a 500-symbol universe ever did.
+			ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
 			c.collectOnce(ctx)
 			cancel()
 			timer.Reset(c.waitFor(interval))
@@ -132,7 +137,22 @@ func (c *Collector) waitFor(interval time.Duration) time.Duration {
 	return wait
 }
 
-// collectOnce fetches and stores one round of bars.
+// collectorConcurrency bounds how many symbols are fetched from Yahoo at
+// once. One-at-a-time collection was fine at the original ~500-symbol NIFTY
+// 500 universe (a full sequential pass comfortably fit inside one cycle's
+// timeout) but stops being viable at the 2000+ symbols the 2026-08-23
+// beyond-NIFTY-500 expansion added: a single in-flight request at a time
+// can't finish a full pass before the cycle timeout, so the SAME prefix of
+// the (fixed-order) symbol list would get refreshed every cycle while the
+// rest never would -- silently starving most of the universe of fresh data
+// forever, not just slowing it down. 15 mirrors the concurrency the one-off
+// script that fetched this expanded universe's own seed data used against
+// the same unauthenticated Yahoo endpoint, for ~2000 symbols, with zero
+// failures.
+const collectorConcurrency = 15
+
+// collectOnce fetches and stores one round of bars, spread across a bounded
+// pool of workers rather than one request at a time (see collectorConcurrency).
 func (c *Collector) collectOnce(ctx context.Context) {
 	if len(c.cfg.Symbols) == 0 {
 		return
@@ -147,34 +167,51 @@ func (c *Collector) collectOnce(ctx context.Context) {
 	// which would only re-record a static close.
 	intraday := IsMarketOpen(c.now())
 
-	var stored, failed int
-	for _, symbol := range c.cfg.Symbols {
-		select {
-		case <-c.stop:
-			return
-		default:
-		}
-
-		if intraday {
-			n, err := c.collectSymbol(ctx, symbol, c.cfg.IntradayInterval, 120)
-			if err != nil {
-				failed++
-			} else {
-				stored += n
+	symbols := make(chan string)
+	go func() {
+		defer close(symbols)
+		for _, symbol := range c.cfg.Symbols {
+			select {
+			case <-ctx.Done():
+				return
+			case <-c.stop:
+				return
+			case symbols <- symbol:
 			}
 		}
+	}()
 
-		// 300, not a rounder 250: Momentum12_1 (internal/engine/strategies.go)
-		// needs 260 daily bars, so 250 left it permanently just short. Yahoo
-		// buckets outputSize>250 into a "2y" range instead of "1y" (see
-		// yahooInterval) -- same one call per symbol, just a wider window.
-		n, err := c.collectSymbol(ctx, symbol, dailyBarInterval, 300)
+	var mu sync.Mutex
+	var stored, failed int
+	record := func(n int, err error) {
+		mu.Lock()
+		defer mu.Unlock()
 		if err != nil {
 			failed++
-			continue
+		} else {
+			stored += n
 		}
-		stored += n
 	}
+
+	var wg sync.WaitGroup
+	for i := 0; i < collectorConcurrency; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for symbol := range symbols {
+				if intraday {
+					record(c.collectSymbol(ctx, symbol, c.cfg.IntradayInterval, 120))
+				}
+				// 300, not a rounder 250: Momentum12_1
+				// (internal/engine/strategies.go) needs 260 daily bars, so 250
+				// left it permanently just short. Yahoo buckets outputSize>250
+				// into a "2y" range instead of "1y" (see yahooInterval) --
+				// same one call per symbol, just a wider window.
+				record(c.collectSymbol(ctx, symbol, dailyBarInterval, 300))
+			}
+		}()
+	}
+	wg.Wait()
 
 	zap.L().Info("marketfeed: collection complete",
 		zap.Int("bars_stored", stored), zap.Int("symbols_failed", failed),
@@ -312,4 +349,52 @@ func LoadBars(symbol, interval string, limit int) ([]models.MarketBar, error) {
 		rows[i], rows[j] = rows[j], rows[i]
 	}
 	return rows, nil
+}
+
+// LoadBarsForSymbols batch-loads the latest `limit` bars per symbol, oldest-
+// first within each symbol's own slice (same convention as LoadBars), in ONE
+// round trip instead of one query per symbol.
+//
+// Built for internal/engine's per-tick buildUniverseCandles, which used to
+// call LoadBars once per marketdata.NSESymbols entry -- fine at ~500 symbols,
+// but after the 2026-08-23 beyond-NIFTY-500 expansion (~2530 symbols) that
+// was 2500+ sequential round trips on EVERY tick (every 8s for
+// SimulationRuntime), which is what actually blew a tick's wall-clock time
+// well past its own interval budget (see internal/engine/load_test.go's
+// TestSimulationTickCompletesWithinIntervalForManyUsersAndAutomations) --
+// not the per-automation work, which hadn't changed at all.
+//
+// Uses a window function rather than a plain LIMIT because a single query
+// with `WHERE symbol IN (...) ORDER BY ts DESC LIMIT N` would cap the TOTAL
+// row count at N across every symbol combined, not N per symbol -- exactly
+// wrong for this caller, which needs each symbol's own trailing window.
+func LoadBarsForSymbols(symbols []string, interval string, limit int) (map[string][]models.MarketBar, error) {
+	out := make(map[string][]models.MarketBar, len(symbols))
+	if len(symbols) == 0 {
+		return out, nil
+	}
+	if database.DB == nil {
+		return nil, gorm.ErrInvalidDB
+	}
+	if limit <= 0 {
+		limit = 100
+	}
+
+	var rows []models.MarketBar
+	err := database.DB.Raw(`
+		SELECT id, symbol, interval, ts, open, high, low, close, volume, source, updated_at FROM (
+			SELECT *, ROW_NUMBER() OVER (PARTITION BY symbol ORDER BY ts DESC) AS rn
+			FROM market_bars
+			WHERE symbol IN (?) AND interval = ?
+		) ranked
+		WHERE rn <= ?
+		ORDER BY symbol, ts ASC
+	`, symbols, interval, limit).Scan(&rows).Error
+	if err != nil {
+		return nil, err
+	}
+	for _, r := range rows {
+		out[r.Symbol] = append(out[r.Symbol], r)
+	}
+	return out, nil
 }

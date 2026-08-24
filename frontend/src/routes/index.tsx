@@ -559,6 +559,9 @@ function Landing() {
             <Link to="/legal/risk-disclosure" className="hover:text-foreground">
               Risk disclosure
             </Link>
+            <Link to="/status" className="hover:text-foreground">
+              Status
+            </Link>
           </nav>
           <p>Not investment advice. For demonstration only.</p>
         </div>

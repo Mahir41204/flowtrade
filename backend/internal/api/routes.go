@@ -55,10 +55,21 @@ func SetupRoutes(r *gin.Engine) {
 			protected.POST("/user/phone/verify", userHandler.VerifyPhone)
 			protected.GET("/user/role", userHandler.GetRole)
 
+			// Rate-limited: SubmitKYC additionally calls out to Cashfree's
+			// real, per-call PAN-verification API when configured (see that
+			// handler's own doc comment), and CreatePersonaInquiry always
+			// calls Persona's API to create a real inquiry when configured --
+			// both are costs a scripted resubmission loop could run up.
+			// 5/hour is generous for a real user (submit once, correct a
+			// mistake, resubmit) and tight enough to make automated abuse of
+			// either vendor call impractical, the same reasoning
+			// "strategy-report"/"support" already use for their own
+			// free-text-or-costly-action routes below.
 			kycHandler := &handlers.KYCHandler{}
-			protected.POST("/user/kyc", kycHandler.SubmitKYC)
+			kycRateLimit := middleware.RateLimit("kyc-submit", 5, time.Hour)
+			protected.POST("/user/kyc", kycRateLimit, kycHandler.SubmitKYC)
 			// Phase 2 -- full identity verification (see internal/kyc/persona).
-			protected.POST("/user/kyc/persona-inquiry", kycHandler.CreatePersonaInquiry)
+			protected.POST("/user/kyc/persona-inquiry", kycRateLimit, kycHandler.CreatePersonaInquiry)
 
 			// Phase 2 -- recurring billing / trial gating (see internal/billing).
 			billingHandler := &handlers.BillingHandler{}
@@ -95,6 +106,17 @@ func SetupRoutes(r *gin.Engine) {
 			// deleting its own copy from localStorage does nothing to a
 			// token someone else has already taken.
 			protected.POST("/auth/logout", authHandler.Logout)
+
+			// DPDP self-serve data rights -- see handlers.GetDataExport /
+			// handlers.CloseAccount doc comments. Close-account is rate
+			// limited for the same reason DisableMFA-adjacent destructive
+			// actions elsewhere in this file are: it's a single request that
+			// re-authenticates with a password and then does something
+			// irreversible-in-effect, so a guessing loop against the
+			// password check is worth throttling on its own budget rather
+			// than sharing the auth group's.
+			protected.GET("/user/data-export", handlers.GetDataExport)
+			protected.POST("/user/close-account", middleware.RateLimit("close-account", 5, time.Hour), handlers.CloseAccount)
 
 			protected.GET("/me", func(c *gin.Context) {
 				userID, _ := c.Get("user_id")
@@ -162,6 +184,7 @@ func SetupRoutes(r *gin.Engine) {
 			riskHandler := &handlers.RiskHandler{}
 			protected.GET("/risk", riskHandler.GetSettings)
 			protected.POST("/risk", riskHandler.UpdateSettings)
+			protected.GET("/risk/profile-defaults/:profile", riskHandler.GetProfileDefaults)
 
 			// Strategies
 			strategyHandler := &handlers.StrategyHandler{}
@@ -175,6 +198,10 @@ func SetupRoutes(r *gin.Engine) {
 			protected.POST("/strategies/custom", strategyHandler.CreateCustomStrategy)
 			protected.GET("/strategies/:id", strategyHandler.GetById)
 			protected.GET("/strategies/:id/shadow-status", strategyHandler.GetShadowStatus)
+			// Phase 2 -- "pairs well with this" on the deploy page (see
+			// internal/recommend.SimilarTo). Same feature/flag as
+			// /strategies/recommendations below, just scoped to one strategy.
+			protected.GET("/strategies/:id/similar", strategyHandler.GetSimilarStrategies)
 
 			backtestHandler := &handlers.BacktestHandler{}
 			// A backtest replays a strategy across the universe for every
@@ -217,6 +244,10 @@ func SetupRoutes(r *gin.Engine) {
 			// made any capital-exhaustion state a dead end -- see
 			// AutomationHandler.UpdateCapital.
 			protected.PATCH("/automations/:id/capital", automationHandler.UpdateCapital)
+			// Every other field chosen at deploy time (mode, broker, risk
+			// overrides, universe/symbols, timeframe) -- see
+			// AutomationHandler.UpdateConfig.
+			protected.PATCH("/automations/:id/config", automationHandler.UpdateConfig)
 			// Lets a user sell some of an automation's own attributed holding
 			// on their own schedule -- see AutomationHandler.Sell's doc
 			// comment. Route path kept as "realize" (its name before this was

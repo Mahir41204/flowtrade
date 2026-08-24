@@ -219,6 +219,45 @@ export function SystemTab({
 
       <div className="mt-6 rounded-xl border border-border bg-card">
         <div className="border-b border-border p-4">
+          <p className="text-sm font-medium">Third-party integrations</p>
+          <p className="mt-1 text-xs text-muted-foreground">
+            Whether each "ready but not activated" integration has real credentials set in the
+            running backend process right now -- a silently-missing env var binding or a forgotten
+            setup step shows up here instead of only surfacing when a customer hits it.
+          </p>
+        </div>
+        <ul className="divide-y divide-border">
+          {[
+            { key: "motilal_oswal", label: "Motilal Oswal (broker)" },
+            { key: "upstox", label: "Upstox (broker)" },
+            { key: "persona", label: "Persona (identity verification)" },
+            { key: "cashfree", label: "Cashfree (PAN verification)" },
+            { key: "razorpay", label: "Razorpay (billing)" },
+            { key: "email", label: "Email (SMTP or Brevo)" },
+          ].map((i) => {
+            const configured = sysStats?.integrations?.[i.key];
+            return (
+              <li key={i.key} className="flex items-center justify-between p-4">
+                <span className="text-sm">{i.label}</span>
+                <span
+                  className={`rounded-full px-2 py-1 text-[10px] uppercase ${
+                    configured === undefined
+                      ? "bg-muted text-muted-foreground"
+                      : configured
+                        ? "bg-success/10 text-success"
+                        : "bg-destructive/10 text-destructive"
+                  }`}
+                >
+                  {configured === undefined ? "…" : configured ? "Configured" : "Not configured"}
+                </span>
+              </li>
+            );
+          })}
+        </ul>
+      </div>
+
+      <div className="mt-6 rounded-xl border border-border bg-card">
+        <div className="border-b border-border p-4">
           <p className="text-sm font-medium">Phase 2 feature flags</p>
           <p className="mt-1 text-xs text-muted-foreground">
             Off means admin-only -- an admin always sees the feature regardless of this switch. Flip
