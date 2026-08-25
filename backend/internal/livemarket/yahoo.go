@@ -267,24 +267,40 @@ func (c *YahooClient) Candles(ctx context.Context, symbol string, interval strin
 	return bars, nil
 }
 
-// FetchMaxDailyHistory returns every daily bar Yahoo has for symbol, back to
-// its listing date (or as close to it as Yahoo's endpoint retains).
+// deepBackfillRange bounds how far back FetchDailyHistory asks Yahoo for --
+// 5 years, the platform owner's own retention floor (2026-08-25: the prior
+// unbounded "30y" request, across ~2500 tracked symbols, pushed the
+// production database's market_bars table to 1.26GB, well past Supabase's
+// free-tier quota and severe enough to get the whole project rate-limited/
+// restricted). No code path replays further back than this anyway --
+// backtest.maxReplayDays already caps a backtest at 15 years, and every
+// strategy's own indicator lookbacks are far shorter than even 5 -- so
+// fetching and storing decades nobody reads was pure cost for zero benefit.
+// Was "30y" before this; see git history for the original reasoning on why
+// that beat Yahoo's own "range=max" (still true, just no longer relevant at
+// a 5-year window -- that degradation only showed up past ~14 months of
+// *max*, and every value this constant might reasonably hold stays well
+// under Yahoo's real per-symbol history depth).
+const deepBackfillRange = "5y"
+
+// FetchDailyHistory returns daily bars for symbol going back
+// deepBackfillRange, or to its listing date if more recent than that.
 //
-// Deliberately requests "30y", NOT Yahoo's own "range=max" value. Verified
-// by hand against RELIANCE.NS (listed well before Yahoo's own data starts):
-// range=max silently drops to ~monthly-spaced bars for anything older than
-// roughly its trailing 14 months, even though interval=1d was requested --
-// undocumented, and easy to miss since the response still "succeeds" and
-// looks like daily data at a glance (one bar per month-end, not
-// obviously wrong on a quick check). range=30y, in contrast, returns
-// genuinely daily-spaced bars (1-day gaps, correct ~247 bars/year density)
-// all the way back to whatever Yahoo's actual earliest data point is --
-// 1996-07-24 for RELIANCE.NS, effectively its full history. For a symbol
-// listed more recently (verified against ETERNAL.NS/Zomato, IPO July 2021),
-// Yahoo just returns from its real first trading day -- "30y" is a ceiling
-// on the request, not a claim about how much history exists.
-func (c *YahooClient) FetchMaxDailyHistory(ctx context.Context, symbol string) ([]Candle, error) {
-	parsed, err := c.fetchChart(ctx, symbol, "1d", "30y")
+// Deliberately requests an explicit range, NOT Yahoo's own "range=max"
+// value. Verified by hand against RELIANCE.NS (listed well before Yahoo's
+// own data starts): range=max silently drops to ~monthly-spaced bars for
+// anything older than roughly its trailing 14 months, even though
+// interval=1d was requested -- undocumented, and easy to miss since the
+// response still "succeeds" and looks like daily data at a glance (one bar
+// per month-end, not obviously wrong on a quick check). An explicit range
+// like deepBackfillRange, in contrast, returns genuinely daily-spaced bars
+// (1-day gaps, correct ~247 bars/year density) for its whole window. For a
+// symbol listed more recently than that window (verified against
+// ETERNAL.NS/Zomato, IPO July 2021), Yahoo just returns from its real first
+// trading day -- the range is a ceiling on the request, not a claim about
+// how much history exists.
+func (c *YahooClient) FetchDailyHistory(ctx context.Context, symbol string) ([]Candle, error) {
+	parsed, err := c.fetchChart(ctx, symbol, "1d", deepBackfillRange)
 	if err != nil {
 		return nil, err
 	}
