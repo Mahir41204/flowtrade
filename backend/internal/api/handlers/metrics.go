@@ -62,7 +62,15 @@ func Metrics(c *gin.Context) {
 	// against the whole table, not a per-symbol loop -- this endpoint can
 	// be scraped every 15-30s and must stay cheap.
 	var freshestBarTS sql.NullTime
-	database.DB.Model(&models.MarketBar{}).Select("MAX(ts)").Row().Scan(&freshestBarTS)
+	// Falls back to database.DB when MarketDB is nil -- see
+	// marketfeed.marketDB's identical fallback for why (some test setup
+	// sets database.DB directly without knowing about the market-data
+	// split); this is production code reachable from a test harness too.
+	marketBarsDB := database.MarketDB
+	if marketBarsDB == nil {
+		marketBarsDB = database.DB
+	}
+	marketBarsDB.Model(&models.MarketBar{}).Select("MAX(ts)").Row().Scan(&freshestBarTS)
 	marketDataAgeSeconds := 999999.0 // no bar has ever been written -- report as maximally stale, not absent
 	if freshestBarTS.Valid {
 		marketDataAgeSeconds = time.Since(freshestBarTS.Time).Seconds()

@@ -13,9 +13,44 @@ import (
 
 var DB *gorm.DB
 
-func Connect() {
-	dsn := config.AppConfig.DatabaseURL
+// MarketDB is where market_bars actually lives -- see
+// config.Config.MarketDataDatabaseURL's own doc comment for why this table
+// specifically got split onto its own database (2026-08-26, after it alone
+// grew to 1.26GB and quota-restricted the whole main project). ConnectMarketData
+// sets this to a genuinely separate *gorm.DB when MarketDataDatabaseURL is
+// configured, or to DB itself otherwise -- see that function's own doc
+// comment. Every reader of MarketBar rows (internal/marketfeed's
+// LoadBars/StoreBars/LoadBarsForSymbols, handlers.GetSystemStats' freshest-
+// bar check) goes through THIS variable, never DB directly, so which
+// physical database market_bars lives in is a config-time decision, not a
+// call-site one.
+var MarketDB *gorm.DB
 
+func Connect() {
+	DB = connectGorm(config.AppConfig.DatabaseURL, "PostgreSQL")
+}
+
+// ConnectMarketData points MarketDB at config.AppConfig.MarketDataDatabaseURL
+// when set, opening a second, genuinely independent connection pool against
+// a different Postgres instance -- market_bars' own growth then draws down
+// THAT project's quota, never the main one's. Must be called after Connect()
+// (DB must already be set for the fallback branch below).
+//
+// Falls back to reusing DB itself when MarketDataDatabaseURL is empty --
+// every local-dev and test environment, and any production boot before this
+// env var is configured -- so market_bars keeps living in the main database
+// exactly as it always has until someone opts into the split. This is a
+// silent, zero-config default on purpose: a missing env var here should
+// degrade to "the old, working behavior", not fail to start.
+func ConnectMarketData() {
+	if config.AppConfig.MarketDataDatabaseURL == "" {
+		MarketDB = DB
+		return
+	}
+	MarketDB = connectGorm(config.AppConfig.MarketDataDatabaseURL, "market-data PostgreSQL")
+}
+
+func connectGorm(dsn string, label string) *gorm.DB {
 	// logger.Info logs every single query this process makes -- the 8s
 	// engine tick across every automation, the rate limiter's write on
 	// every throttled request, six background schedulers, and all
@@ -33,17 +68,16 @@ func Connect() {
 		gormLogLevel = logger.Warn
 	}
 
-	var err error
-	DB, err = gorm.Open(postgres.Open(dsn), &gorm.Config{
+	db, err := gorm.Open(postgres.Open(dsn), &gorm.Config{
 		Logger: logger.Default.LogMode(gormLogLevel),
 	})
 	if err != nil {
-		zap.L().Fatal("Failed to connect to database", zap.Error(err))
+		zap.L().Fatal("Failed to connect to database", zap.String("target", label), zap.Error(err))
 	}
 
-	sqlDB, err := DB.DB()
+	sqlDB, err := db.DB()
 	if err != nil {
-		zap.L().Fatal("Failed to get generic database object", zap.Error(err))
+		zap.L().Fatal("Failed to get generic database object", zap.String("target", label), zap.Error(err))
 	}
 
 	// MaxOpenConns used to be 100 -- far above what this database can
@@ -58,7 +92,9 @@ func Connect() {
 	// leaves a few connections of headroom below the hard ceiling for
 	// anything else that shares the same project (the Supabase SQL
 	// editor, a one-off admin/reporting script run by hand) rather than
-	// claiming the full budget for this one process alone.
+	// claiming the full budget for this one process alone. Applied
+	// identically to MarketDB's own pool -- a separate Supabase project has
+	// its own separate pool_size ceiling to respect, same reasoning.
 	//
 	// Read from config, not hardcoded, specifically so this can be
 	// lowered without a code change when this app ever runs more than one
@@ -71,5 +107,6 @@ func Connect() {
 	sqlDB.SetMaxOpenConns(config.AppConfig.DBMaxOpenConns)
 	sqlDB.SetConnMaxLifetime(time.Hour)
 
-	zap.L().Info("Connected to PostgreSQL database")
+	zap.L().Info("Connected to " + label + " database")
+	return db
 }

@@ -2,7 +2,6 @@ package marketfeed
 
 import (
 	"context"
-	"flowtrade/internal/database"
 	"flowtrade/internal/livemarket"
 	"flowtrade/internal/models"
 	"time"
@@ -84,11 +83,12 @@ func DeepBackfill(ctx context.Context, yahoo *livemarket.YahooClient, symbols []
 }
 
 func storedBarCount(symbol, interval string) int64 {
-	if database.DB == nil {
+	db := marketDB()
+	if db == nil {
 		return 0
 	}
 	var count int64
-	database.DB.Model(&models.MarketBar{}).
+	db.Model(&models.MarketBar{}).
 		Where("symbol = ? AND interval = ?", symbol, interval).
 		Count(&count)
 	return count

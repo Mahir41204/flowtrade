@@ -77,6 +77,16 @@ func main() {
 	if err := models.Migrate(database.DB); err != nil {
 		zap.L().Fatal("Database migration failed", zap.Error(err))
 	}
+	// market_bars can live on a separate Postgres instance from everything
+	// else (see database.MarketDB's own doc comment) -- must run after
+	// Connect() (ConnectMarketData's fallback branch reuses database.DB) and
+	// is its own Fatal gate for the same reason the main migration is: a
+	// broken market-data connection should stop boot, not silently leave
+	// every collector/backtest read failing at request time instead.
+	database.ConnectMarketData()
+	if err := models.MigrateMarketData(database.MarketDB); err != nil {
+		zap.L().Fatal("Market data database migration failed", zap.Error(err))
+	}
 	// AutoMigrate adds columns but never populates them, so rows written
 	// before a schema change sit at the new column's default even when the
 	// correct value is derivable. Backfill fixes those up; every step is

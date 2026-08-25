@@ -1336,7 +1336,6 @@ func Migrate(db *gorm.DB) error {
 		&RiskSetting{},
 		&PortfolioHistory{},
 		&WatchlistItem{},
-		&MarketBar{},
 		&StrategyDecision{},
 		&UserAlertPreference{},
 		&ReportPreference{},
@@ -1355,4 +1354,15 @@ func Migrate(db *gorm.DB) error {
 		&AgreementAcceptance{},
 		&Subscription{},
 	)
+}
+
+// MigrateMarketData auto-migrates MarketBar only, against whatever *gorm.DB
+// it's given -- separate from Migrate because MarketBar can live on a
+// genuinely different Postgres instance from every other table (see
+// database.MarketDB's own doc comment). Called with database.MarketDB,
+// which is either that separate instance or database.DB itself (the
+// fallback when no split is configured) -- either way, this is the one
+// place MarketBar's schema gets created/updated.
+func MigrateMarketData(db *gorm.DB) error {
+	return db.AutoMigrate(&MarketBar{})
 }

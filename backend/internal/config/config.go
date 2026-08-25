@@ -11,8 +11,20 @@ import (
 type Config struct {
 	Port        string `mapstructure:"PORT"`
 	DatabaseURL string `mapstructure:"DATABASE_URL"`
-	JWTSecret   string `mapstructure:"JWT_SECRET"`
-	Environment string `mapstructure:"ENVIRONMENT"`
+	// MarketDataDatabaseURL, when set, points market_bars (see
+	// database.ConnectMarketData) at a SEPARATE Postgres instance from
+	// every other table. Added 2026-08-26 after the main database's
+	// market_bars table alone grew to 1.26GB and got the whole Supabase
+	// project's org quota-restricted (see git history around that date) --
+	// splitting the one table that actually needs deep historical volume
+	// onto its own project means it can grow against its own quota without
+	// ever taking the rest of the app (users, orders, trades, audit trail)
+	// down with it again. Empty (the default, and every local-dev/test
+	// environment) falls back to the main DatabaseURL -- see
+	// ConnectMarketData's own doc comment.
+	MarketDataDatabaseURL string `mapstructure:"MARKET_DATA_DATABASE_URL"`
+	JWTSecret             string `mapstructure:"JWT_SECRET"`
+	Environment           string `mapstructure:"ENVIRONMENT"`
 	// Role selects which parts of cmd/api/main.go this process runs:
 	// "monolith" (default -- everything, the only mode this app has ever
 	// run in) starts the HTTP server AND every background engine/scheduler

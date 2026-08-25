@@ -268,22 +268,27 @@ func (c *YahooClient) Candles(ctx context.Context, symbol string, interval strin
 }
 
 // deepBackfillRange bounds how far back FetchDailyHistory asks Yahoo for --
-// 10 years, the platform owner's own retention floor (2026-08-25: the prior
-// unbounded "30y" request, across ~2500 tracked symbols, pushed the
-// production database's market_bars table to 1.26GB, well past Supabase's
-// free-tier quota and severe enough to get the whole project rate-limited/
-// restricted -- raised from an initial 5y once the org moved to a Supabase
-// plan with real headroom against that same table). No code path replays
+// 3 years. The prior unbounded "30y" request, across ~2500 tracked symbols,
+// pushed market_bars to 1.26GB and got the production Supabase project's
+// org-level quota restricted (2026-08-25), taking the whole app down. Fixed
+// by BOTH bounding this fetch AND splitting market_bars onto its own,
+// separate Supabase project (see database.MarketDB) -- but that second
+// project is on the SAME free tier (500MB), by the platform owner's own
+// explicit choice to avoid a paid plan for now, so this constant still has
+// to fit the real universe (~2500 symbols) comfortably under that limit,
+// not just "small enough to be safe". 3 years was chosen over an initial
+// 5-year target specifically to leave headroom under 500MB -- see git
+// history around 2026-08-25/26 for the sizing math. No code path replays
 // further back than backtest.maxReplayDays (15 years) anyway, and every
-// strategy's own indicator lookbacks are far shorter still -- so fetching
-// and storing decades beyond that remains pure cost for zero benefit even
-// at this wider window. Was "30y" before the 2026-08-25 incident; see git
+// strategy's own indicator lookback is far shorter still, so a deeper
+// window would be pure storage cost for zero functional benefit regardless
+// of which project it lived on. Was "30y" before the incident; see git
 // history for the original reasoning on why that beat Yahoo's own
 // "range=max" (still true, just not relevant at any window this narrow --
 // that degradation only showed up past ~14 months of *max*, and every
 // value this constant might reasonably hold stays well under Yahoo's real
 // per-symbol history depth).
-const deepBackfillRange = "10y"
+const deepBackfillRange = "3y"
 
 // FetchDailyHistory returns daily bars for symbol going back
 // deepBackfillRange, or to its listing date if more recent than that.

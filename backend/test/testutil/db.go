@@ -45,6 +45,11 @@ func RequireDB(t *testing.T) *gorm.DB {
 	db := testdb.RequireDB(t, "integration")
 
 	database.DB = db
+	// Tests always use one database for everything -- see
+	// database.MarketDB's own doc comment for why production can split
+	// market_bars onto a second Postgres instance, which doesn't apply
+	// here (no MARKET_DATA_DATABASE_URL in any test environment).
+	database.MarketDB = db
 	if config.AppConfig.JWTSecret == "" {
 		config.AppConfig.JWTSecret = "integration-test-jwt-secret-not-for-production-use"
 	}

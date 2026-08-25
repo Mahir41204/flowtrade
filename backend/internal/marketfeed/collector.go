@@ -231,6 +231,23 @@ func (c *Collector) collectSymbol(ctx context.Context, symbol, interval string, 
 	return len(bars), StoreBars(symbol, interval, "yahoo", bars)
 }
 
+// marketDB resolves which *gorm.DB connection market_bars actually lives on.
+// Prefers database.MarketDB (set by database.ConnectMarketData(), which
+// itself falls back to database.DB when no split is configured -- see that
+// function's own doc comment), but falls back to database.DB directly when
+// MarketDB is nil. That second fallback matters for tests: many test files
+// across this codebase set database.DB directly as their own local setup
+// (grep for "database.DB = db") without knowing this split exists, and
+// there's no single chokepoint to make them all call ConnectMarketData()
+// too -- this keeps every one of them working unchanged rather than
+// requiring each to be found and patched individually.
+func marketDB() *gorm.DB {
+	if database.MarketDB != nil {
+		return database.MarketDB
+	}
+	return database.DB
+}
+
 // StoreBars upserts bars on the (symbol, interval, ts) unique index. Upsert
 // rather than insert because the bar covering the current interval keeps
 // changing as ticks arrive -- its high, low, close and volume are only final
@@ -264,7 +281,7 @@ func StoreBars(symbol, interval, source string, bars []livemarket.Candle) error 
 		return nil
 	}
 
-	return database.DB.Clauses(clause.OnConflict{
+	return marketDB().Clauses(clause.OnConflict{
 		Columns:   []clause.Column{{Name: "symbol"}, {Name: "interval"}, {Name: "ts"}},
 		DoUpdates: clause.AssignmentColumns([]string{"open", "high", "low", "close", "volume", "source", "updated_at"}),
 	}).CreateInBatches(rows, 200).Error
@@ -329,7 +346,8 @@ func isBadTick(prev, cur, next float64) bool {
 
 // LoadBars reads stored bars oldest-first, which is the order charts expect.
 func LoadBars(symbol, interval string, limit int) ([]models.MarketBar, error) {
-	if database.DB == nil {
+	db := marketDB()
+	if db == nil {
 		return nil, gorm.ErrInvalidDB
 	}
 	if limit <= 0 {
@@ -339,7 +357,7 @@ func LoadBars(symbol, interval string, limit int) ([]models.MarketBar, error) {
 	// Newest-first with a limit, then reversed -- ordering ascending and
 	// limiting would return the OLDEST rows, not the most recent ones.
 	var rows []models.MarketBar
-	if err := database.DB.
+	if err := db.
 		Where("symbol = ? AND interval = ?", symbol, interval).
 		Order("ts DESC").Limit(limit).Find(&rows).Error; err != nil {
 		return nil, err
@@ -373,7 +391,8 @@ func LoadBarsForSymbols(symbols []string, interval string, limit int) (map[strin
 	if len(symbols) == 0 {
 		return out, nil
 	}
-	if database.DB == nil {
+	db := marketDB()
+	if db == nil {
 		return nil, gorm.ErrInvalidDB
 	}
 	if limit <= 0 {
@@ -381,7 +400,7 @@ func LoadBarsForSymbols(symbols []string, interval string, limit int) (map[strin
 	}
 
 	var rows []models.MarketBar
-	err := database.DB.Raw(`
+	err := db.Raw(`
 		SELECT id, symbol, interval, ts, open, high, low, close, volume, source, updated_at FROM (
 			SELECT *, ROW_NUMBER() OVER (PARTITION BY symbol ORDER BY ts DESC) AS rn
 			FROM market_bars
