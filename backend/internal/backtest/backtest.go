@@ -30,19 +30,21 @@ import (
 const dailyBarInterval = "1day"
 
 // maxBarsPerSymbol caps how much stored daily history loadUniverse asks
-// for per symbol. 1500 trading days is ~6 years -- a small margin above
-// marketfeed.livemarket.deepBackfillRange (5 years, the platform owner's
-// own retention floor set 2026-08-25 after the previous unbounded "30y"
-// fetch across ~2500 tracked symbols pushed the production database's
-// market_bars table to 1.26GB and got the whole Supabase project quota-
-// restricted), so this is a safety ceiling, not an active limit on how
-// much real history a backtest uses. Was 10000 (~40 years, a safety
-// ceiling for the old 30y fetch) before that incident; before THAT it was
-// 400 (a leftover from before DeepBackfill existed, when the regular
-// collector's ~300-bar rolling window was the only history any symbol
-// had) -- that silently capped every backtest to its trailing ~1.5 years
-// regardless of how much deeper history had since been backfilled.
-const maxBarsPerSymbol = 1500
+// for per symbol. 3000 trading days is ~12 years -- a small margin above
+// marketfeed.livemarket.deepBackfillRange (10 years, the platform owner's
+// own retention floor, raised from an initial 5 years once the org moved
+// to a Supabase plan with real headroom -- set 2026-08-25 after the
+// original unbounded "30y" fetch across ~2500 tracked symbols pushed the
+// production database's market_bars table to 1.26GB and got the whole
+// Supabase project quota-restricted), so this is a safety ceiling, not an
+// active limit on how much real history a backtest uses. Was 1500 (~6
+// years, matching the initial 5y retention floor) briefly, before that
+// 10000 (~40 years, a safety ceiling for the old 30y fetch); before THAT
+// it was 400 (a leftover from before DeepBackfill existed, when the
+// regular collector's ~300-bar rolling window was the only history any
+// symbol had) -- that silently capped every backtest to its trailing ~1.5
+// years regardless of how much deeper history had since been backfilled.
+const maxBarsPerSymbol = 3000
 
 // maxReplayDays caps how many trading days one backtest replays. ~15 years
 // spans several full market cycles -- comfortably enough to judge a strategy

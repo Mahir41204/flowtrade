@@ -268,20 +268,22 @@ func (c *YahooClient) Candles(ctx context.Context, symbol string, interval strin
 }
 
 // deepBackfillRange bounds how far back FetchDailyHistory asks Yahoo for --
-// 5 years, the platform owner's own retention floor (2026-08-25: the prior
+// 10 years, the platform owner's own retention floor (2026-08-25: the prior
 // unbounded "30y" request, across ~2500 tracked symbols, pushed the
 // production database's market_bars table to 1.26GB, well past Supabase's
 // free-tier quota and severe enough to get the whole project rate-limited/
-// restricted). No code path replays further back than this anyway --
-// backtest.maxReplayDays already caps a backtest at 15 years, and every
-// strategy's own indicator lookbacks are far shorter than even 5 -- so
-// fetching and storing decades nobody reads was pure cost for zero benefit.
-// Was "30y" before this; see git history for the original reasoning on why
-// that beat Yahoo's own "range=max" (still true, just no longer relevant at
-// a 5-year window -- that degradation only showed up past ~14 months of
-// *max*, and every value this constant might reasonably hold stays well
-// under Yahoo's real per-symbol history depth).
-const deepBackfillRange = "5y"
+// restricted -- raised from an initial 5y once the org moved to a Supabase
+// plan with real headroom against that same table). No code path replays
+// further back than backtest.maxReplayDays (15 years) anyway, and every
+// strategy's own indicator lookbacks are far shorter still -- so fetching
+// and storing decades beyond that remains pure cost for zero benefit even
+// at this wider window. Was "30y" before the 2026-08-25 incident; see git
+// history for the original reasoning on why that beat Yahoo's own
+// "range=max" (still true, just not relevant at any window this narrow --
+// that degradation only showed up past ~14 months of *max*, and every
+// value this constant might reasonably hold stays well under Yahoo's real
+// per-symbol history depth).
+const deepBackfillRange = "10y"
 
 // FetchDailyHistory returns daily bars for symbol going back
 // deepBackfillRange, or to its listing date if more recent than that.
