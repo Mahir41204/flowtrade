@@ -268,27 +268,27 @@ func (c *YahooClient) Candles(ctx context.Context, symbol string, interval strin
 }
 
 // deepBackfillRange bounds how far back FetchDailyHistory asks Yahoo for --
-// 10 years, the platform owner's own retention floor. The prior unbounded
-// "30y" request, across ~2500 tracked symbols, pushed market_bars to 1.26GB
-// and got the production Supabase project's org-level quota restricted
-// (2026-08-25), taking the whole app down. Fixed by BOTH bounding this
-// fetch AND splitting market_bars onto its own, separate Supabase project
-// (see database.MarketDB) -- this constant briefly sat at 3 years to stay
-// safely under that new project's free 500MB tier, then was raised back to
-// 10y by explicit platform-owner request; if the new project is still on
-// the free tier, revisit maxBarsPerSymbol's sizing math (see that
-// constant's doc comment) since 10 years across ~2500 symbols may not
-// leave much headroom under 500MB. No code path replays further back than
-// backtest.maxReplayDays (15 years) anyway, and every strategy's own
-// indicator lookback is far shorter still, so a deeper window would be
-// pure storage cost for zero functional benefit regardless of which
-// project it lived on. Was "30y" before the incident; see git history for
-// the original reasoning on why that beat Yahoo's own "range=max" (still
-// true, just not relevant at any window this narrow -- that degradation
-// only showed up past ~14 months of *max*, and every value this constant
-// might reasonably hold stays well under Yahoo's real per-symbol history
-// depth).
-const deepBackfillRange = "10y"
+// 3 years. The prior unbounded "30y" request, across ~2500 tracked symbols,
+// pushed market_bars to 1.26GB and got the production Supabase project's
+// org-level quota restricted (2026-08-25), taking the whole app down. Fixed
+// by BOTH bounding this fetch AND splitting market_bars onto its own,
+// separate Supabase project (see database.MarketDB) -- but that second
+// project is on the SAME free tier (500MB), by the platform owner's own
+// explicit choice to avoid a paid plan for now, so this constant still has
+// to fit the real universe (~2500 symbols) comfortably under that limit,
+// not just "small enough to be safe". 3 years was chosen over an initial
+// 5-year target specifically to leave headroom under 500MB -- see git
+// history around 2026-08-25/26 for the sizing math. No code path replays
+// further back than backtest.maxReplayDays (15 years) anyway, and every
+// strategy's own indicator lookback is far shorter still, so a deeper
+// window would be pure storage cost for zero functional benefit regardless
+// of which project it lived on. Was "30y" before the incident; see git
+// history for the original reasoning on why that beat Yahoo's own
+// "range=max" (still true, just not relevant at any window this narrow --
+// that degradation only showed up past ~14 months of *max*, and every
+// value this constant might reasonably hold stays well under Yahoo's real
+// per-symbol history depth).
+const deepBackfillRange = "3y"
 
 // FetchDailyHistory returns daily bars for symbol going back
 // deepBackfillRange, or to its listing date if more recent than that.
