@@ -18,8 +18,6 @@ function toUTCTimestamp(iso: string): UTCTimestamp {
   return Math.floor(new Date(iso).getTime() / 1000) as UTCTimestamp;
 }
 
-const DAY_MS = 24 * 60 * 60 * 1000;
-
 /**
  * A small, fixed-range candlestick chart for one admin Strategy Guide
  * example trade -- entry and exit marked as arrows, the visible window
@@ -148,15 +146,17 @@ export function ExampleTradeChart({
     ];
     createSeriesMarkers(candleSeriesRef.current, markers);
 
-    // Pad the visible window around the trade's own hold period -- 30% of
-    // the hold length on each side, floored at 5 days so a same-day or
-    // few-day trade doesn't render as an unreadable sliver against the
-    // chart's full width.
-    const entryMs = new Date(entryDate).getTime();
-    const exitMs = new Date(exitDate).getTime();
-    const padMs = Math.max((exitMs - entryMs) * 0.3, 5 * DAY_MS);
-    const rangeStart = Math.floor((entryMs - padMs) / 1000) as UTCTimestamp;
-    const rangeEnd = Math.floor((exitMs + padMs) / 1000) as UTCTimestamp;
+    // Pad the visible window by one calendar month on each side of the
+    // trade's own entry/exit -- a fixed amount of "how did price behave
+    // approaching and following this trade" context, rather than scaling
+    // with the hold length (a 2-day trade and a 2-year trade both get the
+    // same runway).
+    const rangeStartDate = new Date(entryDate);
+    rangeStartDate.setMonth(rangeStartDate.getMonth() - 1);
+    const rangeEndDate = new Date(exitDate);
+    rangeEndDate.setMonth(rangeEndDate.getMonth() + 1);
+    const rangeStart = Math.floor(rangeStartDate.getTime() / 1000) as UTCTimestamp;
+    const rangeEnd = Math.floor(rangeEndDate.getTime() / 1000) as UTCTimestamp;
     chartRef.current?.timeScale().setVisibleRange({ from: rangeStart, to: rangeEnd });
   }, [candles, entryDate, entryPrice, exitDate, exitPrice, kind, colors.up, colors.down]);
 

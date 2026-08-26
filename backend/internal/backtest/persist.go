@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"go.uber.org/zap"
 	"gorm.io/gorm/clause"
 )
 
@@ -157,13 +158,17 @@ func updateExampleTrades(strategyID uuid.UUID, trades []Trade) {
 			Qty: t.Qty, PnL: t.PnL, PnLPct: pnlPct, HoldDays: t.HoldDays,
 			ComputedAt: time.Now(),
 		}
-		database.DB.Clauses(clause.OnConflict{
+		err := database.DB.Clauses(clause.OnConflict{
 			Columns: []clause.Column{{Name: "strategy_id"}, {Name: "kind"}},
 			DoUpdates: clause.AssignmentColumns([]string{
 				"symbol", "entry_date", "entry_price", "exit_date", "exit_price",
-				"qty", "pnl", "pnl_pct", "hold_days", "computed_at",
+				"qty", "pn_l", "pn_l_pct", "hold_days", "computed_at",
 			}),
-		}).Create(&row)
+		}).Create(&row).Error
+		if err != nil {
+			zap.L().Error("updateExampleTrades: failed to upsert example trade",
+				zap.String("strategy_id", strategyID.String()), zap.String("kind", kind), zap.Error(err))
+		}
 	}
 	upsertOne("win", win)
 	upsertOne("loss", loss)
