@@ -55,7 +55,6 @@ var nseHolidays = map[int]map[string]string{
 		"04-03": "Good Friday",
 		"04-14": "Dr. Baba Saheb Ambedkar Jayanti",
 		"05-01": "Maharashtra Day",
-		"08-26": "Id-E-Milad",
 		"09-14": "Shri Ganesh Chaturthi",
 		"10-02": "Mahatma Gandhi Jayanti",
 		"10-20": "Dussehra",
