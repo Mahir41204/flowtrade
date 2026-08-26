@@ -2,6 +2,7 @@ package marketdata
 
 import (
 	"math"
+	"os"
 	"time"
 )
 
@@ -56,7 +57,27 @@ type Symbol struct {
 // GetCandles/PriceAt below) for the brief window before the marketfeed
 // collector (internal/marketfeed) has real bars for a symbol -- they're
 // deliberately approximate, not a claim of current market price.
-var NSESymbols = []Symbol{
+// capUniverse temporarily trims the tradable/collected universe back down to
+// just the original 500 NIFTY 500 constituents (the first 500 entries below
+// -- see the "NOT a NIFTY 500 constituent" marker further down for where the
+// 2026-08-23 expansion to the full listed-equity universe begins) when
+// UNIVERSE_LIMIT_500 is set. Added as a stopgap after that expansion (5x the
+// symbol count) pushed DeepBackfill/the collector/engine scans past Render's
+// free-plan 512MB RAM cap and caused repeated OOM kills -- this is a revert
+// switch, not a permanent feature: remove it (and the env var) once the
+// service has more memory headroom or the real footprint is fixed in code.
+// Applied inline in NSESymbols' own initializer, not a separate init(), so
+// every other init() in this package (e.g. fundamentals.go's, which reads
+// NSESymbols) sees the already-trimmed list regardless of file init order.
+func capUniverse(symbols []Symbol) []Symbol {
+	const originalNifty500Count = 500
+	if os.Getenv("UNIVERSE_LIMIT_500") != "" && len(symbols) > originalNifty500Count {
+		return symbols[:originalNifty500Count]
+	}
+	return symbols
+}
+
+var NSESymbols = capUniverse([]Symbol{
 	{Ticker: "ADANIENT", Name: "Adani Enterprises", Sector: "Conglomerate", BasePrice: 2980, Vol: 0.42, Drift: 0.15},
 	{Ticker: "ADANIPORTS", Name: "Adani Ports & SEZ", Sector: "Infrastructure", BasePrice: 1350, Vol: 0.30, Drift: 0.13},
 	{Ticker: "APOLLOHOSP", Name: "Apollo Hospitals", Sector: "Healthcare", BasePrice: 7100, Vol: 0.24, Drift: 0.12},
@@ -2632,7 +2653,7 @@ var NSESymbols = []Symbol{
 	// gold_silver_vol_target.go uses it for. BasePrice/Vol/Drift match
 	// AssetSilver's entry in assets.go exactly.
 	{Ticker: AssetSilver, Name: "Nippon India ETF Silver BeES", Sector: "Commodities", BasePrice: 207, Vol: 0.28, Drift: 0.10, IsETF: true},
-}
+})
 
 var SymbolMap map[string]Symbol
 
