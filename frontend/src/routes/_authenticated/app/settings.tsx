@@ -264,8 +264,8 @@ function DataRightsSection() {
                 <p className="font-medium text-destructive">Close account</p>
                 <p className="text-xs text-muted-foreground">
                   Signs you out everywhere and removes your personal details. Your trade and order
-                  history is kept as an unalterable financial record, as required by CLAUDE.md's
-                  append-only rule and standard brokerage recordkeeping practice.
+                  history is kept as an unalterable financial record, per standard brokerage
+                  recordkeeping practice.
                 </p>
               </div>
               <Button

@@ -626,7 +626,9 @@ func closeAutomationPositions(c *gin.Context, auto models.Automation) (int, erro
 		}
 		if err := database.DB.Clauses(clause.OnConflict{DoNothing: true}).Create(&order).Error; err != nil {
 			if firstErr == nil {
-				firstErr = err
+				zap.L().Error("closeAutomationPositions: failed to record closing order",
+					zap.String("automation_id", auto.ID.String()), zap.String("symbol", symbol), zap.Error(err))
+				firstErr = fmt.Errorf("failed to record a closing order for %s", symbol)
 			}
 			continue
 		}
@@ -636,10 +638,11 @@ func closeAutomationPositions(c *gin.Context, auto models.Automation) (int, erro
 			Side: "sell", Qty: lot.Qty, Price: price, PriceOf: storedPriceLookup,
 		})
 		if err != nil {
+			msg := ledgerErrorMessage(err)
 			database.DB.Model(&models.Order{}).Where("id = ?", order.ID).
-				Updates(map[string]any{"status": "rejected", "reason": err.Error()})
+				Updates(map[string]any{"status": "rejected", "reason": msg})
 			if firstErr == nil {
-				firstErr = err
+				firstErr = fmt.Errorf("%s: %s", symbol, msg)
 			}
 			continue
 		}
@@ -761,7 +764,9 @@ func (h *AutomationHandler) StopSellAll(c *gin.Context) {
 		// user-initiated status change" reasoning as UpdateStatus.
 		if err := database.DB.Model(&models.Automation{}).Where("id = ?", auto.ID).
 			Updates(map[string]any{"status": models.AutomationStopped, "halted_by_admin_at": nil}).Error; err != nil {
-			res.Error = "failed to stop: " + err.Error()
+			zap.L().Error("StopSellAll: failed to stop automation",
+				zap.String("automation_id", auto.ID.String()), zap.Error(err))
+			res.Error = "failed to stop this automation"
 			totalErrors++
 			results = append(results, res)
 			continue

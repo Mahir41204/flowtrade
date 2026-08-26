@@ -153,6 +153,7 @@ var universeScopedEngineKeys = map[string]bool{
 	"magic_formula":              true,
 	"piotroski_fscore":           true,
 	"sector_rotation":            true,
+	"thematic_momentum":          true,
 	"low_volatility":             true,
 	"preopen_gap_fade":           true,
 	"golden_cross_50_200":        true,

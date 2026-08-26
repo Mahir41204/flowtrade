@@ -189,6 +189,26 @@ var StrategyExplainers = map[string]StrategyExplainer{
 			"The per-sector stock cap is a deliberate selection decision layered on top of the sector-level thesis -- 'which sector is leading' and 'which names inside it to actually buy' are two separate ranking steps, both using the same relative-strength measure.",
 		},
 	},
+	"thematic_momentum": {
+		Overview: "Relative-strength rotation across a small set of curated, narrow stock baskets (marketdata.ThematicBaskets -- currently Defense and Railway) rather than the broad Sector field SectorRotation uses, plus an absolute-momentum gate: a theme must itself be POSITIVE, not just the best of a bad set, to be held at all.",
+		Formulas: []string{
+			"Per-stock relative strength = (TrailingReturn(closes,63,0) + TrailingReturn(closes,126,0)) / 2 -- identical formula to SectorRotation, requires >=130 bars of history.",
+			"Theme score = mean of relative-strength across all scorable members of that theme's roster.",
+		},
+		Parameters: []ParamDoc{
+			{Name: "themesHeld", Default: "2", Meaning: "How many top-ranked, POSITIVE-scoring themes to hold exposure to. Fewer than this qualify in a weak market and this strategy simply holds fewer -- it never substitutes in a negative-scoring theme to fill the count."},
+			{Name: "stocksPerTheme", Default: "3", Meaning: "Cap on how many names to buy within each selected theme."},
+		},
+		EntryRule:      "Rank all themes by theme score descending, drop any theme scoring <=0, then take the top `themesHeld` (2) of what remains. Within each selected theme, rank its members by their own relative-strength score and take the top `stocksPerTheme` (3).",
+		ExitRule:       "A held position whose theme has either fallen out of the top-ranked group or dropped to a non-positive score at the monthly rebalance is sold.",
+		PositionSizing: "Each qualifying theme (up to themesHeld) gets an equal share of capital; within a theme, that share is split evenly across however many names were selected there. If zero themes qualify, this strategy holds no positions at all.",
+		Rebalance:      "Monthly.",
+		Notes: []string{
+			"Built directly in response to backtesting SectorRotation against the real 2023-24 defense/railway rally and finding it captured almost none of it (610 of 22,911 trades, 4.8% of realized P&L, zero positions through all of 2023) -- Defense/Railway names sit under the broad 'Industrials' Sector tag there, competing against unrelated cement and capital-goods stocks for a ranking slot.",
+			"The absolute-momentum gate (score > 0, not just top-K) is the mechanical version of 'trim when it's stopped working' -- SectorRotation has no equivalent and is always forced to hold its top-K sectors even when none of them are actually going up.",
+			"Only two themes are curated as of this writing. A theme's basket is a hand-picked, defensible roster, not an attempt at a full sector taxonomy -- see marketdata.ThematicBaskets' own doc comment before adding one.",
+		},
+	},
 	"low_volatility": {
 		Overview: "The low-volatility factor anomaly: historically, calmer stocks have delivered better risk-adjusted (and sometimes even better raw) returns than the market's most volatile names, contradicting the theoretical risk/return tradeoff. This strategy simply buys the calmest stocks in the universe, optionally weighting more capital toward the very calmest.",
 		Formulas: []string{

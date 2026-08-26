@@ -194,6 +194,7 @@ var StrategyRegistry = map[string]StrategyFunc{
 	"magic_formula":       MagicFormula,
 	"piotroski_fscore":    PiotroskiFScoreStrategy,
 	"sector_rotation":     SectorRotation,
+	"thematic_momentum":   ThematicMomentum,
 	"low_volatility":      LowVolatilityFactor,
 	"dual_momentum_gem":   DualMomentumGEM,
 	"permanent_portfolio": PermanentPortfolio,
