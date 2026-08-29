@@ -3,6 +3,7 @@ package marketfeed
 import (
 	"context"
 	"math"
+	"strings"
 	"sync"
 	"time"
 
@@ -420,10 +421,31 @@ func LoadBarsForSymbols(symbols []string, interval string, limit int) (map[strin
 		limit = 100
 	}
 
-	var rows []models.MarketBar
-	err := db.Raw(`
+	// Built as ARRAY[?,?,...] with one scalar placeholder per symbol, NOT
+	// unnest(?::text[]) with the whole []string bound as a single array
+	// parameter -- that form 500'd production on first deploy
+	// (2026-08-29): "function pg_catalog.unnest(unknown) is not unique",
+	// because gorm's postgres driver binds a Go []string here without the
+	// type information a driver-level array parameter needs (this app
+	// connects through Supabase's Supavisor pooler, which pushes gorm
+	// toward its simple-protocol/text codepath rather than the binary
+	// extended protocol that would normally carry the array's type OID).
+	// symbol IN (?) elsewhere in this codebase works with a bare []string
+	// specifically because gorm special-cases that exact "IN (?)" shape
+	// and expands it into "IN (?,?,?...)" with individual scalar args
+	// itself, before the driver ever sees a slice -- this does the same
+	// expansion by hand for a shape gorm doesn't special-case.
+	placeholders := make([]string, len(symbols))
+	args := make([]interface{}, 0, len(symbols)+2)
+	for i, sym := range symbols {
+		placeholders[i] = "?"
+		args = append(args, sym)
+	}
+	args = append(args, interval, limit)
+
+	query := `
 		SELECT b.id, b.symbol, b.interval, b.ts, b.open, b.high, b.low, b.close, b.volume, b.source, b.updated_at
-		FROM unnest(?::text[]) AS s(symbol)
+		FROM unnest(ARRAY[` + strings.Join(placeholders, ",") + `]::text[]) AS s(symbol)
 		CROSS JOIN LATERAL (
 			SELECT * FROM market_bars mb
 			WHERE mb.symbol = s.symbol AND mb.interval = ?
@@ -431,7 +453,10 @@ func LoadBarsForSymbols(symbols []string, interval string, limit int) (map[strin
 			LIMIT ?
 		) b
 		ORDER BY b.symbol, b.ts ASC
-	`, symbols, interval, limit).Scan(&rows).Error
+	`
+
+	var rows []models.MarketBar
+	err := db.Raw(query, args...).Scan(&rows).Error
 	if err != nil {
 		return nil, err
 	}
