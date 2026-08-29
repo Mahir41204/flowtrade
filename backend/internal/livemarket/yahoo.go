@@ -268,27 +268,23 @@ func (c *YahooClient) Candles(ctx context.Context, symbol string, interval strin
 }
 
 // deepBackfillRange bounds how far back FetchDailyHistory asks Yahoo for --
-// 3 years. The prior unbounded "30y" request, across ~2500 tracked symbols,
+// 15 years. A prior unbounded "30y" request, across ~2500 tracked symbols,
 // pushed market_bars to 1.26GB and got the production Supabase project's
-// org-level quota restricted (2026-08-25), taking the whole app down. Fixed
-// by BOTH bounding this fetch AND splitting market_bars onto its own,
-// separate Supabase project (see database.MarketDB) -- but that second
-// project is on the SAME free tier (500MB), by the platform owner's own
-// explicit choice to avoid a paid plan for now, so this constant still has
-// to fit the real universe (~2500 symbols) comfortably under that limit,
-// not just "small enough to be safe". 3 years was chosen over an initial
-// 5-year target specifically to leave headroom under 500MB -- see git
-// history around 2026-08-25/26 for the sizing math. No code path replays
-// further back than backtest.maxReplayDays (15 years) anyway, and every
-// strategy's own indicator lookback is far shorter still, so a deeper
-// window would be pure storage cost for zero functional benefit regardless
-// of which project it lived on. Was "30y" before the incident; see git
-// history for the original reasoning on why that beat Yahoo's own
-// "range=max" (still true, just not relevant at any window this narrow --
-// that degradation only showed up past ~14 months of *max*, and every
-// value this constant might reasonably hold stays well under Yahoo's real
-// per-symbol history depth).
-const deepBackfillRange = "3y"
+// org-level quota restricted (2026-08-25), taking the whole app down; that
+// was fixed by temporarily bounding this to "3y" while storage was under
+// 500MB. The storage disk was raised to 8GB on 2026-08-26 and the app moved
+// off Render's 512MB-RAM plan onto Oracle Cloud's Always-Free Ampere A1
+// (24GB RAM) on 2026-08-29, so the constraint that forced "3y" no longer
+// applies -- see that migration's own notes for the real, measured resource
+// headroom this was re-widened against, not a guess.
+//
+// 15 years, not Yahoo's own "range=max" -- see FetchDailyHistory's doc
+// comment for why max is unsafe (re-verified against RELIANCE.NS on
+// 2026-08-29: still only ~30-day-spaced bars, same silent degradation as
+// originally found). 15 years exactly matches backtest.maxReplayDays -- the
+// deepest history any code path ever reads -- so this is "all the history
+// the app can use", not an arbitrary deeper number chosen for its own sake.
+const deepBackfillRange = "15y"
 
 // FetchDailyHistory returns daily bars for symbol going back
 // deepBackfillRange, or to its listing date if more recent than that.

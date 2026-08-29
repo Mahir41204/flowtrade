@@ -16,13 +16,24 @@ const dailyBarInterval = "1day"
 // deepBackfillThresholdBars is how many stored daily bars a symbol needs
 // before DeepBackfill considers it already done and skips re-fetching.
 // Real per-symbol history varies (a symbol listed less than
-// livemarket.deepBackfillRange (5 years) ago will never cross this on bar
+// livemarket.deepBackfillRange (15 years) ago will never cross this on bar
 // count alone -- Yahoo simply has nothing further back to give it), so this
-// can't check "history starts N years ago" -- bar count is a proxy: ~750
-// trading days is ~3 years, comfortably past what the regular collector
-// (300 bars) ever stores on its own, so a symbol at or above this has been
-// through DeepBackfill at least once rather than just the routine top-up.
-const deepBackfillThresholdBars = 750
+// can't check "history starts N years ago" -- bar count is a proxy: ~3000
+// trading days is a little under 15 years' worth minus a safety margin,
+// comfortably past what the regular collector (300 bars) ever stores on its
+// own, so a symbol at or above this has genuinely been through DeepBackfill
+// at the current deepBackfillRange rather than just the routine top-up.
+//
+// Deliberately raised from 750 (~3 years) to 3000 when deepBackfillRange
+// widened from "3y" to "15y" (2026-08-29, see that constant's own doc
+// comment) -- every symbol backfilled under the old 3-year cap already sits
+// at ~900 stored bars, comfortably below 750's old bar but now correctly
+// BELOW 3000 too, so this widening is what makes DeepBackfill recognize
+// those symbols as due for a deeper re-fetch instead of skipping them
+// forever as "already done". A threshold left at 750 would have silently
+// frozen the whole existing universe at its old 3-year depth even after
+// deepBackfillRange itself changed.
+const deepBackfillThresholdBars = 3000
 
 // deepBackfillPause is the delay between symbols -- Yahoo's chart endpoint
 // is undocumented and unauthenticated (see yahoo.go's package doc comment);

@@ -4,3 +4,8 @@
 # from the repo root (npm workspaces) hoists shared dependencies into a
 # root-level node_modules/ that neither of those files can reach.
 /node_modules/
+
+# Cloud provider API/SSH private keys downloaded during infra setup --
+# never belong in version control.
+*.pem
+*.key
