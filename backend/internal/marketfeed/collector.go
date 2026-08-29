@@ -382,10 +382,31 @@ func LoadBars(symbol, interval string, limit int) ([]models.MarketBar, error) {
 // TestSimulationTickCompletesWithinIntervalForManyUsersAndAutomations) --
 // not the per-automation work, which hadn't changed at all.
 //
-// Uses a window function rather than a plain LIMIT because a single query
-// with `WHERE symbol IN (...) ORDER BY ts DESC LIMIT N` would cap the TOTAL
-// row count at N across every symbol combined, not N per symbol -- exactly
-// wrong for this caller, which needs each symbol's own trailing window.
+// Uses a LATERAL join, not the window-function ("ROW_NUMBER() OVER
+// (PARTITION BY symbol ...) ... WHERE rn <= N") form this originally shipped
+// with. That form needs Postgres to read and sort EVERY matching row for
+// EVERY requested symbol before it can discard anything past N -- fine at
+// the 900-bar-per-symbol depth this ran against for months, but once
+// deepBackfillRange widened to 15 years (~3700 bars/symbol, 2026-08-29) that
+// same query started reading ~4x more rows than it needed per symbol, and a
+// live production alert (Supabase CPU >80%) traced straight back to it:
+// EXPLAIN ANALYZE for just 3 old blue-chip symbols went from 5ms with this
+// LATERAL form to *4 full seconds* with the window-function form, scanning
+// 11,000+ rows to answer a "give me the latest 400" question. At the full
+// ~2500-symbol universe, called every 8s by engine.buildUniverseCandles,
+// that's what was driving the CPU alert.
+//
+// This form asks Postgres for each symbol's own trailing window directly:
+// per symbol, an index-only backward scan on idx_bar_symbol_interval_ts
+// (symbol, interval, ts) that stops after `limit` rows, via a Nested
+// Loop/LATERAL rather than one giant sort over the combined result -- cost
+// becomes O(symbols x limit) instead of O(symbols x rows-ever-stored), which
+// is the whole fix. No new index needed; the existing one already supports
+// an efficient backward scan per symbol, the old query just never asked for
+// one. Still exactly N rows per symbol, not N total across every symbol
+// combined, same correctness guarantee the window-function form existed for
+// (see git history for why a plain `IN (...) ORDER BY ts DESC LIMIT N` was
+// wrong to begin with).
 func LoadBarsForSymbols(symbols []string, interval string, limit int) (map[string][]models.MarketBar, error) {
 	out := make(map[string][]models.MarketBar, len(symbols))
 	if len(symbols) == 0 {
@@ -401,13 +422,15 @@ func LoadBarsForSymbols(symbols []string, interval string, limit int) (map[strin
 
 	var rows []models.MarketBar
 	err := db.Raw(`
-		SELECT id, symbol, interval, ts, open, high, low, close, volume, source, updated_at FROM (
-			SELECT *, ROW_NUMBER() OVER (PARTITION BY symbol ORDER BY ts DESC) AS rn
-			FROM market_bars
-			WHERE symbol IN (?) AND interval = ?
-		) ranked
-		WHERE rn <= ?
-		ORDER BY symbol, ts ASC
+		SELECT b.id, b.symbol, b.interval, b.ts, b.open, b.high, b.low, b.close, b.volume, b.source, b.updated_at
+		FROM unnest(?::text[]) AS s(symbol)
+		CROSS JOIN LATERAL (
+			SELECT * FROM market_bars mb
+			WHERE mb.symbol = s.symbol AND mb.interval = ?
+			ORDER BY mb.ts DESC
+			LIMIT ?
+		) b
+		ORDER BY b.symbol, b.ts ASC
 	`, symbols, interval, limit).Scan(&rows).Error
 	if err != nil {
 		return nil, err
