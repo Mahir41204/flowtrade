@@ -24,7 +24,54 @@ func Backfill() {
 	migratePlaintextKYC()
 	backfillEmailVerification()
 	backfillBeginnerFriendlyStrategies()
+	backfillFuturesCapableStrategies()
+	backfillInstrumentTypeDefaults()
 	backfillAdminScopes()
+}
+
+// futuresCapableEngineKeys is the curated set behind Strategy.SupportsFutures --
+// the liquid momentum / trend strategies from the engine.SymbolScoped allowlist
+// (a fixed-sleeve or fundamentals strategy has no meaning on single-stock
+// futures). Kept small on purpose for the admin-only first cut; an admin PATCH
+// can enable more. Verified against engine.StrategyRegistry at wiring time.
+var futuresCapableEngineKeys = []string{
+	"momentum_12_1",
+	"donchian_breakout",
+	"macd_crossover",
+	"triple_ma_alignment",
+	"volume_confirmed_breakout",
+	"atr_channel_breakout",
+}
+
+// backfillFuturesCapableStrategies flips SupportsFutures on for the curated
+// list. Idempotent, and an admin toggle-off stays off (same contract as
+// backfillBeginnerFriendlyStrategies).
+func backfillFuturesCapableStrategies() {
+	res := DB.Model(&models.Strategy{}).
+		Where("engine_key IN ? AND supports_futures = false", futuresCapableEngineKeys).
+		Update("supports_futures", true)
+	if res.Error != nil {
+		zap.L().Error("backfill: failed to flag futures-capable strategies", zap.Error(res.Error))
+		return
+	}
+	if res.RowsAffected > 0 {
+		zap.L().Info("backfill: flagged futures-capable strategies", zap.Int64("rows", res.RowsAffected))
+	}
+}
+
+// backfillInstrumentTypeDefaults is a belt-and-braces step for the new
+// instrument_type / lot_size columns on orders/trades/positions/automations.
+// Postgres 11+ back-populates a constant DEFAULT at ADD COLUMN time, so this is
+// usually a no-op -- kept to honour the project's "AutoMigrate never populates
+// a column" convention explicitly rather than relying on the PG version.
+func backfillInstrumentTypeDefaults() {
+	for _, tbl := range []string{"orders", "trades", "positions", "automations"} {
+		DB.Exec("UPDATE " + tbl + " SET instrument_type = 'equity' WHERE instrument_type IS NULL OR instrument_type = ''")
+	}
+	for _, tbl := range []string{"orders", "trades", "positions"} {
+		DB.Exec("UPDATE " + tbl + " SET lot_size = 1 WHERE lot_size IS NULL OR lot_size = 0")
+	}
+	DB.Exec("UPDATE backtest_runs SET instrument = 'equity' WHERE instrument IS NULL OR instrument = ''")
 }
 
 // beginnerFriendlyEngineKeys is the curated set behind Strategy.BeginnerFriendly

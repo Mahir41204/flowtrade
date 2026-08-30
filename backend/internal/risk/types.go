@@ -47,6 +47,12 @@ type EvalRequest struct {
 	// state doesn't vary per-symbol, so it isn't recomputed per signal.
 	Suspended     bool
 	SuspendReason string
+	// LotSizeOverride is for TESTS ONLY -- it lets a unit test drive the
+	// futures lot-rounding path without a catalogued symbol. Production code
+	// leaves it 0 and lotSizeFor resolves the real lot from
+	// marketdata.LotSizeFor(Signal.Symbol) (which returns 1 for equity, so
+	// the whole-share path is unchanged).
+	LotSizeOverride float64
 }
 
 // StageResult records one pipeline stage's outcome, in evaluation order --

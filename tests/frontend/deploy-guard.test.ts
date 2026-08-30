@@ -77,4 +77,14 @@ describe("isDeployDisabled", () => {
       }),
     ).toBe(false);
   });
+
+  it("is not disabled for a valid futures paper deploy", () => {
+    expect(isDeployDisabled({ ...baseOpts(), isFutures: true })).toBe(false);
+  });
+
+  it("is disabled for a futures deploy that somehow still has mode=live", () => {
+    // The mode-pin effect normally forces paper; this guards the frame
+    // before it runs.
+    expect(isDeployDisabled({ ...baseOpts(), isFutures: true, mode: "live" })).toBe(true);
+  });
 });

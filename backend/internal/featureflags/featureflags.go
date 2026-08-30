@@ -36,6 +36,13 @@ const (
 	// automatic admin exemption would make impossible to test as this
 	// account. See internal/billing's own package doc comment.
 	FlagPaidTrial = "phase2.paid_trial"
+	// FlagSingleStockFutures gates the customer-facing NSE single-stock
+	// futures surfaces (the deploy-page instrument toggle, the futures symbol
+	// list, "-FUT" charts). Admin bypasses it via requirePhase2Gate, so an
+	// operator sees the feature the moment it ships; everyone else waits for
+	// the flag to be flipped on. The admin-only backtest endpoint is gated by
+	// admin scope, not this flag.
+	FlagSingleStockFutures = "phase2.single_stock_futures"
 )
 
 // cacheTTL bounds how stale a read can be after an admin flips a flag

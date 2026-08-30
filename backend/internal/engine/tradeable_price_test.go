@@ -10,10 +10,10 @@ import (
 func TestTradeablePrice_RejectsNonPositivePrice(t *testing.T) {
 	now := istAt(2026, 8, 19, 10, 0)
 	ts := now
-	if tradeablePrice(0, PriceSourceStoredBar, &ts, now) {
+	if tradeablePrice(0, PriceSourceStoredBar, &ts, now, "RELIANCE") {
 		t.Error("price 0 must never be tradeable, whatever the source or bar age")
 	}
-	if tradeablePrice(-5, PriceSourceStoredBar, &ts, now) {
+	if tradeablePrice(-5, PriceSourceStoredBar, &ts, now, "RELIANCE") {
 		t.Error("a negative price must never be tradeable")
 	}
 }
@@ -21,14 +21,14 @@ func TestTradeablePrice_RejectsNonPositivePrice(t *testing.T) {
 func TestTradeablePrice_RejectsSyntheticSource(t *testing.T) {
 	now := istAt(2026, 8, 19, 10, 0)
 	ts := now
-	if tradeablePrice(100, PriceSourceSynthetic, &ts, now) {
+	if tradeablePrice(100, PriceSourceSynthetic, &ts, now, "RELIANCE") {
 		t.Error("a synthetic price must never be tradeable, even with a fresh timestamp")
 	}
 }
 
 func TestTradeablePrice_RejectsNilBarTS(t *testing.T) {
 	now := istAt(2026, 8, 19, 10, 0)
-	if tradeablePrice(100, PriceSourceStoredBar, nil, now) {
+	if tradeablePrice(100, PriceSourceStoredBar, nil, now, "RELIANCE") {
 		t.Error("a stored-bar price with no timestamp is an unverifiable age and must be refused, not trusted")
 	}
 }
@@ -36,7 +36,7 @@ func TestTradeablePrice_RejectsNilBarTS(t *testing.T) {
 func TestTradeablePrice_RejectsFutureBar(t *testing.T) {
 	now := istAt(2026, 8, 19, 10, 0)
 	future := now.Add(time.Hour)
-	if tradeablePrice(100, PriceSourceStoredBar, &future, now) {
+	if tradeablePrice(100, PriceSourceStoredBar, &future, now, "RELIANCE") {
 		t.Error("a bar timestamped after `now` must be refused (negative age is not a valid freshness signal)")
 	}
 }
@@ -54,7 +54,7 @@ func TestTradeablePrice_TodaysBarAlwaysPasses(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			if !tradeablePrice(100, PriceSourceStoredBar, &c.bar, c.now) {
+			if !tradeablePrice(100, PriceSourceStoredBar, &c.bar, c.now, "RELIANCE") {
 				t.Errorf("a bar dated today should always be tradeable regardless of intraday age (now=%v bar=%v)", c.now, c.bar)
 			}
 		})
@@ -66,7 +66,7 @@ func TestTradeablePrice_PriorDayBarWithinGraceWindowPasses(t *testing.T) {
 	// today's own first bar has not necessarily landed yet.
 	yesterday := istAt(2026, 8, 18, 15, 30)
 	now := istAt(2026, 8, 19, 9, 20)
-	if !tradeablePrice(100, PriceSourceStoredBar, &yesterday, now) {
+	if !tradeablePrice(100, PriceSourceStoredBar, &yesterday, now, "RELIANCE") {
 		t.Error("yesterday's real close should be accepted in the first minutes of today's session, before today's own bar could plausibly exist")
 	}
 }
@@ -77,7 +77,7 @@ func TestTradeablePrice_PriorDayBarPastGraceWindowFails(t *testing.T) {
 	// time to produce at least one bar for today if it's actually healthy.
 	yesterday := istAt(2026, 8, 18, 15, 30)
 	now := istAt(2026, 8, 19, 10, 30)
-	if tradeablePrice(100, PriceSourceStoredBar, &yesterday, now) {
+	if tradeablePrice(100, PriceSourceStoredBar, &yesterday, now, "RELIANCE") {
 		t.Error("a prior-day bar should be refused once the grace window has passed -- this is the actual FT-05 regression this check exists for")
 	}
 }
@@ -90,7 +90,7 @@ func TestTradeablePrice_StaleBarBeyondMaxAgeFailsEvenWithinGraceWindow(t *testin
 	// passing every single morning forever.
 	stale := istAt(2026, 8, 13, 15, 30) // the previous Thursday
 	now := istAt(2026, 8, 19, 9, 20)
-	if tradeablePrice(100, PriceSourceStoredBar, &stale, now) {
+	if tradeablePrice(100, PriceSourceStoredBar, &stale, now, "RELIANCE") {
 		t.Error("a bar older than maxStaleBarAge must be refused regardless of time-of-day -- the grace window bounds WHEN a prior-day bar is accepted, not HOW OLD one may be")
 	}
 }
@@ -98,7 +98,7 @@ func TestTradeablePrice_StaleBarBeyondMaxAgeFailsEvenWithinGraceWindow(t *testin
 func TestTradeablePrice_BarJustUnderMaxAgePassesWithinGrace(t *testing.T) {
 	justUnderMax := istAt(2026, 8, 19, 9, 20).Add(-maxStaleBarAge + time.Hour)
 	now := istAt(2026, 8, 19, 9, 20)
-	if !tradeablePrice(100, PriceSourceStoredBar, &justUnderMax, now) {
+	if !tradeablePrice(100, PriceSourceStoredBar, &justUnderMax, now, "RELIANCE") {
 		t.Error("a bar just inside maxStaleBarAge, within the grace window, should still be accepted")
 	}
 }
@@ -106,7 +106,7 @@ func TestTradeablePrice_BarJustUnderMaxAgePassesWithinGrace(t *testing.T) {
 func TestTradeablePrice_BarJustOverMaxAgeFails(t *testing.T) {
 	justOverMax := istAt(2026, 8, 19, 9, 20).Add(-maxStaleBarAge - time.Hour)
 	now := istAt(2026, 8, 19, 9, 20)
-	if tradeablePrice(100, PriceSourceStoredBar, &justOverMax, now) {
+	if tradeablePrice(100, PriceSourceStoredBar, &justOverMax, now, "RELIANCE") {
 		t.Error("a bar just past maxStaleBarAge should be refused even though it falls within the grace window's time-of-day")
 	}
 }

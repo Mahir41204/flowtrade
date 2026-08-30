@@ -7,8 +7,10 @@ import (
 	"flowtrade/internal/audit"
 	"flowtrade/internal/billing"
 	"flowtrade/internal/broker"
+	"flowtrade/internal/config"
 	"flowtrade/internal/database"
 	"flowtrade/internal/engine"
+	"flowtrade/internal/featureflags"
 	"flowtrade/internal/ledger"
 	"flowtrade/internal/livemarket"
 	"flowtrade/internal/marketdata"
@@ -65,6 +67,11 @@ type CreateAutomationRequest struct {
 	Timeframe string `json:"timeframe"`
 	// CustomTimeframeDays is only read when Timeframe == "custom".
 	CustomTimeframeDays int `json:"custom_timeframe_days"`
+	// InstrumentType is "equity" (default; every automation before this
+	// existed) or "futures" -- the latter ranks over the continuous "-FUT"
+	// universe, sizes in whole exchange lots, and is paper-only + feature-
+	// flag gated in this stage.
+	InstrumentType string `json:"instrument_type"`
 }
 
 // validAutomationModes mirrors the two modes engine.go's tick()/live.go's
@@ -82,6 +89,116 @@ type CreateAutomationRequest struct {
 // purely as an extra probationary rung between paper and live -- gating
 // nothing paper itself couldn't gate.
 var validAutomationModes = map[string]bool{"paper": true, "live": true}
+
+// resolveInstrumentType normalises + validates a deploy/edit request's
+// instrument_type against the strategy and mode. Returns the resolved type
+// ("equity" or "futures") and false (having already written the HTTP error) on
+// any problem. Shared by Create and UpdateConfig so the futures gate can't
+// drift between them.
+//
+// Futures rules for this stage: flag-gated (admin bypasses via
+// requirePhase2Gate), paper-only, and only for a strategy an admin has marked
+// SupportsFutures that also ranks over a stock pool.
+func resolveInstrumentType(c *gin.Context, raw, mode string, strategy models.Strategy) (string, bool) {
+	instrument := raw
+	if instrument == "" {
+		instrument = "equity"
+	}
+	if instrument != "equity" && instrument != "futures" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": `instrument_type must be "equity" or "futures"`})
+		return "", false
+	}
+	if instrument == "futures" {
+		if requirePhase2Gate(c, featureflags.FlagSingleStockFutures) {
+			return "", false
+		}
+		if mode != "paper" {
+			c.JSON(http.StatusUnprocessableEntity, gin.H{
+				"error": "futures automations are limited to paper mode for now -- live single-stock futures trading isn't enabled yet"})
+			return "", false
+		}
+		if !strategy.FuturesCapable() {
+			c.JSON(http.StatusUnprocessableEntity, gin.H{
+				"error": fmt.Sprintf("%s is not enabled for single-stock futures", strategy.Name)})
+			return "", false
+		}
+		if !engine.SymbolScoped(strategy.EngineKey) {
+			c.JSON(http.StatusUnprocessableEntity, gin.H{
+				"error": fmt.Sprintf("%s trades a fixed set of instruments rather than ranking over a stock pool, so it can't be run on single-stock futures", strategy.Name)})
+			return "", false
+		}
+	}
+	return instrument, true
+}
+
+// cleanInstrumentPool validates a custom symbol list for the given instrument
+// type: against marketdata.SymbolMap for equity, or marketdata.FUTSymbolMap
+// (accepting either the "-FUT" ticker or the bare underlying) for futures.
+// Returns the cleaned, JSON-encoded list, or false (error already written).
+func cleanInstrumentPool(c *gin.Context, raw []string, instrument string) (string, bool) {
+	if len(raw) == 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "choose at least one stock, or use a different pool option"})
+		return "", false
+	}
+	seen := make(map[string]bool, len(raw))
+	cleaned := make([]string, 0, len(raw))
+	for _, r := range raw {
+		sym := strings.ToUpper(strings.TrimSpace(r))
+		if sym == "" {
+			continue
+		}
+		if instrument == "futures" {
+			if !marketdata.IsFuturesSymbol(sym) {
+				if ft, ok := marketdata.FuturesTickerFor(sym); ok {
+					sym = ft
+				} else {
+					c.JSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf("no single-stock future for %q", r)})
+					return "", false
+				}
+			}
+		} else if _, ok := marketdata.SymbolMap[sym]; !ok {
+			c.JSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf("unknown symbol %q", sym)})
+			return "", false
+		}
+		if seen[sym] {
+			continue
+		}
+		seen[sym] = true
+		cleaned = append(cleaned, sym)
+	}
+	if len(cleaned) == 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "symbols list is empty after validation"})
+		return "", false
+	}
+	encoded, err := json.Marshal(cleaned)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to encode symbols"})
+		return "", false
+	}
+	return string(encoded), true
+}
+
+// defaultFuturesMinCapital is the fallback floor when config wasn't loaded
+// with FUTURES_MIN_CAPITAL (LoadConfig defaults it to this same value). Mirrors
+// the frontend's FUTURES_MIN_CAPITAL hint.
+const defaultFuturesMinCapital = 300000.0
+
+// futuresAwareMinCapital raises a strategy's ordinary MinCapital to the futures
+// floor for a futures deploy (one lot is often Rs.3-20 lakh).
+func futuresAwareMinCapital(strategy models.Strategy, instrument string) float64 {
+	minCap := strategy.MinCapital
+	if instrument != "futures" {
+		return minCap
+	}
+	floor := config.AppConfig.FuturesMinCapital
+	if floor <= 0 {
+		floor = defaultFuturesMinCapital
+	}
+	if floor > minCap {
+		return floor
+	}
+	return minCap
+}
 
 // shadowModeMinDays is the probation period a (user, strategy) pair must
 // spend in paper mode before that user can deploy the same strategy live.
@@ -197,6 +314,11 @@ func (h *AutomationHandler) Create(c *gin.Context) {
 		return
 	}
 
+	instrumentType, ok := resolveInstrumentType(c, req.InstrumentType, req.Mode, strategy)
+	if !ok {
+		return
+	}
+
 	symbolsJSON := "[]"
 	if universeMode == engine.UniverseModeCustom {
 		if !engine.SymbolScoped(strategy.EngineKey) {
@@ -205,34 +327,11 @@ func (h *AutomationHandler) Create(c *gin.Context) {
 			})
 			return
 		}
-		if len(req.Symbols) == 0 {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "choose at least one stock, or use a different pool option"})
+		cleaned, ok := cleanInstrumentPool(c, req.Symbols, instrumentType)
+		if !ok {
 			return
 		}
-		seen := make(map[string]bool, len(req.Symbols))
-		cleaned := make([]string, 0, len(req.Symbols))
-		for _, raw := range req.Symbols {
-			sym := strings.ToUpper(strings.TrimSpace(raw))
-			if sym == "" || seen[sym] {
-				continue
-			}
-			if _, ok := marketdata.SymbolMap[sym]; !ok {
-				c.JSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf("unknown symbol %q", sym)})
-				return
-			}
-			seen[sym] = true
-			cleaned = append(cleaned, sym)
-		}
-		if len(cleaned) == 0 {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "symbols list is empty after validation"})
-			return
-		}
-		encoded, err := json.Marshal(cleaned)
-		if err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to encode symbols"})
-			return
-		}
-		symbolsJSON = string(encoded)
+		symbolsJSON = cleaned
 	}
 
 	// Strategies whose INPUTS are generated cannot leave paper mode.
@@ -330,9 +429,9 @@ func (h *AutomationHandler) Create(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "capital must be greater than zero"})
 		return
 	}
-	if req.Capital < strategy.MinCapital {
+	if minCap := futuresAwareMinCapital(strategy, instrumentType); req.Capital < minCap {
 		c.JSON(http.StatusUnprocessableEntity, gin.H{
-			"error": fmt.Sprintf("%s requires at least Rs.%.0f -- got Rs.%.0f", strategy.Name, strategy.MinCapital, req.Capital),
+			"error": fmt.Sprintf("%s requires at least Rs.%.0f -- got Rs.%.0f", strategy.Name, minCap, req.Capital),
 		})
 		return
 	}
@@ -418,6 +517,7 @@ func (h *AutomationHandler) Create(c *gin.Context) {
 		UniverseMode:        universeMode,
 		Timeframe:           req.Timeframe,
 		CustomTimeframeDays: req.CustomTimeframeDays,
+		InstrumentType:      instrumentType,
 	}
 
 	if auto.RiskConfig == "" {
@@ -968,6 +1068,22 @@ type UpdateAutomationConfigRequest struct {
 	Symbols             []string `json:"symbols"`
 	Timeframe           string   `json:"timeframe"`
 	CustomTimeframeDays int      `json:"custom_timeframe_days"`
+	// InstrumentType may be sent for completeness but cannot be CHANGED once
+	// the automation has traded -- see UpdateConfig. Omitted keeps the
+	// automation's existing instrument type.
+	InstrumentType string `json:"instrument_type"`
+}
+
+// automationHasTraded reports whether an automation has any order or trade
+// attributed to it -- used to freeze its instrument type after first activity.
+func automationHasTraded(automationID uuid.UUID) bool {
+	var n int64
+	database.DB.Model(&models.Order{}).Where("automation_id = ?", automationID).Limit(1).Count(&n)
+	if n > 0 {
+		return true
+	}
+	database.DB.Model(&models.Trade{}).Where("automation_id = ?", automationID).Limit(1).Count(&n)
+	return n > 0
 }
 
 // UpdateConfig lets a user change every field they chose at deploy time --
@@ -1029,6 +1145,32 @@ func (h *AutomationHandler) UpdateConfig(c *gin.Context) {
 		return
 	}
 
+	// Instrument type: keep the automation's existing type unless the request
+	// explicitly names a (valid, allowed) one; refuse a CHANGE once it has
+	// traded, since orders/positions already carry the old type.
+	instrumentType := auto.InstrumentType
+	if instrumentType == "" {
+		instrumentType = "equity"
+	}
+	if req.InstrumentType != "" {
+		resolved, ok := resolveInstrumentType(c, req.InstrumentType, req.Mode, auto.Strategy)
+		if !ok {
+			return
+		}
+		if resolved != instrumentType && automationHasTraded(auto.ID) {
+			c.JSON(http.StatusUnprocessableEntity, gin.H{
+				"error": "this automation has already traded, so its instrument type can't be changed"})
+			return
+		}
+		instrumentType = resolved
+	} else if instrumentType == "futures" {
+		// Re-check the futures gates on every edit even when the field is
+		// omitted (mirrors how UsesSimulatedData is re-checked below).
+		if _, ok := resolveInstrumentType(c, "futures", req.Mode, auto.Strategy); !ok {
+			return
+		}
+	}
+
 	symbolsJSON := "[]"
 	if universeMode == engine.UniverseModeCustom {
 		if !engine.SymbolScoped(auto.Strategy.EngineKey) {
@@ -1037,34 +1179,11 @@ func (h *AutomationHandler) UpdateConfig(c *gin.Context) {
 			})
 			return
 		}
-		if len(req.Symbols) == 0 {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "choose at least one stock, or use a different pool option"})
+		cleaned, ok := cleanInstrumentPool(c, req.Symbols, instrumentType)
+		if !ok {
 			return
 		}
-		seen := make(map[string]bool, len(req.Symbols))
-		cleaned := make([]string, 0, len(req.Symbols))
-		for _, raw := range req.Symbols {
-			sym := strings.ToUpper(strings.TrimSpace(raw))
-			if sym == "" || seen[sym] {
-				continue
-			}
-			if _, ok := marketdata.SymbolMap[sym]; !ok {
-				c.JSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf("unknown symbol %q", sym)})
-				return
-			}
-			seen[sym] = true
-			cleaned = append(cleaned, sym)
-		}
-		if len(cleaned) == 0 {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "symbols list is empty after validation"})
-			return
-		}
-		encoded, err := json.Marshal(cleaned)
-		if err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to encode symbols"})
-			return
-		}
-		symbolsJSON = string(encoded)
+		symbolsJSON = cleaned
 	}
 
 	if auto.Strategy.UsesSimulatedData() && req.Mode != "paper" {
@@ -1134,9 +1253,9 @@ func (h *AutomationHandler) UpdateConfig(c *gin.Context) {
 		}
 	}
 
-	if req.Capital < auto.Strategy.MinCapital {
+	if minCap := futuresAwareMinCapital(auto.Strategy, instrumentType); req.Capital < minCap {
 		c.JSON(http.StatusUnprocessableEntity, gin.H{
-			"error": fmt.Sprintf("%s requires at least Rs.%.0f", auto.Strategy.Name, auto.Strategy.MinCapital),
+			"error": fmt.Sprintf("%s requires at least Rs.%.0f", auto.Strategy.Name, minCap),
 		})
 		return
 	}
@@ -1193,11 +1312,13 @@ func (h *AutomationHandler) UpdateConfig(c *gin.Context) {
 		"mode": auto.Mode, "broker_connection_id": auto.BrokerConnectionID, "capital": auto.Capital,
 		"risk_config": auto.RiskConfig, "universe_mode": auto.UniverseMode, "symbols": auto.Symbols,
 		"timeframe": auto.Timeframe, "custom_timeframe_days": auto.CustomTimeframeDays,
+		"instrument_type": auto.InstrumentType,
 	}
 	updates := map[string]any{
 		"mode": req.Mode, "broker_connection_id": brokerConnID, "capital": req.Capital,
 		"risk_config": riskConfig, "universe_mode": universeMode, "symbols": symbolsJSON,
 		"timeframe": req.Timeframe, "custom_timeframe_days": req.CustomTimeframeDays,
+		"instrument_type": instrumentType,
 	}
 	if err := database.DB.Model(&models.Automation{}).Where("id = ?", auto.ID).Updates(updates).Error; err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to update automation"})
@@ -1206,6 +1327,7 @@ func (h *AutomationHandler) UpdateConfig(c *gin.Context) {
 	auto.Mode, auto.BrokerConnectionID, auto.Capital = req.Mode, brokerConnID, req.Capital
 	auto.RiskConfig, auto.UniverseMode, auto.Symbols = riskConfig, universeMode, symbolsJSON
 	auto.Timeframe, auto.CustomTimeframeDays = req.Timeframe, req.CustomTimeframeDays
+	auto.InstrumentType = instrumentType
 
 	audit.Record(c, audit.Entry{
 		Action: audit.ActionAutomationConfig, TargetType: "automation", TargetID: auto.ID.String(),
@@ -1455,10 +1577,15 @@ func (h *AutomationHandler) Sell(c *gin.Context) {
 	if !bindJSON(c, &req) {
 		return
 	}
-	if req.Qty != risk.RoundBuyQty(req.Qty) {
-		c.JSON(http.StatusBadRequest, gin.H{
-			"error": fmt.Sprintf("Quantity must be a whole number of shares -- NSE cash equity cannot trade %.4f units", req.Qty),
-		})
+	// Whole shares (equity) / whole lots (futures). marketdata.LotSizeFor is 1
+	// for cash equity, so this is unchanged for every existing automation.
+	sellLot := marketdata.LotSizeFor(req.Symbol)
+	if req.Qty != risk.RoundToLot(req.Qty, sellLot) {
+		msg := fmt.Sprintf("Quantity must be a whole number of shares -- NSE cash equity cannot trade %.4f units", req.Qty)
+		if sellLot > 1 {
+			msg = fmt.Sprintf("Quantity must be a whole multiple of the %.0f-unit lot size (you asked for %.4f)", sellLot, req.Qty)
+		}
+		c.JSON(http.StatusBadRequest, gin.H{"error": msg})
 		return
 	}
 

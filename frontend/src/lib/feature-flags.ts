@@ -10,3 +10,4 @@ export const FLAG_AI_RECOMMENDATIONS = "phase2.ai_recommendations";
 export const FLAG_COMMUNITY_STRATEGIES = "phase2.community_strategies";
 export const FLAG_IDENTITY_VERIFICATION = "phase2.identity_verification";
 export const FLAG_PAID_TRIAL = "phase2.paid_trial";
+export const FLAG_SINGLE_STOCK_FUTURES = "phase2.single_stock_futures";

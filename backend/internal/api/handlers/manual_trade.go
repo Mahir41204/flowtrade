@@ -161,14 +161,18 @@ func (h *ManualTradeHandler) Place(c *gin.Context) {
 		return
 	}
 
-	// NSE cash equity trades in whole shares. Rejected here rather than
-	// silently floored, because a manual order's quantity is the user's own
-	// explicit instruction -- quietly changing it would place a different
-	// order than the one they submitted.
-	if req.Qty != risk.RoundBuyQty(req.Qty) {
-		c.JSON(http.StatusBadRequest, gin.H{
-			"error": fmt.Sprintf("Quantity must be a whole number of shares -- NSE cash equity cannot trade %.4f units", req.Qty),
-		})
+	// NSE cash equity trades in whole shares; single-stock futures in whole
+	// lots. Rejected here rather than silently floored, because a manual
+	// order's quantity is the user's own explicit instruction -- quietly
+	// changing it would place a different order than the one they submitted.
+	// marketdata.LotSizeFor is 1 for cash equity, so this is unchanged there.
+	lotSize := marketdata.LotSizeFor(req.Symbol)
+	if req.Qty != risk.RoundToLot(req.Qty, lotSize) {
+		msg := fmt.Sprintf("Quantity must be a whole number of shares -- NSE cash equity cannot trade %.4f units", req.Qty)
+		if lotSize > 1 {
+			msg = fmt.Sprintf("Quantity must be a whole multiple of the %.0f-unit lot size (you asked for %.4f)", lotSize, req.Qty)
+		}
+		c.JSON(http.StatusBadRequest, gin.H{"error": msg})
 		return
 	}
 

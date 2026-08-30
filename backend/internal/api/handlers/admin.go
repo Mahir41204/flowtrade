@@ -10,6 +10,7 @@ import (
 	"flowtrade/internal/broker"
 	"flowtrade/internal/config"
 	"flowtrade/internal/database"
+	"flowtrade/internal/engine"
 	"flowtrade/internal/featureflags"
 	"flowtrade/internal/kyc/cashfree"
 	"flowtrade/internal/kyc/persona"
@@ -1066,6 +1067,55 @@ func (h *AdminHandler) UpdateMinCapital(c *gin.Context) {
 		Summary: fmt.Sprintf("%s: minimum capital Rs.%.0f -> Rs.%.0f", strategy.Name, previous, req.MinCapital),
 		Before:  map[string]any{"min_capital": previous},
 		After:   map[string]any{"min_capital": req.MinCapital},
+	})
+
+	c.JSON(http.StatusOK, strategy)
+}
+
+// UpdateFuturesCapableRequest toggles Strategy.SupportsFutures.
+type UpdateFuturesCapableRequest struct {
+	Enabled bool `json:"enabled"`
+}
+
+// UpdateFuturesCapable marks a strategy eligible (or not) to run on NSE
+// single-stock futures. Refuses to enable a strategy that isn't
+// engine.SymbolScoped -- a fixed-sleeve or reference-series strategy has no
+// meaning on single-stock futures. platform_admin scope + audited, same tier
+// as UpdateMinCapital.
+func (h *AdminHandler) UpdateFuturesCapable(c *gin.Context) {
+	id := c.Param("id")
+	var req UpdateFuturesCapableRequest
+	if !bindJSON(c, &req) {
+		return
+	}
+
+	var strategy models.Strategy
+	if err := database.DB.Where("id = ?", id).First(&strategy).Error; err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "strategy not found"})
+		return
+	}
+	if req.Enabled && !engine.SymbolScoped(strategy.EngineKey) {
+		c.JSON(http.StatusUnprocessableEntity, gin.H{
+			"error": strategy.Name + " does not rank over a stock pool, so it cannot be run on single-stock futures."})
+		return
+	}
+
+	previous := strategy.SupportsFutures
+	if previous == req.Enabled {
+		c.JSON(http.StatusOK, strategy)
+		return
+	}
+	if err := database.DB.Model(&strategy).Update("supports_futures", req.Enabled).Error; err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to update futures capability"})
+		return
+	}
+	strategy.SupportsFutures = req.Enabled
+
+	audit.Record(c, audit.Entry{
+		Action: audit.ActionAdminFuturesCapable, TargetType: "strategy", TargetID: strategy.ID.String(),
+		Summary: fmt.Sprintf("%s: futures-capable %v -> %v", strategy.Name, previous, req.Enabled),
+		Before:  map[string]any{"supports_futures": previous},
+		After:   map[string]any{"supports_futures": req.Enabled},
 	})
 
 	c.JSON(http.StatusOK, strategy)

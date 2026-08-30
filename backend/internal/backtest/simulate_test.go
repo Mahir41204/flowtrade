@@ -65,7 +65,7 @@ func TestSimulateOpensAndTracksAPosition(t *testing.T) {
 		// unchanged and equity is marked to the new close.
 	})
 
-	result := simulate(strat, nil, nil, fullCandles, days, 0, 3, 10000, tradingDaysPerYear)
+	result := simulate(strat, nil, nil, fullCandles, days, 0, 3, 10000, tradingDaysPerYear, nil)
 
 	if result.TotalTrades != 1 {
 		t.Fatalf("TotalTrades = %d, want 1 (a single opening buy)", result.TotalTrades)
@@ -102,7 +102,7 @@ func TestSimulateSellsBeforeBuysInTheSameTick(t *testing.T) {
 		1: {{Symbol: "A", TargetWeight: 0}, {Symbol: "B", TargetWeight: 1.0}},
 	})
 
-	result := simulate(strat, nil, nil, fullCandles, days, 0, 2, 10000, tradingDaysPerYear)
+	result := simulate(strat, nil, nil, fullCandles, days, 0, 2, 10000, tradingDaysPerYear, nil)
 
 	// Two trades on day 0 (the opening buy) + two on day 1 (sell A, buy B).
 	if result.TotalTrades != 3 {
@@ -128,7 +128,7 @@ func TestSimulateClosesAPositionAndRecordsPnL(t *testing.T) {
 		1: {{Symbol: "TESTCO", TargetWeight: 0}}, // sell everything
 	})
 
-	result := simulate(strat, nil, nil, fullCandles, days, 0, 2, 10000, tradingDaysPerYear)
+	result := simulate(strat, nil, nil, fullCandles, days, 0, 2, 10000, tradingDaysPerYear, nil)
 
 	if result.TotalTrades != 2 {
 		t.Fatalf("TotalTrades = %d, want 2 (open, close)", result.TotalTrades)
@@ -155,7 +155,7 @@ func TestSimulateSkipsARebalanceBelowMinNotional(t *testing.T) {
 		0: {{Symbol: "TESTCO", TargetWeight: 0.00001}}, // a few cents of notional on 10000 capital
 	})
 
-	result := simulate(strat, nil, nil, fullCandles, days, 0, 1, 10000, tradingDaysPerYear)
+	result := simulate(strat, nil, nil, fullCandles, days, 0, 1, 10000, tradingDaysPerYear, nil)
 
 	if result.TotalTrades != 0 {
 		t.Errorf("TotalTrades = %d, want 0 -- a sub-minNotional target should be skipped, not traded", result.TotalTrades)
@@ -209,7 +209,7 @@ func TestSimulateGatesOnRebalanceInterval(t *testing.T) {
 		}
 	}
 
-	result := simulate(strat, nil, nil, fullCandles, days, 0, 9, 10000, tradingDaysPerYear)
+	result := simulate(strat, nil, nil, fullCandles, days, 0, 9, 10000, tradingDaysPerYear, nil)
 
 	var switchDay time.Time
 	for _, tr := range result.Trades {
@@ -356,7 +356,7 @@ func TestSimulateWindowSeesFullHistoryBeforeItsOwnStart(t *testing.T) {
 	// the only way it can correctly see 3 bars (days 0,1,2) on its first
 	// tick is via the pre-startIdx cursor seed, since the day-by-day cursor
 	// advance inside the loop only runs from startIdx onward.
-	simulate(strat, nil, nil, fullCandles, days, 2, 4, 10000, tradingDaysPerYear)
+	simulate(strat, nil, nil, fullCandles, days, 2, 4, 10000, tradingDaysPerYear, nil)
 
 	if !seen {
 		t.Fatal("strategy was never invoked")

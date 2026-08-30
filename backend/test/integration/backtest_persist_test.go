@@ -39,7 +39,7 @@ func TestRunAndPersistUpdatesMarketplaceOnlyWhenTold(t *testing.T) {
 
 	// --- Personal/narrowed run: must NOT touch the shared Stats ---
 	userID := uuid.New()
-	run, _, err := backtest.RunAndPersist(strategy, userID, "user", nil, false)
+	run, _, err := backtest.RunAndPersist(strategy, userID, "user", nil, false, "equity")
 	if err != nil {
 		t.Fatalf("RunAndPersist (personal): unexpected error: %v", err)
 	}
@@ -57,7 +57,7 @@ func TestRunAndPersistUpdatesMarketplaceOnlyWhenTold(t *testing.T) {
 	}
 
 	// --- Canonical/scheduled run: MUST update the shared Stats ---
-	run2, _, err := backtest.RunAndPersist(strategy, uuid.Nil, "scheduled", nil, true)
+	run2, _, err := backtest.RunAndPersist(strategy, uuid.Nil, "scheduled", nil, true, "equity")
 	if err != nil {
 		t.Fatalf("RunAndPersist (canonical): unexpected error: %v", err)
 	}
@@ -103,7 +103,7 @@ func TestRunAndPersistRefusesUnsupportedStrategy(t *testing.T) {
 		t.Fatalf("failed to seed strategy: %v", err)
 	}
 
-	run, _, err := backtest.RunAndPersist(strategy, uuid.Nil, "scheduled", nil, true)
+	run, _, err := backtest.RunAndPersist(strategy, uuid.Nil, "scheduled", nil, true, "equity")
 	if err == nil {
 		t.Fatal("expected an error for a BacktestUnsupported engine key, got nil")
 	}

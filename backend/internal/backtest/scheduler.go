@@ -157,7 +157,7 @@ func (s *Scheduler) sweep(triggeredBy string, alwaysNotify bool) {
 			skipped++
 			continue
 		}
-		if _, _, err := RunAndPersist(strat, uuid.Nil, triggeredBy, nil, true); err != nil {
+		if _, _, err := RunAndPersist(strat, uuid.Nil, triggeredBy, nil, true, "equity"); err != nil {
 			failed++
 			s.logger.Warn("backtest scheduler: run failed",
 				zap.String("strategy_id", strat.ID.String()), zap.String("engine_key", strat.EngineKey), zap.Error(err))

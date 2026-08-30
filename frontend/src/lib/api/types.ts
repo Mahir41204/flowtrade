@@ -246,6 +246,12 @@ export interface Position {
   symbol: string;
   qty: number;
   avg_cost: number;
+  /** "equity" (default) or "futures". qty is in UNITS either way; for a
+   * future, lot_size units make one exchange lot. */
+  instrument_type?: "equity" | "futures";
+  lot_size?: number;
+  /** The cash-equity ticker a "-FUT" position tracks. Empty for equity. */
+  underlying_symbol?: string;
   updated_at: string;
 }
 
@@ -390,6 +396,10 @@ export interface Strategy {
    * anything. Fixed-sleeve strategies (Permanent Portfolio, Dual Momentum
    * GEM, ...) are false. See engine.SymbolScoped. */
   symbol_scoped?: boolean;
+  /** Only present on GetById -- whether an admin has enabled this strategy
+   * for NSE single-stock futures. Always false unless symbol_scoped is true.
+   * See models.Strategy.SupportsFutures. */
+  supports_futures?: boolean;
   /** Only present on GetPublic (the marketplace listing) -- how many users
    * currently have this strategy favorited. There's no separate like/rating
    * table: a favorite already IS one user's "I like this strategy", so the
@@ -455,6 +465,9 @@ export interface Automation {
   timeframe: string;
   /** Only meaningful when timeframe is "custom" -- bucket size in trading days. */
   custom_timeframe_days: number;
+  /** "equity" (default) or "futures" -- a futures automation ranks over the
+   * continuous NSE single-stock-futures universe and is paper-only for now. */
+  instrument_type: "equity" | "futures";
   strategies: Strategy;
 }
 
@@ -664,6 +677,16 @@ export interface SymbolMeta {
   ticker: string;
   name: string;
   sector: string;
+}
+
+/** GET /api/market/futures-symbols -- one catalogued NSE single-stock future
+ * (continuous "-FUT" ticker) with its exchange lot size and underlying. */
+export interface FuturesSymbolMeta {
+  ticker: string;
+  name: string;
+  sector: string;
+  underlying: string;
+  lot_size: number;
 }
 
 /** GET /api/portfolios/live -- real positions/cash aggregated fresh across

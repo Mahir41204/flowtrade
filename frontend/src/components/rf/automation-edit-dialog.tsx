@@ -88,17 +88,29 @@ export function AutomationEditDialog({
     enabled: !!user,
   });
   const symbolScoped = strategy?.symbol_scoped ?? false;
+  // Instrument type is fixed once an automation has traded (the server
+  // rejects a change), so it's read-only here -- but it still decides which
+  // catalog the custom-pool picker reads from.
+  const isFutures = automation.instrument_type === "futures";
   const { data: watchlist } = useQuery({
     queryKey: ["watchlist", user?.id],
     queryFn: () => watchlistApi.list(),
     enabled: !!user && symbolScoped,
   });
-  const { data: symbolMeta } = useQuery({
+  const { data: equitySymbolMeta } = useQuery({
     queryKey: ["market-symbols"],
     queryFn: () => marketApi.symbols(),
-    enabled: !!user && symbolScoped,
+    enabled: !!user && symbolScoped && !isFutures,
     staleTime: 60 * 60_000,
   });
+  const { data: futuresSymbolMeta } = useQuery({
+    queryKey: ["market-futures-symbols"],
+    queryFn: () => marketApi.futuresSymbols(),
+    enabled: !!user && symbolScoped && isFutures,
+    staleTime: 60 * 60_000,
+  });
+  const symbolMeta = (isFutures ? futuresSymbolMeta : equitySymbolMeta) as
+    Array<{ ticker: string; name: string; sector: string }> | undefined;
   const symbolMatches =
     symbolSearch.trim().length > 0
       ? (symbolMeta ?? [])
@@ -155,7 +167,7 @@ export function AutomationEditDialog({
     setSaving(true);
     try {
       await automationsApi.updateConfig(automation.id, {
-        mode,
+        mode: isFutures ? "paper" : mode,
         broker_connection_id: mode === "live" ? brokerId || null : null,
         capital,
         risk_config: { max_daily_loss_pct: dailyLoss, max_position_pct: posSize },
@@ -163,6 +175,7 @@ export function AutomationEditDialog({
         symbols: symbolScoped && poolChoice === "custom" ? customSymbols : undefined,
         timeframe,
         custom_timeframe_days: timeframe === "custom" ? customDays : undefined,
+        instrument_type: automation.instrument_type,
       });
       qc.invalidateQueries();
       toast.success("Configuration updated");
@@ -177,10 +190,18 @@ export function AutomationEditDialog({
   return (
     <div className="fixed inset-0 z-50 grid place-items-center bg-black/60 p-4">
       <div className="max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-xl border border-border bg-card p-6">
-        <h2 className="text-lg font-medium">Edit {automation.strategies?.name}</h2>
+        <h2 className="text-lg font-medium">
+          Edit {automation.strategies?.name}
+          {isFutures && (
+            <span className="ml-2 rounded bg-amber-500/15 px-1.5 py-0.5 align-middle text-[11px] font-medium text-amber-600">
+              FUTURES
+            </span>
+          )}
+        </h2>
         <p className="mt-1 text-sm text-muted-foreground">
           Everything chosen when this automation was deployed -- changes apply from its next
           evaluation, no redeploy needed.
+          {isFutures && " Instrument type is fixed once an automation has traded."}
         </p>
 
         <div className="mt-5 space-y-5">

@@ -30,6 +30,59 @@ import "math"
 // arithmetically 3.0 but computed as 2.9999999996 floors to 3, not 2.
 const qtyEpsilon = 1e-9
 
+// RoundToLot floors qty to a whole multiple of lotSize.
+//
+// This is the futures generalisation of RoundBuyQty: NSE cash equity trades in
+// whole shares (lot size 1), NSE single-stock futures trade in exchange-set
+// lots (per-stock, revised roughly quarterly -- see marketdata.LotSizeFor).
+// Quantities in this engine are always in UNITS (lots x lotSize), so a "1 lot"
+// RELIANCE-FUT order with lot size 500 is qty 500; the constraint futures add
+// is only that qty must be a whole multiple of lotSize.
+//
+// lotSize <= 1 reproduces RoundBuyQty exactly, so every existing whole-share
+// caller keeps its behaviour by passing a lot size that resolves to 1.
+func RoundToLot(qty, lotSize float64) float64 {
+	if qty <= 0 {
+		return 0
+	}
+	if lotSize <= 1 {
+		return math.Floor(qty + qtyEpsilon)
+	}
+	lots := math.Floor(qty/lotSize + qtyEpsilon)
+	if lots <= 0 {
+		return 0
+	}
+	return lots * lotSize
+}
+
+// AffordableLotQty is RoundToLot expressed in money: the largest whole number
+// of lot-multiples `notional` buys at `price`. (notional, price, 1) is
+// AffordableQty unchanged.
+func AffordableLotQty(notional, price, lotSize float64) float64 {
+	if notional <= 0 || price <= 0 {
+		return 0
+	}
+	return RoundToLot(notional/price, lotSize)
+}
+
+// RoundSellToLot is RoundSellQty generalised to lots: floor the sell to a lot
+// multiple, never exceed the holding, and return the EXACT held quantity on a
+// full exit (the legacy-fractional-dust rule -- see RoundSellQty). lotSize <= 1
+// reproduces RoundSellQty.
+func RoundSellToLot(qty, held, lotSize float64) float64 {
+	if qty <= 0 || held <= 0 {
+		return 0
+	}
+	if qty >= held-qtyEpsilon {
+		return held // full exit, including any legacy fractional / sub-lot remainder
+	}
+	rounded := RoundToLot(qty, lotSize)
+	if rounded > held {
+		return RoundToLot(held, lotSize)
+	}
+	return rounded
+}
+
 // RoundBuyQty converts a desired buy quantity into whole shares.
 //
 // Floors rather than rounds to nearest, deliberately: rounding up would spend
@@ -38,10 +91,7 @@ const qtyEpsilon = 1e-9
 // the sized notional can't afford a single share -- the caller treats that as
 // "no meaningful increment", not as a rejection.
 func RoundBuyQty(qty float64) float64 {
-	if qty <= 0 {
-		return 0
-	}
-	return math.Floor(qty + qtyEpsilon)
+	return RoundToLot(qty, 1)
 }
 
 // RoundSellQty converts a desired sell quantity into whole shares, given how
@@ -59,17 +109,7 @@ func RoundBuyQty(qty float64) float64 {
 //     permanently stuck, un-exitable and invisible. Selling the true holding
 //     is both correct and how the legacy dust gets cleaned up.
 func RoundSellQty(qty, held float64) float64 {
-	if qty <= 0 || held <= 0 {
-		return 0
-	}
-	if qty >= held-qtyEpsilon {
-		return held // full exit, including any legacy fractional remainder
-	}
-	rounded := math.Floor(qty + qtyEpsilon)
-	if rounded > held {
-		return held
-	}
-	return rounded
+	return RoundSellToLot(qty, held, 1)
 }
 
 // AffordableQty is RoundBuyQty expressed in money: the largest whole number
@@ -77,8 +117,5 @@ func RoundSellQty(qty, held float64) float64 {
 // the unit they actually have -- the sizing stage works in notional, the
 // order works in shares.
 func AffordableQty(notional, price float64) float64 {
-	if notional <= 0 || price <= 0 {
-		return 0
-	}
-	return RoundBuyQty(notional / price)
+	return AffordableLotQty(notional, price, 1)
 }

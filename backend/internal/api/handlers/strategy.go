@@ -229,7 +229,11 @@ func (h *StrategyHandler) GetById(c *gin.Context) {
 	c.JSON(http.StatusOK, struct {
 		publicStrategy
 		SymbolScoped bool `json:"symbol_scoped"`
-	}{withFields[0], engine.SymbolScoped(strategy.EngineKey)})
+		// SupportsFutures tells the deploy page whether to offer the
+		// Equity/Futures instrument toggle for this strategy (admin-set, and
+		// only ever true for a SymbolScoped strategy).
+		SupportsFutures bool `json:"supports_futures"`
+	}{withFields[0], engine.SymbolScoped(strategy.EngineKey), strategy.FuturesCapable()})
 }
 
 // GetShadowStatus reports this user's live-trading eligibility for a

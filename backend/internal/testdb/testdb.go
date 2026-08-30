@@ -73,6 +73,15 @@ func openIsolatedDB(baseDSN, prefix string) (*gorm.DB, error) {
 	if err := models.Migrate(db); err != nil {
 		return nil, fmt.Errorf("migrate isolated schema %q: %w", schemaName, err)
 	}
+	// Tests run on ONE database, so the market-data models (market_bars,
+	// future_contract_bars -- see models.MigrateMarketData, which production
+	// can point at a separate Postgres) have to be migrated into the same
+	// isolated schema. Without this, every test that touches market_bars
+	// (SeedMarketBar, the backtest sweep, futures) fails with "relation ...
+	// does not exist".
+	if err := models.MigrateMarketData(db); err != nil {
+		return nil, fmt.Errorf("migrate market-data models in schema %q: %w", schemaName, err)
+	}
 
 	return db, nil
 }

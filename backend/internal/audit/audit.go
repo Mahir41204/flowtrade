@@ -38,6 +38,7 @@ const (
 	ActionAdminSEBIFile              = "admin.strategy.sebi_registration_filed"
 	ActionAdminSEBIRevoke            = "admin.strategy.sebi_registration_revoked"
 	ActionAdminMinCapital            = "admin.strategy.min_capital"
+	ActionAdminFuturesCapable        = "admin.strategy.futures_capable"
 	ActionAdminKYCReview             = "admin.kyc.review"
 	ActionAdminFlattenAll            = "admin.trading.flatten_all"
 	ActionAdminRestrictionImpose     = "admin.user.restriction_imposed"

@@ -29,14 +29,32 @@ import (
 	"errors"
 	"flowtrade/internal/audit"
 	"flowtrade/internal/database"
+	"flowtrade/internal/marketdata"
 	"flowtrade/internal/models"
 	"fmt"
+	"math"
 	"time"
 
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
+
+// instrumentTypeOrDefault / lotSizeOrOne normalise the optional Fill fields so
+// a pre-futures caller (which sets neither) still writes a valid "equity" row.
+func instrumentTypeOrDefault(t string) string {
+	if t == "" {
+		return "equity"
+	}
+	return t
+}
+
+func lotSizeOrOne(l float64) float64 {
+	if l <= 0 {
+		return 1
+	}
+	return l
+}
 
 var (
 	// ErrInsufficientCash means the buy would overdraw the account. Leverage
@@ -138,8 +156,18 @@ type Fill struct {
 	Mode   string
 	Symbol string
 	Side   string // "buy" | "sell"
-	Qty    float64
-	Price  float64
+	// Qty is always in UNITS (for a single-stock future, lots x lot size), so
+	// notional = Qty*Price is the full contract value and every downstream
+	// Qty*price expression (cost basis, mark-to-market, realised P&L) is
+	// already correct with no futures-specific arithmetic.
+	Qty   float64
+	Price float64
+	// InstrumentType is "equity" (default) or "futures" -- carried onto the
+	// Position row for the UI and for later attribution. LotSize is the
+	// contract's board lot in units (1 for equity); used only for a defensive
+	// "qty is a whole multiple" guard.
+	InstrumentType string
+	LotSize        float64
 	// PriceOf values the REST of the book after the fill, so the portfolio's
 	// EquityValue comes back marked to market rather than at cost. Callers in
 	// the tick loop pass a lookup over the candles they already hold. A
@@ -165,6 +193,9 @@ func ApplyFill(f Fill) (Result, error) {
 	var out Result
 	if f.Qty <= 0 || f.Price <= 0 {
 		return out, fmt.Errorf("ledger: qty and price must be positive (got qty=%v price=%v)", f.Qty, f.Price)
+	}
+	if f.LotSize > 1 && math.Mod(f.Qty, f.LotSize) != 0 {
+		return out, fmt.Errorf("ledger: futures qty %v is not a whole multiple of lot size %v", f.Qty, f.LotSize)
 	}
 
 	err := database.DB.Transaction(func(tx *gorm.DB) error {
@@ -200,6 +231,9 @@ func ApplyFill(f Fill) (Result, error) {
 				pos = models.Position{
 					ID: uuid.New(), PortfolioID: portfolio.ID, UserID: f.UserID,
 					Mode: f.Mode, Symbol: f.Symbol, Qty: f.Qty, AvgCost: f.Price,
+					InstrumentType: instrumentTypeOrDefault(f.InstrumentType),
+					LotSize:        lotSizeOrOne(f.LotSize),
+					UnderlyingSymbol: marketdata.UnderlyingOf(f.Symbol),
 				}
 				if err := tx.Create(&pos).Error; err != nil {
 					return err

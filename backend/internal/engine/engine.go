@@ -375,12 +375,24 @@ func barIsFresh(barTS, now time.Time) bool {
 // necessarily landed yet) and only if it's within maxStaleBarAge -- both
 // conditions must hold, so the grace window can never be satisfied by a
 // bar that is actually old, only by yesterday's genuinely-real close.
-func tradeablePrice(price float64, source string, barTS *time.Time, now time.Time) bool {
+func tradeablePrice(price float64, source string, barTS *time.Time, now time.Time, symbol string) bool {
 	if price <= 0 || source != PriceSourceStoredBar || barTS == nil {
 		return false
 	}
 	age := now.Sub(*barTS)
-	if age < 0 || age > maxStaleBarAge {
+	if age < 0 {
+		return false
+	}
+	// Single-stock futures ride NSE's end-of-day F&O bhavcopy, which is only
+	// published ~19:00 IST -- so a "-FUT" bar is NEVER same-IST-day fresh
+	// during a session, and barIsFresh's "dated today" test can't apply. The
+	// futures data gate (checkFuturesDataGate) does the universe-wide health
+	// check; here we just bound how stale one contract's last settlement may
+	// be. See marketfeed's futures pipeline.
+	if marketdata.IsFuturesSymbol(symbol) {
+		return age <= futuresMaxBarAge
+	}
+	if age > maxStaleBarAge {
 		return false
 	}
 	return barIsFresh(*barTS, now)
@@ -688,7 +700,34 @@ func (s *SimulationRuntime) tick() {
 
 	universeCandles, syntheticCandles := buildUniverseCandles()
 	now := time.Now()
-	priceOf := priceLookup(universeCandles, syntheticCandles)
+	equityPriceOf := priceLookup(universeCandles, syntheticCandles)
+
+	// Single-stock futures automations rank over a separate universe
+	// (marketdata.FUTSymbols) with its own candle set and data gate. Built
+	// once per tick, only when at least one futures automation is in this
+	// batch -- ticks with none pay nothing. The shared paper Portfolio can
+	// hold both equity and "-FUT" positions, so the ledger's price lookup
+	// must resolve both (combinePriceOf).
+	var futuresCandles map[string][]marketdata.Candle
+	var futuresGateOK bool
+	var futuresGateReason string
+	var futuresGateChecked bool
+	anyFutures := false
+	for _, a := range automations {
+		if a.InstrumentType == "futures" {
+			anyFutures = true
+			break
+		}
+	}
+	if anyFutures {
+		futuresCandles = buildFuturesUniverseCandles()
+	}
+	priceOf := combinePriceOf(equityPriceOf, func() func(string) float64 {
+		if futuresCandles == nil {
+			return nil
+		}
+		return futuresPriceOf(futuresCandles)
+	}())
 
 	// Per-timeframe candle sets are resampled from universeCandles lazily,
 	// at most once per (timeframe, customDays) pair actually in use THIS
@@ -829,16 +868,48 @@ func (s *SimulationRuntime) tick() {
 			posMap[p.Symbol] = p
 		}
 
+		// Instrument split. A "futures" automation ranks over the continuous
+		// "-FUT" universe, reads the futures candle map, is classified by the
+		// Risk Engine against marketdata.FUTSymbols, and is subject to its own
+		// data gate. Everything else is equity, exactly as before.
+		isFutures := auto.InstrumentType == "futures"
+		autoUniverseCandles := universeCandles
+		riskUniverse := marketdata.NSESymbols
+		if isFutures {
+			if !futuresGateChecked {
+				futuresGateOK, futuresGateReason = checkFuturesDataGate(futuresCandles, now)
+				futuresGateChecked = true
+			}
+			if !futuresGateOK {
+				database.DB.Model(&auto).Update("last_tick_at", now)
+				s.logger.Debug("futures data gate closed, skipping automation",
+					zap.String("automation_id", auto.ID.String()), zap.String("reason", futuresGateReason))
+				continue
+			}
+			autoUniverseCandles = futuresCandles
+			riskUniverse = marketdata.FUTSymbols
+		}
+
 		// The stocks this automation is allowed to consider, which is not the
 		// same thing as the ones it will trade -- see ResolveUniverse. The
 		// full index is still what's passed to the Risk Engine below, because
 		// its sector/correlation checks must classify positions the user has
 		// since removed from their watchlist, not silently exclude them.
-		universe, universeSource := ResolveUniverse(auto.UserID, auto.UniverseMode, automationSymbols(auto.Symbols))
+		var universe []marketdata.Symbol
+		var universeSource string
+		if isFutures {
+			universe, universeSource = ResolveFuturesUniverse(auto.UserID, auto.UniverseMode, automationSymbols(auto.Symbols))
+		} else {
+			universe, universeSource = ResolveUniverse(auto.UserID, auto.UniverseMode, automationSymbols(auto.Symbols))
+		}
 
+		autoCandles := candlesForTimeframe(auto.Timeframe, auto.CustomTimeframeDays)
+		if isFutures {
+			autoCandles = ResampleForTimeframe(autoUniverseCandles, auto.Timeframe, auto.CustomTimeframeDays)
+		}
 		ctx := StrategyContext{
 			Universe:         universe,
-			Candles:          candlesForTimeframe(auto.Timeframe, auto.CustomTimeframeDays),
+			Candles:          autoCandles,
 			CurrentPositions: posMap,
 			Exitable:         exitableSymbols(auto.ID, posMap),
 			Config:           cfg,
@@ -910,7 +981,7 @@ func (s *SimulationRuntime) tick() {
 				RiskSettings:     riskSettings,
 				Portfolio:        portfolio,
 				CurrentPositions: posMap,
-				UniverseCandles:  universeCandles,
+				UniverseCandles:  autoUniverseCandles,
 				Now:              now,
 				Signal:           signal,
 				Suspended:        suspended,
@@ -920,10 +991,16 @@ func (s *SimulationRuntime) tick() {
 			// Every signal passes through the Risk Engine before it can
 			// become an order -- this is the entire point of this
 			// integration. engine.go performs no risk calculations itself.
-			decision := risk.Validate(req, marketdata.NSESymbols)
+			// For a futures signal risk.Validate resolves the exchange lot
+			// via marketdata.LotSizeFor(Signal.Symbol) and floors the
+			// quantity to a whole lot.
+			decision := risk.Validate(req, riskUniverse)
 
-			symbolCandles := universeCandles[target.Symbol]
-			price, priceSource, barTS := referencePrice(symbolCandles, target.Symbol, now, syntheticCandles[target.Symbol])
+			symbolCandles := autoUniverseCandles[target.Symbol]
+			// No synthetic fallback for a "-FUT" series -- referencePrice
+			// treats it as non-synthetic and either finds a real stored bar
+			// or reports no tradeable price.
+			price, priceSource, barTS := referencePrice(symbolCandles, target.Symbol, now, !isFutures && syntheticCandles[target.Symbol])
 
 			journal := models.StrategyDecision{
 				ID: uuid.New(), UserID: auto.UserID, AutomationID: auto.ID,
@@ -975,7 +1052,7 @@ func (s *SimulationRuntime) tick() {
 			// filling against it would book a position whose size and P&L are
 			// both fiction. Refuse rather than trade on it; the collector will
 			// have real bars for this symbol shortly. See tradeablePrice.
-			if !tradeablePrice(price, priceSource, barTS, now) {
+			if !tradeablePrice(price, priceSource, barTS, now, target.Symbol) {
 				journal.Outcome = "noop"
 				journal.RiskReason = fmt.Sprintf(
 					"no fresh real market price for %s yet (price source %q) -- skipping rather than trading against a synthetic or stale series",
@@ -986,9 +1063,16 @@ func (s *SimulationRuntime) tick() {
 
 			actedThisTick = true
 			riskEvalJSON, _ := json.Marshal(decision)
+			instrumentType := "equity"
+			lotSize := 1.0
+			if isFutures {
+				instrumentType = "futures"
+				lotSize = marketdata.LotSizeFor(target.Symbol)
+			}
 			order := models.Order{
 				ID: uuid.New(), UserID: auto.UserID, AutomationID: &auto.ID, Mode: auto.Mode,
 				Symbol: target.Symbol, Side: decision.FinalSide, OrderType: "market", Qty: decision.FinalQty,
+				InstrumentType: instrumentType, LotSize: lotSize,
 				StopPrice: target.StopLossPrice, AlgoID: decision.AlgoID, Status: "filled",
 				Reason: genericTradeReason(auto.Strategy.Name, decision.FinalSide), RiskEval: string(riskEvalJSON),
 				IdempotencyKey: idempotencyKey("engine-fill", auto.ID, target.Symbol, decision.FinalSide, now),
@@ -1012,6 +1096,7 @@ func (s *SimulationRuntime) tick() {
 			fill, err := ledger.ApplyFill(ledger.Fill{
 				UserID: auto.UserID, Mode: auto.Mode, Symbol: target.Symbol,
 				Side: decision.FinalSide, Qty: decision.FinalQty, Price: price,
+				InstrumentType: instrumentType, LotSize: lotSize,
 				PriceOf: priceOf,
 			})
 			if err != nil {
@@ -1065,6 +1150,7 @@ func (s *SimulationRuntime) tick() {
 			database.DB.Create(&models.Trade{
 				ID: uuid.New(), UserID: auto.UserID, OrderID: &order.ID, AutomationID: &auto.ID, Mode: auto.Mode,
 				Symbol: target.Symbol, Side: decision.FinalSide, Qty: decision.FinalQty,
+				InstrumentType: instrumentType, LotSize: lotSize,
 				Price: price, IntendedPrice: price, PriceSource: priceSource, PnL: pnl,
 				Explanation: string(explanation),
 			})

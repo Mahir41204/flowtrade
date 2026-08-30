@@ -88,10 +88,11 @@ func validateReduce(req EvalRequest, price, currentHeld, proposedTotal float64) 
 	if lot, ok := HeldLots(req.Automation.ID)[req.Signal.Symbol]; ok {
 		held = lot.Qty
 	}
-	// Whole shares, capped at the holding -- see RoundSellQty, which also
-	// handles a full exit of a legacy fractional position exactly rather than
-	// flooring dust into a permanently un-exitable remainder.
-	qty := RoundSellQty(reduceNotional/price, held)
+	// Whole shares (equity) or whole lots (futures), capped at the holding --
+	// see RoundSellToLot, which also handles a full exit of a legacy fractional
+	// / sub-lot position exactly rather than flooring dust into a permanently
+	// un-exitable remainder. lotSizeFor is 1 for cash equity.
+	qty := RoundSellToLot(reduceNotional/price, held, lotSizeFor(req))
 	if qty <= 0 {
 		stages = append(stages, StageResult{Stage: "no_action", Status: "pass",
 			Reason: "Reduction rounds to less than one share"})
@@ -199,16 +200,22 @@ func validateIncrease(req EvalRequest, universe []marketdata.Symbol, price, curr
 		return auditAndReturn(req, Decision{Approved: true, FinalSide: "", FinalQty: 0, Reason: "No meaningful increment to execute", Stages: stages, SizingModel: string(model)})
 	}
 
-	// Whole shares, floored -- NSE cash equity has no fractional quantity, and
-	// flooring (never rounding up) keeps the order inside the headroom Steps
-	// 6-10 just established. Done BEFORE Step 12 so the backstop validates the
-	// notional that will actually be sent, not the pre-rounding intent.
-	finalQty := AffordableQty(incremental, price)
+	// Whole shares (equity) or whole lots (futures), floored -- flooring (never
+	// rounding up) keeps the order inside the headroom Steps 6-10 just
+	// established. Done BEFORE Step 12 so the backstop validates the notional
+	// that will actually be sent, not the pre-rounding intent. lotSizeFor is 1
+	// for cash equity, so this is AffordableQty unchanged there.
+	lot := lotSizeFor(req)
+	finalQty := AffordableLotQty(incremental, price, lot)
 	if finalQty <= 0 {
+		unit := "a single share"
+		if lot > 1 {
+			unit = fmt.Sprintf("one %.0f-unit lot", lot)
+		}
 		stages = append(stages, StageResult{Stage: "no_action", Status: "pass",
-			Reason: fmt.Sprintf("Sized increment of Rs.%.0f cannot afford a single share at Rs.%.2f", incremental, price)})
+			Reason: fmt.Sprintf("Sized increment of Rs.%.0f cannot afford %s at Rs.%.2f", incremental, unit, price)})
 		return auditAndReturn(req, Decision{Approved: true, FinalSide: "", FinalQty: 0,
-			Reason: "Sized increment is smaller than one share", Stages: stages, SizingModel: string(model)})
+			Reason: "Sized increment is smaller than one tradable unit", Stages: stages, SizingModel: string(model)})
 	}
 	incremental = finalQty * price
 

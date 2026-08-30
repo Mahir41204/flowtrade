@@ -246,6 +246,28 @@ type Config struct {
 	// session ("1min", "5min", "15min"...).
 	MarketFeedIntradayInterval string `mapstructure:"MARKET_FEED_INTRADAY_INTERVAL"`
 
+	// FuturesDataEnabled turns the NSE F&O bhavcopy scheduler on (see
+	// internal/marketfeed.FuturesScheduler). Default OFF -- single-stock
+	// futures are an admin-gated, opt-in capability; nothing reads the
+	// continuous "-FUT" series until an operator both runs `cmd/futsync -full`
+	// once and sets this on a worker/monolith replica. No API key: the
+	// bhavcopy is a plain HTTPS download (contrast TwelveDataAPIKey above). A
+	// later intraday futures feed WOULD need a key and would break that
+	// convention deliberately -- not in scope here.
+	FuturesDataEnabled bool `mapstructure:"FUTURES_DATA_ENABLED"`
+	// FuturesBackfillYears is how far back `cmd/futsync -full` seeds the raw
+	// dated-contract history. Matches the equity deep-backfill depth.
+	FuturesBackfillYears int `mapstructure:"FUTURES_BACKFILL_YEARS"`
+	// FuturesRollOffsetDays is how many trading sessions before the near
+	// month's last session the continuous series rolls into the next month
+	// (see marketfeed.BuildContinuous). Backtest results are sensitive to
+	// this -- worth a sweep before trusting a number other than the default.
+	FuturesRollOffsetDays int `mapstructure:"FUTURES_ROLL_OFFSET_DAYS"`
+	// FuturesMinCapital is the capital floor for a futures backtest or paper
+	// deployment: a single stock-futures lot is often Rs.3-20 lakh, so a
+	// strategy's ordinary MinCapital can't buy even one contract.
+	FuturesMinCapital float64 `mapstructure:"FUTURES_MIN_CAPITAL"`
+
 	// CredentialEncryptionKey (AES-256, base64-encoded 32 bytes) encrypts
 	// per-user broker credentials at rest (see internal/crypto,
 	// models.BrokerCredential). Generate with: openssl rand -base64 32.
@@ -453,6 +475,10 @@ func LoadConfig() {
 	viper.SetDefault("MARKET_FEED_MIN_INTERVAL_SECONDS", 30)
 	viper.SetDefault("MARKET_FEED_MAX_INTERVAL_SECONDS", 4200)
 	viper.SetDefault("MARKET_FEED_INTRADAY_INTERVAL", "5min")
+	viper.SetDefault("FUTURES_DATA_ENABLED", false)
+	viper.SetDefault("FUTURES_BACKFILL_YEARS", 10)
+	viper.SetDefault("FUTURES_ROLL_OFFSET_DAYS", 1)
+	viper.SetDefault("FUTURES_MIN_CAPITAL", 300000)
 	viper.SetDefault("STATIC_IP_CONFIRMED", false)
 	viper.SetDefault("SMTP_PORT", 587)
 	viper.SetDefault("EARLY_ACCESS_MODE", false)

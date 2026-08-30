@@ -18,6 +18,7 @@
 package backtest
 
 import (
+	"flowtrade/internal/config"
 	"flowtrade/internal/engine"
 	"flowtrade/internal/marketdata"
 	"flowtrade/internal/marketfeed"
@@ -26,6 +27,10 @@ import (
 	"sort"
 	"time"
 )
+
+// isFuturesRun reports whether a Config targets the single-stock futures
+// universe.
+func isFuturesRun(c Config) bool { return c.Instrument == "futures" }
 
 const dailyBarInterval = "1day"
 
@@ -89,6 +94,15 @@ type Config struct {
 	// that timeframe; that's the whole point of asking for this.
 	Timeframe           string
 	CustomTimeframeDays int
+	// Instrument is "" / "equity" (the only behaviour before this field) or
+	// "futures". A futures run ranks over marketdata.FUTSymbols (the
+	// continuous "-FUT" series), floors every target quantity to a whole
+	// exchange lot, and prices positions at full contract value (no SPAN
+	// margin / leverage / daily MTM) -- see the assumptions Run attaches.
+	Instrument string
+	// RollOffsetDays is recorded in the run's assumptions (how the continuous
+	// series was stitched); it does not change replay, only disclosure.
+	RollOffsetDays int
 }
 
 type Trade struct {
@@ -174,11 +188,38 @@ func Run(cfg Config) (Result, error) {
 	if cfg.Capital <= 0 {
 		cfg.Capital = 100000
 	}
+	futures := isFuturesRun(cfg)
 	if len(cfg.Universe) == 0 {
-		cfg.Universe = marketdata.NSESymbols
+		if futures {
+			cfg.Universe = marketdata.FUTSymbols
+		} else {
+			cfg.Universe = marketdata.NSESymbols
+		}
+	}
+	if futures {
+		// A single stock-futures lot is often Rs.3-20 lakh, so an ordinary
+		// MinCapital-sized run can't afford even one contract.
+		floor := config.AppConfig.FuturesMinCapital
+		if floor <= 0 {
+			floor = 300000 // LoadConfig's default; fallback when config wasn't loaded
+		}
+		if floor > cfg.Capital {
+			cfg.Capital = floor
+		}
 	}
 
-	fullCandles, barsAvailable := loadUniverse(cfg.Universe)
+	// lotSizeOf is nil for an equity run (targetQty stays un-rounded, so the
+	// output is byte-identical to before this feature); non-nil for futures,
+	// where every target is floored to a whole exchange lot for the replay
+	// day, using the lot size that was actually in force then.
+	var lotSizeOf func(symbol string, day time.Time) float64
+	if futures {
+		lotSizeOf = func(symbol string, day time.Time) float64 {
+			return marketdata.LotSizeAsOf(symbol, day)
+		}
+	}
+
+	fullCandles, barsAvailable := loadUniverse(cfg.Universe, !futures)
 	// Resampling BEFORE tradingDays/simulate ever see the candles is what
 	// makes this work with zero changes to either: both walk fullCandles by
 	// timestamp, never by daily-specific assumptions (see simulate's own
@@ -207,13 +248,24 @@ func Run(cfg Config) (Result, error) {
 	if timeframeLabel == "" {
 		timeframeLabel = "1day"
 	}
+	roundingAssumption := "Quantities are not rounded to whole shares here, unlike live execution -- a real fill is floored to whole shares, so real position sizes are marginally smaller."
+	if futures {
+		roundingAssumption = "Quantities are floored to whole exchange lots (per-stock, using the lot size in force on each replay day)."
+	}
 	assumptions := []string{
 		fmt.Sprintf("Fills at same-%s close, %.2f%% transaction cost per trade, no slippage model beyond that.", barWord(cfg.Timeframe), transactionCostBps/100),
 		"Position sizing is TargetWeight × capital directly -- the Risk Engine (position limits, correlation, drawdown caps) is not applied.",
-		"Quantities are not rounded to whole shares here, unlike live execution -- a real fill is floored to whole shares, so real position sizes are marginally smaller.",
+		roundingAssumption,
 		fmt.Sprintf("Sharpe is excess return over a %.1f%% assumed annual risk-free rate.", engine.DefaultRiskFreeAnnualPct),
 		replayWindowAssumption(days, truncated, cfg.Timeframe),
 		fmt.Sprintf("Ranked over a %d-symbol universe -- the same pool a deployment for this user would get.", len(cfg.Universe)),
+	}
+	if futures {
+		assumptions = append(assumptions,
+			"Futures positions tie up full contract value (price × lot size × lots) as cash -- no SPAN margin, no leverage, no daily mark-to-market. Modelled as buying the underlying in lot-size chunks.",
+			fmt.Sprintf("Continuous back-adjusted near-month series, ratio-adjusted at each monthly roll %d session(s) before expiry. Roll-day bid/ask and roll slippage are not modelled.", cfg.RollOffsetDays),
+			"Long-only -- short signals are not represented.",
+		)
 	}
 	if timeframeLabel != "1day" {
 		assumptions = append(assumptions, fmt.Sprintf("Resampled to %s bars before replay -- every moving average/lookback a strategy computes is in %s units, not daily.", timeframeLabel, barWord(cfg.Timeframe)))
@@ -226,7 +278,7 @@ func Run(cfg Config) (Result, error) {
 
 	strategyCfg := engine.ParseStrategyConfig(cfg.StrategyConfigJSON)
 
-	result.Aggregate = simulate(stratFn, strategyCfg, cfg.Universe, fullCandles, days, 0, len(days), cfg.Capital, ppy)
+	result.Aggregate = simulate(stratFn, strategyCfg, cfg.Universe, fullCandles, days, 0, len(days), cfg.Capital, ppy, lotSizeOf)
 
 	if cfg.Windows > 1 {
 		windowSize := len(days) / cfg.Windows
@@ -241,7 +293,7 @@ func Run(cfg Config) (Result, error) {
 			if w == cfg.Windows-1 {
 				end = len(days) // last window absorbs any remainder
 			}
-			result.Windows = append(result.Windows, simulate(stratFn, strategyCfg, cfg.Universe, fullCandles, days, start, end, cfg.Capital, ppy))
+			result.Windows = append(result.Windows, simulate(stratFn, strategyCfg, cfg.Universe, fullCandles, days, start, end, cfg.Capital, ppy, lotSizeOf))
 		}
 	}
 
@@ -325,7 +377,15 @@ func periodsPerYear(timeframe string) float64 {
 // ~500 symbols' history, and at the NIFTY 500 scale that used to mean ~500
 // sequential single-symbol DB round-trips on every backtest request
 // regardless of how narrow the actual pool was.
-func loadUniverse(universe []marketdata.Symbol) (map[string][]marketdata.Candle, int) {
+//
+// includeAssetSleeves loads the marketdata.AssetClasses ETF proxies on top of
+// the stock universe -- always true for an equity run (fixed-sleeve strategies
+// read them directly), false for a futures run, where the universe is the
+// continuous "-FUT" tickers and no sleeve strategy applies. A "-FUT" ticker
+// resolves against the same market_bars table via LoadBars with zero further
+// change -- the Stage-1 bhavcopy sync stores the continuous series under the
+// ticker and interval "1day".
+func loadUniverse(universe []marketdata.Symbol, includeAssetSleeves bool) (map[string][]marketdata.Candle, int) {
 	out := make(map[string][]marketdata.Candle, len(universe)+len(marketdata.AssetClasses))
 	total := 0
 
@@ -337,13 +397,15 @@ func loadUniverse(universe []marketdata.Symbol) (map[string][]marketdata.Candle,
 		out[sym.Ticker] = candlesFromBars(bars)
 		total += len(bars)
 	}
-	for _, a := range marketdata.AssetClasses {
-		bars, err := marketfeed.LoadBars(a.FeedSymbol, dailyBarInterval, maxBarsPerSymbol)
-		if err != nil || len(bars) == 0 {
-			continue
+	if includeAssetSleeves {
+		for _, a := range marketdata.AssetClasses {
+			bars, err := marketfeed.LoadBars(a.FeedSymbol, dailyBarInterval, maxBarsPerSymbol)
+			if err != nil || len(bars) == 0 {
+				continue
+			}
+			out[a.Key] = candlesFromBars(bars)
+			total += len(bars)
 		}
-		out[a.Key] = candlesFromBars(bars)
-		total += len(bars)
 	}
 	return out, total
 }

@@ -303,9 +303,21 @@ type Strategy struct {
 	// MinCapital. Set by hand (database.backfillBeginnerFriendlyStrategies),
 	// not derived automatically -- a strategy's Stats can go stale or get
 	// recomputed, and this shouldn't silently flip because of that.
-	BeginnerFriendly bool      `gorm:"default:false;not null" json:"beginner_friendly"`
-	CreatedAt        time.Time `gorm:"default:now();not null" json:"created_at"`
+	BeginnerFriendly bool `gorm:"default:false;not null" json:"beginner_friendly"`
+	// SupportsFutures marks a strategy as eligible to run on NSE single-stock
+	// futures (the continuous "-FUT" universe) rather than only cash equity.
+	// Admin-set (database.backfillFuturesCapableStrategies + an admin PATCH),
+	// mirroring BeginnerFriendly -- a strategy must also be engine.SymbolScoped
+	// (it has to rank over a pool; a fixed-sleeve strategy makes no sense on
+	// single-stock futures). Default false: every existing strategy is
+	// equity-only until explicitly opted in.
+	SupportsFutures bool      `gorm:"default:false;not null" json:"supports_futures"`
+	CreatedAt       time.Time `gorm:"default:now();not null" json:"created_at"`
 }
+
+// FuturesCapable reports whether this strategy may be deployed / backtested on
+// single-stock futures. See SupportsFutures.
+func (s Strategy) FuturesCapable() bool { return s.SupportsFutures }
 
 // SEBIRegistration is one filing record for one strategy's SEBI
 // algo-trading registration status -- replacing the bare
@@ -545,11 +557,25 @@ type Position struct {
 	// could not tell modes apart at all, so the dashboard was summing every
 	// book into one "portfolio value" and the equity curve labelled "Paper
 	// portfolio" interleaved all of them.
-	Mode      string    `gorm:"type:text;not null;default:'paper'" json:"mode"`
-	Symbol    string    `gorm:"type:text;not null;uniqueIndex:idx_portfolio_symbol" json:"symbol"`
-	Qty       float64   `gorm:"type:numeric;default:0;not null" json:"qty"`
-	AvgCost   float64   `gorm:"type:numeric;default:0;not null" json:"avg_cost"`
-	UpdatedAt time.Time `gorm:"default:now();not null" json:"updated_at"`
+	Mode   string  `gorm:"type:text;not null;default:'paper'" json:"mode"`
+	Symbol string  `gorm:"type:text;not null;uniqueIndex:idx_portfolio_symbol" json:"symbol"`
+	Qty    float64 `gorm:"type:numeric;default:0;not null" json:"qty"`
+	// AvgCost is per UNIT (per share for equity, per underlying-unit for a
+	// future). Blended notional / units, so notional = Qty*AvgCost regardless
+	// of instrument.
+	AvgCost float64 `gorm:"type:numeric;default:0;not null" json:"avg_cost"`
+	// InstrumentType is "equity" (default; every row written before this
+	// existed) or "futures". A continuous "-FUT" Symbol is already a distinct
+	// string from its underlying, so the (portfolio_id, symbol) unique index
+	// needs no change -- cash RELIANCE and RELIANCE-FUT are separate rows.
+	InstrumentType string `gorm:"type:text;default:'equity';not null" json:"instrument_type"`
+	// LotSize is the futures contract's board lot in units (1 for equity),
+	// carried so the UI can show "N units = M lots" without a catalog lookup.
+	LotSize float64 `gorm:"type:numeric;default:1;not null" json:"lot_size"`
+	// UnderlyingSymbol is the cash-equity ticker a "-FUT" position tracks
+	// ("RELIANCE"), for grouping in the portfolio UI. Empty for equity.
+	UnderlyingSymbol string    `gorm:"type:text" json:"underlying_symbol"`
+	UpdatedAt        time.Time `gorm:"default:now();not null" json:"updated_at"`
 }
 
 type Automation struct {
@@ -611,7 +637,14 @@ type Automation struct {
 	// bucket size in trading days (e.g. 10 -- "every 10 stored daily bars
 	// become one candle"), not calendar days, so it isn't distorted by
 	// weekends/holidays the way a calendar-day count would be.
-	CustomTimeframeDays int        `gorm:"default:0;not null" json:"custom_timeframe_days"`
+	CustomTimeframeDays int `gorm:"default:0;not null" json:"custom_timeframe_days"`
+	// InstrumentType is "equity" (default; every existing row) or "futures".
+	// A "futures" automation ranks over marketdata.FUTSymbols instead of
+	// NSESymbols, sizes in whole lots, and (until Stage 4) is paper-only and
+	// gated behind featureflags.FlagSingleStockFutures. Empty reads as
+	// "equity" everywhere it's checked, so no backfill is behaviourally
+	// required.
+	InstrumentType string `gorm:"type:text;default:'equity';not null" json:"instrument_type"`
 	StartedAt           time.Time  `gorm:"default:now();not null" json:"started_at"`
 	LastTickAt          *time.Time `json:"last_tick_at"`
 	LastRebalanceAt     *time.Time `json:"last_rebalance_at"`
@@ -682,12 +715,17 @@ type Order struct {
 	ID           uuid.UUID  `gorm:"type:uuid;primaryKey;default:gen_random_uuid()" json:"id"`
 	UserID       uuid.UUID  `gorm:"type:uuid;not null" json:"user_id"`
 	AutomationID *uuid.UUID `gorm:"type:uuid" json:"automation_id"`
-	Mode         string     `gorm:"type:text;default:'paper';not null" json:"mode"`
-	Symbol       string     `gorm:"type:text;not null" json:"symbol"`
-	Side         string     `gorm:"type:text;not null" json:"side"`
-	OrderType    string     `gorm:"type:text;default:'market';not null" json:"order_type"`
-	Qty          float64    `gorm:"type:numeric;not null" json:"qty"`
-	LimitPrice   *float64   `gorm:"type:numeric" json:"limit_price"`
+	Mode      string  `gorm:"type:text;default:'paper';not null" json:"mode"`
+	Symbol    string  `gorm:"type:text;not null" json:"symbol"`
+	Side      string  `gorm:"type:text;not null" json:"side"`
+	OrderType string  `gorm:"type:text;default:'market';not null" json:"order_type"`
+	// Qty is in UNITS (lots x lot size for a future). InstrumentType is
+	// "equity" (default) or "futures"; LotSize is the future's board lot in
+	// units (1 for equity). Both default so no existing row needs a backfill.
+	Qty            float64  `gorm:"type:numeric;not null" json:"qty"`
+	InstrumentType string   `gorm:"type:text;default:'equity';not null" json:"instrument_type"`
+	LotSize        float64  `gorm:"type:numeric;default:1;not null" json:"lot_size"`
+	LimitPrice     *float64 `gorm:"type:numeric" json:"limit_price"`
 	StopPrice    *float64   `gorm:"type:numeric" json:"stop_price"`
 	AlgoID       string     `gorm:"type:text" json:"algo_id"`
 	Status       string     `gorm:"type:text;default:'pending';not null" json:"status"`
@@ -745,10 +783,14 @@ type Trade struct {
 	UserID       uuid.UUID  `gorm:"type:uuid;not null;index:idx_trade_user_mode_time" json:"user_id"`
 	OrderID      *uuid.UUID `gorm:"type:uuid" json:"order_id"`
 	AutomationID *uuid.UUID `gorm:"type:uuid;index:idx_trade_automation_time" json:"automation_id"`
-	Mode         string     `gorm:"type:text;default:'paper';not null;index:idx_trade_user_mode_time" json:"mode"`
-	Symbol       string     `gorm:"type:text;not null" json:"symbol"`
-	Side         string     `gorm:"type:text;not null" json:"side"`
-	Qty          float64    `gorm:"type:numeric;not null" json:"qty"`
+	Mode   string `gorm:"type:text;default:'paper';not null;index:idx_trade_user_mode_time" json:"mode"`
+	Symbol string `gorm:"type:text;not null" json:"symbol"`
+	Side   string `gorm:"type:text;not null" json:"side"`
+	// Qty is in UNITS (lots x lot size for a future). InstrumentType/LotSize
+	// mirror Order; both default so no existing trade row needs a backfill.
+	Qty            float64 `gorm:"type:numeric;not null" json:"qty"`
+	InstrumentType string  `gorm:"type:text;default:'equity';not null" json:"instrument_type"`
+	LotSize        float64 `gorm:"type:numeric;default:1;not null" json:"lot_size"`
 	// Price is the price actually filled at. IntendedPrice is the reference
 	// price the decision was made against; the two differ by slippage, which
 	// is why both are stored rather than deriving one from the other later --
@@ -854,7 +896,12 @@ type BacktestRun struct {
 	// value is a valid (all-zero), non-NULL uuid. Defaults to 'user' so
 	// every row written before this field existed keeps its true meaning
 	// (they were, in fact, all user-requested).
-	TriggeredBy    string    `gorm:"type:text;default:'user';not null" json:"triggered_by"`
+	TriggeredBy string `gorm:"type:text;default:'user';not null" json:"triggered_by"`
+	// Instrument is "equity" (default; every existing run) or "futures" -- a
+	// futures run is over the continuous "-FUT" universe with lot-rounded
+	// quantities and is admin-triggered only (never the marketplace sweep, so
+	// it never overwrites Strategy.Stats).
+	Instrument     string    `gorm:"type:text;default:'equity';not null" json:"instrument"`
 	Status         string    `gorm:"type:text;not null" json:"status"` // completed|failed
 	BarsAvailable  int       `gorm:"not null;default:0" json:"bars_available"`
 	StartDate      time.Time `json:"start_date"`
@@ -1287,6 +1334,45 @@ type MarketBar struct {
 	UpdatedAt time.Time `gorm:"default:now();not null" json:"updated_at"`
 }
 
+// FutureContractBar is one daily bar for one DATED single-stock futures
+// contract, straight from NSE's end-of-day F&O bhavcopy -- the raw source of
+// truth that marketfeed.BuildContinuous ratio-back-adjusts into the continuous
+// "<UNDERLYING>-FUT" series stored in MarketBar.
+//
+// Kept as its own table (not folded into MarketBar) because the continuous
+// series is derived and re-derivable: a roll day re-scales every prior bar, so
+// the reconstruction has to replay from un-adjusted per-contract history. It is
+// also exactly what a future Stage-4 live path (which trades a specific dated
+// contract, not the continuous abstraction) will read.
+//
+// Not append-only, same reasoning as MarketBar: a settlement/OI figure for the
+// current session can be revised by a later bhavcopy correction, so the sync
+// upserts on (underlying, expiry, ts). Lives on database.MarketDB alongside
+// MarketBar (see MigrateMarketData).
+type FutureContractBar struct {
+	ID uuid.UUID `gorm:"type:uuid;primaryKey;default:gen_random_uuid()" json:"id"`
+	// Underlying is the NSE F&O bhavcopy symbol (TckrSymb / SYMBOL), e.g.
+	// "RELIANCE" -- NOT the internal "-FUT" ticker.
+	Underlying string `gorm:"type:text;not null;uniqueIndex:idx_fcb_und_exp_ts" json:"underlying"`
+	// Expiry is the contract's expiry date, IST calendar day normalised to
+	// midnight UTC. Part of a contract's identity: three months trade at once.
+	Expiry time.Time `gorm:"not null;uniqueIndex:idx_fcb_und_exp_ts" json:"expiry"`
+	// TS is the session date (bar open), stored UTC.
+	TS     time.Time `gorm:"not null;uniqueIndex:idx_fcb_und_exp_ts;index:idx_fcb_ts" json:"ts"`
+	Open   float64   `gorm:"type:numeric;not null" json:"open"`
+	High   float64   `gorm:"type:numeric;not null" json:"high"`
+	Low    float64   `gorm:"type:numeric;not null" json:"low"`
+	Close  float64   `gorm:"type:numeric;not null" json:"close"`
+	// Settle is the exchange settlement price -- the canonical EOD mark, and
+	// what the continuous series and its roll ratios are built from.
+	Settle       float64   `gorm:"type:numeric;not null" json:"settle"`
+	OpenInterest int64     `gorm:"not null;default:0" json:"open_interest"`
+	Volume       int64     `gorm:"not null;default:0" json:"volume"`
+	LotSize      int       `gorm:"not null;default:0" json:"lot_size"`
+	Source       string    `gorm:"type:text;not null" json:"source"` // "nse_bhavcopy"
+	UpdatedAt    time.Time `gorm:"default:now();not null" json:"updated_at"`
+}
+
 type WatchlistItem struct {
 	ID        uuid.UUID `gorm:"type:uuid;primaryKey;default:gen_random_uuid()" json:"id"`
 	UserID    uuid.UUID `gorm:"type:uuid;not null;uniqueIndex:idx_user_symbol" json:"user_id"`
@@ -1364,5 +1450,5 @@ func Migrate(db *gorm.DB) error {
 // fallback when no split is configured) -- either way, this is the one
 // place MarketBar's schema gets created/updated.
 func MigrateMarketData(db *gorm.DB) error {
-	return db.AutoMigrate(&MarketBar{})
+	return db.AutoMigrate(&MarketBar{}, &FutureContractBar{})
 }

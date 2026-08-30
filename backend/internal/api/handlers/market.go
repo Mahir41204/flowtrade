@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"flowtrade/internal/featureflags"
 	"flowtrade/internal/livemarket"
 	"flowtrade/internal/marketdata"
 	"flowtrade/internal/marketfeed"
@@ -15,22 +16,45 @@ import (
 
 type MarketHandler struct{}
 
+// futuresVisibleTo reports whether this caller may see single-stock-futures
+// series (quotes/charts). Admins always can; everyone else only once the
+// FlagSingleStockFutures feature flag is flipped on. Trading is gated
+// separately and harder -- this is read-only price data.
+func futuresVisibleTo(c *gin.Context) bool {
+	if role, _ := c.Get("role"); role == "admin" {
+		return true
+	}
+	return featureflags.Enabled(featureflags.FlagSingleStockFutures)
+}
+
 // validSymbols also accepts an asset-class Key (e.g. "GILT") alongside
 // ordinary NSESymbols tickers -- a held position in one of these is real and
 // this app's own users can legitimately ask to see its price/chart, even
 // though (unlike GOLDBEES/SILVERBEES) it isn't independently watchlistable
 // or searchable (GetSymbols/marketApi.symbols still lists NSESymbols only).
-func validSymbols(raw []string) ([]string, []string) {
+//
+// allowFutures additionally admits a catalogued "-FUT" ticker -- gated so a
+// non-admin can't chart a futures series before the feature ships.
+func validSymbols(raw []string, allowFutures bool) ([]string, []string) {
 	var valid, invalid []string
 	for _, s := range raw {
 		s = strings.ToUpper(strings.TrimSpace(s))
 		if s == "" {
 			continue
 		}
-		if _, ok := marketdata.SymbolMap[s]; ok || marketdata.IsAssetKey(s) {
-			valid = append(valid, s)
-		} else {
-			invalid = append(invalid, s)
+		switch {
+		case marketdata.IsFuturesSymbol(s):
+			if allowFutures {
+				valid = append(valid, s)
+			} else {
+				invalid = append(invalid, s)
+			}
+		default:
+			if _, ok := marketdata.SymbolMap[s]; ok || marketdata.IsAssetKey(s) {
+				valid = append(valid, s)
+			} else {
+				invalid = append(invalid, s)
+			}
 		}
 	}
 	return valid, invalid
@@ -51,10 +75,32 @@ func (h *MarketHandler) GetSymbols(c *gin.Context) {
 	c.JSON(http.StatusOK, out)
 }
 
+// GetFuturesSymbols handles GET /api/market/futures-symbols -- the catalog of
+// tradeable NSE single-stock futures (continuous "-FUT" tickers), each with
+// its lot size and underlying. Gated behind FlagSingleStockFutures (admin
+// bypasses) so the picker stays hidden until the feature ships.
+func (h *MarketHandler) GetFuturesSymbols(c *gin.Context) {
+	if requirePhase2Gate(c, featureflags.FlagSingleStockFutures) {
+		return
+	}
+	out := make([]gin.H, 0, len(marketdata.FUTSymbols))
+	for _, s := range marketdata.FUTSymbols {
+		ct := marketdata.FUTContractMap[s.Ticker]
+		out = append(out, gin.H{
+			"ticker":     s.Ticker,
+			"name":       s.Name,
+			"sector":     s.Sector,
+			"underlying": ct.Underlying,
+			"lot_size":   ct.LotSize,
+		})
+	}
+	c.JSON(http.StatusOK, out)
+}
+
 // GetQuote handles GET /api/market/quote?symbol=RELIANCE
 func (h *MarketHandler) GetQuote(c *gin.Context) {
 	symbol := c.Query("symbol")
-	valid, invalid := validSymbols([]string{symbol})
+	valid, invalid := validSymbols([]string{symbol}, futuresVisibleTo(c))
 	if len(valid) == 0 {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "unknown symbol", "symbol": invalid})
 		return
@@ -77,7 +123,7 @@ func (h *MarketHandler) GetQuote(c *gin.Context) {
 // GetQuotes handles GET /api/market/quotes?symbols=RELIANCE,TCS,INFY
 func (h *MarketHandler) GetQuotes(c *gin.Context) {
 	raw := strings.Split(c.Query("symbols"), ",")
-	valid, invalid := validSymbols(raw)
+	valid, invalid := validSymbols(raw, futuresVisibleTo(c))
 	if len(valid) == 0 {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "no valid symbols given", "invalid": invalid})
 		return
@@ -142,7 +188,7 @@ func maxOutputSize(interval string) int {
 // "1M" chart shows decades of history compactly as one candle per month.
 // "all" means every stored daily bar, uncapped.
 func (h *MarketHandler) GetCandles(c *gin.Context) {
-	valid, invalid := validSymbols([]string{c.Query("symbol")})
+	valid, invalid := validSymbols([]string{c.Query("symbol")}, futuresVisibleTo(c))
 	if len(valid) == 0 {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "unknown symbol", "symbol": invalid})
 		return

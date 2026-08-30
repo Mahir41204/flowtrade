@@ -180,6 +180,63 @@ func SymbolScoped(engineKey string) bool {
 	return universeScopedEngineKeys[engineKey]
 }
 
+// ResolveFuturesUniverse is ResolveUniverse for an InstrumentType == "futures"
+// automation: the same all/watchlist/custom rules, but filtered against the
+// continuous single-stock-futures catalog (marketdata.FUTSymbolMap) and
+// defaulting to marketdata.FUTSymbols instead of NSESymbols. A watchlist entry
+// is matched by its equity ticker OR its "-FUT" ticker, so a user whose
+// watchlist holds "RELIANCE" gets RELIANCE-FUT in a futures automation.
+func ResolveFuturesUniverse(userID uuid.UUID, mode string, customSymbols []string) (symbols []marketdata.Symbol, source string) {
+	switch mode {
+	case UniverseModeCustom:
+		if picked := filterKnownFuturesSymbols(customSymbols); len(picked) > 0 {
+			return picked, UniverseAutomation
+		}
+		return marketdata.FUTSymbols, UniverseDefault
+	case UniverseModeAll:
+		return marketdata.FUTSymbols, UniverseDefault
+	}
+
+	var tickers []string
+	if err := database.DB.Model(&models.WatchlistItem{}).
+		Where("user_id = ?", userID).
+		Order("created_at asc").
+		Pluck("symbol", &tickers).Error; err != nil {
+		zap.L().Warn("engine: failed to read watchlist for futures universe selection, falling back to the full futures catalog",
+			zap.String("user_id", userID.String()), zap.Error(err))
+		return marketdata.FUTSymbols, UniverseDefault
+	}
+	if len(tickers) == 0 {
+		return marketdata.FUTSymbols, UniverseDefault
+	}
+	if picked := filterKnownFuturesSymbols(tickers); len(picked) > 0 {
+		return picked, UniverseWatchlist
+	}
+	return marketdata.FUTSymbols, UniverseDefault
+}
+
+// filterKnownFuturesSymbols is filterKnownSymbols against the futures catalog.
+// Each input ticker is accepted as either the "-FUT" ticker itself or the bare
+// equity ticker of a catalogued future.
+func filterKnownFuturesSymbols(tickers []string) []marketdata.Symbol {
+	picked := make([]marketdata.Symbol, 0, len(tickers))
+	seen := make(map[string]bool, len(tickers))
+	for _, t := range tickers {
+		sym, ok := marketdata.FUTSymbolMap[t]
+		if !ok {
+			if ft, has := marketdata.FuturesTickerFor(t); has {
+				sym, ok = marketdata.FUTSymbolMap[ft]
+			}
+		}
+		if !ok || seen[sym.Ticker] {
+			continue
+		}
+		seen[sym.Ticker] = true
+		picked = append(picked, sym)
+	}
+	return picked
+}
+
 // filterKnownSymbols dedupes a raw ticker list and drops anything not in
 // the tracked universe (no bars behind it, so every strategy would skip it
 // anyway -- dropping here makes that explicit instead of silently thin).

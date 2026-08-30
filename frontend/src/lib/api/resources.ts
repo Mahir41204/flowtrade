@@ -35,6 +35,7 @@ import type {
   LiveCandle,
   WatchlistItem,
   SymbolMeta,
+  FuturesSymbolMeta,
   AdminUserSummary,
   FlattenResult,
   LivePortfolio,
@@ -569,6 +570,9 @@ export const automationsApi = {
     timeframe?: string;
     /** Only read when timeframe is "custom" -- bucket size in trading days. */
     custom_timeframe_days?: number;
+    /** "equity" (default) or "futures" -- futures ranks over the continuous
+     * "-FUT" universe and is paper-only + feature-flag gated. */
+    instrument_type?: "equity" | "futures";
   }) =>
     apiRequest<Automation>("/api/automations", {
       method: "POST",
@@ -613,6 +617,7 @@ export const automationsApi = {
       symbols?: string[];
       timeframe?: string;
       custom_timeframe_days?: number;
+      instrument_type?: "equity" | "futures";
     },
   ) =>
     apiRequest<Automation>(`/api/automations/${id}/config`, {
@@ -908,6 +913,10 @@ export const marketApi = {
   /** Static ticker/name/sector metadata for the tracked NIFTY 500 universe --
    * no price, no upstream call. Use for labels/allocation, not quotes. */
   symbols: () => apiRequest<SymbolMeta[]>("/api/market/symbols"),
+  /** Catalogued NSE single-stock futures (continuous "-FUT" tickers), each
+   * with its lot size. Gated behind FLAG_SINGLE_STOCK_FUTURES (403 otherwise);
+   * admins always see it. */
+  futuresSymbols: () => apiRequest<FuturesSymbolMeta[]>("/api/market/futures-symbols"),
   quote: (symbol: string) => apiRequest<LiveQuote>("/api/market/quote", { query: { symbol } }),
   quotes: (symbols: string[]) =>
     apiRequest<Record<string, LiveQuote>>("/api/market/quotes", {

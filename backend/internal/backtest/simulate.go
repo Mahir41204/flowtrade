@@ -58,7 +58,25 @@ func simulate(
 	startIdx, endIdx int,
 	capital float64,
 	periodsPerYear float64,
+	lotSizeOf func(symbol string, day time.Time) float64,
 ) PeriodResult {
+	// floorLot is the identity for an equity run (lotSizeOf == nil), so
+	// equity output is byte-identical to before this parameter existed. For a
+	// futures run it floors a target quantity to a whole exchange lot.
+	floorLot := func(q float64, symbol string, day time.Time) float64 {
+		if lotSizeOf == nil {
+			return q
+		}
+		ls := lotSizeOf(symbol, day)
+		if ls < 1 {
+			ls = 1
+		}
+		lots := math.Floor(q/ls + 1e-9)
+		if lots <= 0 {
+			return 0
+		}
+		return lots * ls
+	}
 	cash := capital
 	positions := map[string]models.Position{}
 	openedAt := map[string]time.Time{}
@@ -156,7 +174,7 @@ func simulate(
 			if price <= 0 {
 				continue
 			}
-			targetQty := (target.TargetWeight * capital) / price
+			targetQty := floorLot((target.TargetWeight*capital)/price, target.Symbol, day)
 			current := positions[target.Symbol]
 			delta := targetQty - current.Qty
 			if delta >= 0 || math.Abs(delta*price) < minNotional {
@@ -196,7 +214,7 @@ func simulate(
 			if price <= 0 {
 				continue
 			}
-			targetQty := (target.TargetWeight * capital) / price
+			targetQty := floorLot((target.TargetWeight*capital)/price, target.Symbol, day)
 			current := positions[target.Symbol]
 			delta := targetQty - current.Qty
 			if delta <= 0 || math.Abs(delta*price) < minNotional {
@@ -221,6 +239,14 @@ func simulate(
 					continue // truly can't afford even a minimal position
 				}
 				delta = affordableNotional / price
+				if lotSizeOf != nil {
+					// Keep a cash-constrained futures buy on a whole-lot
+					// boundary; if it can't afford a single lot, skip.
+					delta = floorLot(current.Qty+delta, target.Symbol, day) - current.Qty
+					if delta <= 0 {
+						continue
+					}
+				}
 				notional = delta * price
 				cost = notional * transactionCostBps / 10000
 			}

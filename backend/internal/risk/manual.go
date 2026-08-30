@@ -56,6 +56,10 @@ type ManualRequest struct {
 	// Price is the reference price the order will execute at (the marketable
 	// price for a market order, the limit for a limit order).
 	Price float64
+	// LotSizeOverride is a test-only hook -- see EvalRequest.LotSizeOverride.
+	// Production leaves it 0; lotSizeForManual resolves the real lot from
+	// marketdata.LotSizeFor(Symbol).
+	LotSizeOverride float64
 }
 
 // ValidateManual runs the account-level and position-level gates against a
@@ -74,11 +78,17 @@ func ValidateManual(req ManualRequest, universe []marketdata.Symbol) Decision {
 			Reason: "Quantity must be at least one share",
 			Stages: []StageResult{{Stage: "quantity_check", Status: "reject", Reason: "Quantity must be positive"}}})
 	}
-	// Whole shares, same rule the automated path enforces (see quantity.go).
-	if req.Qty != RoundBuyQty(req.Qty) {
+	// Whole shares (equity) or whole lots (futures) -- same rule the automated
+	// path enforces (see quantity.go). lot is 1 for cash equity.
+	lot := lotSizeForManual(req)
+	if req.Qty != RoundToLot(req.Qty, lot) {
+		msg := fmt.Sprintf("Quantity must be a whole number of shares -- NSE cash equity cannot trade %.4f units", req.Qty)
+		if lot > 1 {
+			msg = fmt.Sprintf("Quantity must be a whole multiple of the %.0f-unit lot size for %s (you asked for %.4f)", lot, req.Symbol, req.Qty)
+		}
 		return manualAudit(req, Decision{Approved: false,
-			Reason: fmt.Sprintf("Quantity must be a whole number of shares -- NSE cash equity cannot trade %.4f units", req.Qty),
-			Stages: []StageResult{{Stage: "quantity_check", Status: "reject", Reason: "Fractional quantity", RuleTriggered: "fractional_quantity"}}})
+			Reason: msg,
+			Stages: []StageResult{{Stage: "quantity_check", Status: "reject", Reason: "Quantity not a whole lot", RuleTriggered: "fractional_quantity"}}})
 	}
 
 	// The kill switch is the one control that applies to BOTH directions --
@@ -143,7 +153,7 @@ func ValidateManual(req ManualRequest, universe []marketdata.Symbol) Decision {
 		return manualAudit(req, Decision{Approved: false, Reason: reason, Stages: stages})
 	}
 	if notional > headroom.MaxAdditionalNotional {
-		maxShares := AffordableQty(headroom.MaxAdditionalNotional, req.Price)
+		maxShares := AffordableLotQty(headroom.MaxAdditionalNotional, req.Price, lot)
 		detail := fmt.Sprintf(
 			"This order (Rs.%.0f) exceeds the Rs.%.0f of headroom left under your position, sector, allocation and cash-reserve limits.",
 			notional, headroom.MaxAdditionalNotional)

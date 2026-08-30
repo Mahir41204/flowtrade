@@ -312,6 +312,7 @@ func SetupRoutes(r *gin.Engine) {
 			marketGroup.Use(middleware.RateLimit("market-data", 240, time.Minute))
 			{
 				marketGroup.GET("/symbols", marketHandler.GetSymbols)
+				marketGroup.GET("/futures-symbols", marketHandler.GetFuturesSymbols)
 				marketGroup.GET("/quote", marketHandler.GetQuote)
 				marketGroup.GET("/quotes", marketHandler.GetQuotes)
 				marketGroup.GET("/candles", marketHandler.GetCandles)
@@ -398,6 +399,14 @@ func SetupRoutes(r *gin.Engine) {
 				adminGroup.POST("/strategies/:id/sebi-registration", tradingOrHigher, adminHandler.FileSEBIRegistration)
 				adminGroup.POST("/sebi-registrations/:id/revoke", tradingOrHigher, adminHandler.RevokeSEBIRegistration)
 				adminGroup.PATCH("/strategies/:id/min-capital", platformAdminOnly, adminHandler.UpdateMinCapital)
+				// NSE single-stock futures (pre-launch, admin-only). The
+				// backtest is genuine CPU work like the public one, so it
+				// carries the same rate limit; it never touches marketplace
+				// stats (RunAndPersist forces updateMarketplace=false for a
+				// futures run).
+				adminGroup.POST("/strategies/:id/backtest-futures", platformAdminOnly,
+					middleware.RateLimit("admin-futures-backtest", 6, time.Minute), backtestHandler.RunFutures)
+				adminGroup.PATCH("/strategies/:id/futures-capable", platformAdminOnly, adminHandler.UpdateFuturesCapable)
 				// Community-strategy moderation queue -- viewing is
 				// read-only-safe (anyAdminScope); resolving (optionally
 				// unpublishing the reported strategy) is the same

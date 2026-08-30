@@ -184,14 +184,29 @@ function PaperTrading() {
                     return (
                       <tr key={p.id}>
                         <td className="px-5 py-3">
-                          <p className="font-medium">{p.symbol}</p>
+                          <p className="font-medium">
+                            {p.symbol}
+                            {p.instrument_type === "futures" && (
+                              <span className="ml-1.5 rounded bg-amber-500/15 px-1 py-0.5 text-[10px] font-semibold text-amber-600">
+                                FUT
+                              </span>
+                            )}
+                          </p>
                           {meta && (
                             <p className="text-xs text-muted-foreground">
                               {meta.name} · {meta.sector}
                             </p>
                           )}
                         </td>
-                        <td className="num px-5 py-3 text-right">{Number(p.qty)}</td>
+                        <td className="num px-5 py-3 text-right">
+                          {Number(p.qty)}
+                          {p.instrument_type === "futures" && p.lot_size ? (
+                            <span className="ml-1 text-xs text-muted-foreground">
+                              ({Number(p.qty) / p.lot_size} lot
+                              {Number(p.qty) / p.lot_size === 1 ? "" : "s"})
+                            </span>
+                          ) : null}
+                        </td>
                         <td className="num px-5 py-3 text-right">{price(Number(p.avg_cost))}</td>
                         <td className="num px-5 py-3 text-right">{price(ltp)}</td>
                         <td className="num px-5 py-3 text-right">{inr(value)}</td>

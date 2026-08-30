@@ -2,6 +2,7 @@ package backtest
 
 import (
 	"encoding/json"
+	"flowtrade/internal/config"
 	"flowtrade/internal/database"
 	"flowtrade/internal/marketdata"
 	"flowtrade/internal/models"
@@ -42,9 +43,22 @@ const DefaultWalkForwardWindows = 3
 // same default Config.Universe itself applies -- resolved here rather than
 // left to that default so the universe_size written onto strategy.Stats
 // reflects what was actually used, not zero.
-func RunAndPersist(strategy models.Strategy, requestedBy uuid.UUID, triggeredBy string, universe []marketdata.Symbol, updateMarketplace bool) (models.BacktestRun, []models.BacktestWindowResult, error) {
+func RunAndPersist(strategy models.Strategy, requestedBy uuid.UUID, triggeredBy string, universe []marketdata.Symbol, updateMarketplace bool, instrument string) (models.BacktestRun, []models.BacktestWindowResult, error) {
+	if instrument == "" {
+		instrument = "equity"
+	}
+	futures := instrument == "futures"
 	if len(universe) == 0 {
-		universe = marketdata.NSESymbols
+		if futures {
+			universe = marketdata.FUTSymbols
+		} else {
+			universe = marketdata.NSESymbols
+		}
+	}
+	// A futures run is admin-triggered only and must NEVER speak for the
+	// public marketplace card / Strategy Guide examples.
+	if futures {
+		updateMarketplace = false
 	}
 
 	result, err := Run(Config{
@@ -53,11 +67,14 @@ func RunAndPersist(strategy models.Strategy, requestedBy uuid.UUID, triggeredBy 
 		StrategyConfigJSON: strategy.Config,
 		Windows:            DefaultWalkForwardWindows,
 		Universe:           universe,
+		Instrument:         instrument,
+		RollOffsetDays:     config.AppConfig.FuturesRollOffsetDays,
 	})
 	if err != nil {
 		run := models.BacktestRun{
 			ID: uuid.New(), StrategyID: strategy.ID, RequestedByUserID: requestedBy,
 			TriggeredBy: triggeredBy, Status: "failed", ErrorMessage: err.Error(), Assumptions: "[]",
+			Instrument: instrument,
 		}
 		database.DB.Create(&run)
 		return run, nil, err
@@ -72,6 +89,7 @@ func RunAndPersist(strategy models.Strategy, requestedBy uuid.UUID, triggeredBy 
 		MaxDrawdownPct: result.Aggregate.MaxDrawdownPct, WinRatePct: result.Aggregate.WinRatePct,
 		TotalTrades: result.Aggregate.TotalTrades, AvgHoldDays: result.Aggregate.AvgHoldDays,
 		Assumptions: string(assumptionsJSON),
+		Instrument:  instrument,
 	}
 	if err := database.DB.Create(&run).Error; err != nil {
 		return run, nil, err

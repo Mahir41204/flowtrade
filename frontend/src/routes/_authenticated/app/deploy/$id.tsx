@@ -12,7 +12,7 @@ import {
 } from "@/lib/api/resources";
 import { ApiError } from "@/lib/api/http";
 import { useAuthUser, useIsAdmin, useFeatureFlag } from "@/lib/use-auth";
-import { FLAG_AI_RECOMMENDATIONS } from "@/lib/feature-flags";
+import { FLAG_AI_RECOMMENDATIONS, FLAG_SINGLE_STOCK_FUTURES } from "@/lib/feature-flags";
 import { PageBody, PageHeader, Section } from "@/components/rf/primitives";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -74,12 +74,16 @@ export function isDeployDisabled(opts: {
   brokerId: string | null | undefined;
   liveBlocked: boolean;
   liveConfirmed: boolean;
+  /** A futures deploy must be paper -- guards the brief window before the
+   * mode-pin effect runs. */
+  isFutures?: boolean;
 }): boolean {
   return (
     opts.submitting ||
     opts.belowMin ||
     opts.customPoolEmpty ||
     opts.phoneUnverified ||
+    (!!opts.isFutures && opts.mode === "live") ||
     (opts.mode === "live" && (!opts.brokerId || opts.liveBlocked || !opts.liveConfirmed))
   );
 }
@@ -114,6 +118,9 @@ function Deploy() {
   const [poolChoice, setPoolChoice] = useState<"all" | "watchlist" | "custom">("all");
   const [customSymbols, setCustomSymbols] = useState<string[]>([]);
   const [symbolSearch, setSymbolSearch] = useState("");
+  // "equity" (default) or "futures" -- the Instrument toggle only renders when
+  // the flag is on AND the strategy is futures-capable (see below).
+  const [instrument, setInstrument] = useState<"equity" | "futures">("equity");
   // Which bar granularity this deployment's strategy signals are generated
   // from -- "1day" (the default) is the ONLY behavior that existed before
   // this control did. See models.Automation.Timeframe's own doc comment for
@@ -222,14 +229,44 @@ function Deploy() {
   // missing one.
   const symbolScoped = strategy?.symbol_scoped ?? false;
 
+  // NSE single-stock futures: shown only when the feature flag is on (admins
+  // always) AND an admin has marked this strategy futures-capable. Futures is
+  // paper-only for now, so selecting it pins the mode to Paper.
+  const canUseFutures = useFeatureFlag(FLAG_SINGLE_STOCK_FUTURES);
+  const supportsFutures = strategy?.supports_futures ?? false;
+  const futuresAvailable = symbolScoped && canUseFutures && supportsFutures;
+  const isFutures = futuresAvailable && instrument === "futures";
+  // Matches config.FuturesMinCapital's default -- a display hint only; the
+  // server floors capital to its real configured value regardless.
+  const FUTURES_MIN_CAPITAL = 300000;
+
+  useEffect(() => {
+    if (isFutures && mode !== "paper") setMode("paper");
+  }, [isFutures, mode]);
+  useEffect(() => {
+    // An equity pool's tickers aren't valid futures tickers and vice versa.
+    setCustomSymbols([]);
+    setSymbolSearch("");
+  }, [instrument]);
+
   // Searchable source for the custom-pool picker -- the same tracked
-  // universe ResolveUniverse itself validates against server-side.
-  const { data: symbolMeta } = useQuery({
+  // universe ResolveUniverse itself validates against server-side. Equity
+  // strategies read the cash universe; a futures deploy reads the "-FUT"
+  // catalog instead.
+  const { data: equitySymbolMeta } = useQuery({
     queryKey: ["market-symbols"],
     queryFn: () => marketApi.symbols(),
-    enabled: !!user && symbolScoped,
+    enabled: !!user && symbolScoped && !isFutures,
     staleTime: 60 * 60_000,
   });
+  const { data: futuresSymbolMeta } = useQuery({
+    queryKey: ["market-futures-symbols"],
+    queryFn: () => marketApi.futuresSymbols(),
+    enabled: !!user && symbolScoped && isFutures,
+    staleTime: 60 * 60_000,
+  });
+  const symbolMeta = (isFutures ? futuresSymbolMeta : equitySymbolMeta) as
+    Array<{ ticker: string; name: string; sector: string }> | undefined;
   const symbolMatches =
     symbolSearch.trim().length > 0
       ? (symbolMeta ?? [])
@@ -266,7 +303,7 @@ function Deploy() {
       await automationsApi.create({
         strategy_id: strategy.id,
         broker_connection_id: mode === "live" ? brokerId || null : null,
-        mode,
+        mode: isFutures ? "paper" : mode,
         capital,
         risk_config: { max_daily_loss_pct: dailyLoss, max_position_pct: posSize },
         // Fixed-sleeve strategies ignore this server-side regardless, but
@@ -276,6 +313,7 @@ function Deploy() {
         symbols: symbolScoped && poolChoice === "custom" ? customSymbols : undefined,
         timeframe,
         custom_timeframe_days: timeframe === "custom" ? customDays : undefined,
+        instrument_type: isFutures ? "futures" : "equity",
       });
       qc.invalidateQueries();
       toast.success("Automation started");
@@ -289,7 +327,10 @@ function Deploy() {
 
   if (!strategy) return <div className="p-10 text-sm text-muted-foreground">Loading strategy…</div>;
 
-  const belowMin = capital < Number(strategy.min_capital);
+  const effectiveMinCapital = isFutures
+    ? Math.max(Number(strategy.min_capital), FUTURES_MIN_CAPITAL)
+    : Number(strategy.min_capital);
+  const belowMin = capital < effectiveMinCapital;
 
   return (
     <>
@@ -314,7 +355,7 @@ function Deploy() {
                   <Input
                     type="number"
                     value={capitalText}
-                    min={Number(strategy.min_capital)}
+                    min={effectiveMinCapital}
                     onChange={(e) => setCapitalText(e.target.value)}
                     className={`mt-1.5 ${belowMin ? "border-destructive focus-visible:ring-destructive" : ""}`}
                   />
@@ -322,8 +363,8 @@ function Deploy() {
                     className={`mt-1 text-xs ${belowMin ? "font-medium text-destructive" : "text-muted-foreground"}`}
                   >
                     {belowMin
-                      ? `Below this strategy's minimum -- raise to at least ${inr(Number(strategy.min_capital))} to deploy.`
-                      : `Min for this strategy: ${inr(Number(strategy.min_capital))}`}
+                      ? `Below the minimum -- raise to at least ${inr(effectiveMinCapital)} to deploy${isFutures ? " (a single futures lot is often several lakh)" : ""}.`
+                      : `Min for this ${isFutures ? "futures deploy" : "strategy"}: ${inr(effectiveMinCapital)}`}
                   </p>
                   {mode === "live" && livePortfolio && livePortfolio.connections_included > 0 && (
                     <p
@@ -350,13 +391,15 @@ function Deploy() {
                     </button>
                     <button
                       onClick={() => setMode("live")}
-                      disabled={liveBlocked}
+                      disabled={liveBlocked || isFutures}
                       title={
-                        adminOnlyBlocked
-                          ? "Live trading is admin-only right now"
-                          : liveBlocked
-                            ? "See the requirements below"
-                            : undefined
+                        isFutures
+                          ? "Single-stock futures are paper-only right now"
+                          : adminOnlyBlocked
+                            ? "Live trading is admin-only right now"
+                            : liveBlocked
+                              ? "See the requirements below"
+                              : undefined
                       }
                       className={`rounded-md border px-3 py-2 text-sm disabled:cursor-not-allowed disabled:opacity-50 ${mode === "live" ? "border-destructive bg-destructive/10 text-destructive" : "border-border bg-surface"}`}
                     >
@@ -461,8 +504,42 @@ function Deploy() {
               </Section>
             )}
 
+            {futuresAvailable && (
+              <Section
+                title="Instrument"
+                subtitle="Trade the cash stock, or its NSE single-stock futures contract."
+              >
+                <div className="space-y-3 p-5">
+                  <div className="flex items-center rounded-md border border-border bg-surface p-0.5 text-xs w-fit">
+                    <button
+                      onClick={() => setInstrument("equity")}
+                      className={`rounded px-3 py-1.5 font-medium transition-colors ${instrument === "equity" ? "bg-primary/10 text-primary" : "text-muted-foreground hover:text-foreground"}`}
+                    >
+                      Equity (cash)
+                    </button>
+                    <button
+                      onClick={() => setInstrument("futures")}
+                      className={`rounded px-3 py-1.5 font-medium transition-colors ${instrument === "futures" ? "bg-primary/10 text-primary" : "text-muted-foreground hover:text-foreground"}`}
+                    >
+                      Futures
+                    </button>
+                  </div>
+                  {isFutures && (
+                    <p className="rounded-md border border-amber-500/30 bg-amber-500/5 p-3 text-xs text-muted-foreground">
+                      Futures paper trading models the <strong>full contract value</strong> (price ×
+                      lot size × lots) as cash — no SPAN margin, no leverage, no daily
+                      mark-to-market. Long-only. Evaluated once per day on NSE end-of-day settlement
+                      prices, and available in <strong>paper mode only</strong> for now.
+                    </p>
+                  )}
+                </div>
+              </Section>
+            )}
+
             <Section
-              title="Stocks this strategy can trade"
+              title={
+                isFutures ? "Futures this strategy can trade" : "Stocks this strategy can trade"
+              }
               subtitle="The candidate pool it ranks over. Which of these it actually buys is the strategy's own decision, made on its criteria."
             >
               <div className="p-5">
@@ -826,6 +903,7 @@ function Deploy() {
                   brokerId,
                   liveBlocked,
                   liveConfirmed,
+                  isFutures,
                 })}
                 className={`mt-6 w-full text-primary-foreground ${mode === "live" ? "bg-destructive hover:bg-destructive/90" : "gradient-primary"}`}
               >

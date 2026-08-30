@@ -5,6 +5,7 @@ import (
 	"flowtrade/internal/backtest"
 	"flowtrade/internal/database"
 	"flowtrade/internal/engine"
+	"flowtrade/internal/marketdata"
 	"flowtrade/internal/models"
 	"net/http"
 
@@ -73,7 +74,7 @@ func (h *BacktestHandler) Run(c *gin.Context) {
 	// history on the strategy detail page; it just never speaks for everyone.
 	updateMarketplace := universeSource == engine.UniverseDefault
 
-	run, windows, err := backtest.RunAndPersist(strategy, userID.(uuid.UUID), "user", universe, updateMarketplace)
+	run, windows, err := backtest.RunAndPersist(strategy, userID.(uuid.UUID), "user", universe, updateMarketplace, "equity")
 	if err != nil {
 		status := http.StatusInternalServerError
 		// Both of these mean "we can't answer this", not "we broke" -- the
@@ -100,6 +101,60 @@ func (h *BacktestHandler) Run(c *gin.Context) {
 		"universe_source":     universeSource,
 		"universe_size":       len(universe),
 		"updated_marketplace": updateMarketplace,
+	})
+}
+
+// RunFutures backtests a strategy over the continuous single-stock-futures
+// universe (marketdata.FUTSymbols), sized in whole exchange lots against full
+// contract value. Admin-only (platform_admin scope on the route) -- futures is
+// pre-launch and its numbers must never touch the public marketplace card, so
+// this always persists with updateMarketplace=false (RunAndPersist forces it
+// for a "futures" instrument regardless).
+func (h *BacktestHandler) RunFutures(c *gin.Context) {
+	userID, _ := c.Get("user_id")
+	strategyUUID, err := uuid.Parse(c.Param("id"))
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid strategy ID"})
+		return
+	}
+
+	var strategy models.Strategy
+	if err := database.DB.First(&strategy, "id = ?", strategyUUID).Error; err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "strategy not found"})
+		return
+	}
+	if !strategy.FuturesCapable() {
+		c.JSON(http.StatusUnprocessableEntity, gin.H{
+			"error": strategy.Name + " is not enabled for single-stock futures. Turn on \"futures capable\" for it first."})
+		return
+	}
+	if !engine.SymbolScoped(strategy.EngineKey) {
+		c.JSON(http.StatusUnprocessableEntity, gin.H{
+			"error": strategy.Name + " does not rank over a stock pool, so it has no meaning on single-stock futures."})
+		return
+	}
+
+	run, windows, err := backtest.RunAndPersist(strategy, userID.(uuid.UUID), "admin-futures", marketdata.FUTSymbols, false, "futures")
+	if err != nil {
+		status := http.StatusInternalServerError
+		msg := "Unable to run this futures backtest right now."
+		if errors.Is(err, backtest.ErrNoUsableHistory) || errors.Is(err, backtest.ErrNotBacktestable) {
+			status = http.StatusUnprocessableEntity
+			msg = err.Error()
+			if errors.Is(err, backtest.ErrNoUsableHistory) {
+				msg = "No continuous futures history is stored yet -- run `cmd/futsync -full` first."
+			}
+		} else {
+			zap.L().Error("futures backtest: unexpected error at the API boundary", zap.Error(err))
+		}
+		c.JSON(status, gin.H{"error": msg, "run": run})
+		return
+	}
+
+	c.JSON(http.StatusCreated, gin.H{
+		"run": run, "windows": windows,
+		"instrument":    "futures",
+		"universe_size": len(marketdata.FUTSymbols),
 	})
 }
 

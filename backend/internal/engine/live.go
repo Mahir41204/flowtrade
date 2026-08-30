@@ -274,6 +274,17 @@ func (s *LiveRuntime) evaluate(auto models.Automation, universeCandles map[strin
 	}
 	cfg := ParseStrategyConfig(auto.Strategy.Config)
 
+	// Single-stock futures are paper-only in this stage. automation.go's
+	// Create/UpdateConfig already reject futures+live, so a "futures"
+	// automation should never reach the live runtime -- this guard is
+	// belt-and-braces for the Stage 4 sequencing, not a live futures path.
+	if auto.InstrumentType == "futures" {
+		s.logger.Warn("live: a futures automation reached the live runtime -- skipping (futures live trading is not enabled)",
+			zap.String("automation_id", auto.ID.String()))
+		database.DB.Model(&auto).Update("last_tick_at", now)
+		return
+	}
+
 	// Pacing gate -- identical rule to the simulated path (see engine.go's
 	// tick and pacing.go). Applied before the broker session is resolved, so
 	// a paced-out automation costs no vendor API calls at all.
@@ -478,7 +489,7 @@ func (s *LiveRuntime) evaluate(auto models.Automation, universeCandles map[strin
 		// price, so trading against one means a PRNG picked the quantity. The
 		// tick-level data gate only proves the universe as a whole is
 		// healthy; this is the per-symbol guard. See tradeablePrice.
-		if !tradeablePrice(price, priceSource, barTS, now) {
+		if !tradeablePrice(price, priceSource, barTS, now, target.Symbol) {
 			journal.Outcome = "noop"
 			journal.RiskReason = fmt.Sprintf(
 				"no fresh real market price for %s (price source %q) -- refusing to size a real order against a synthetic or stale series",

@@ -120,6 +120,10 @@ func main() {
 		"Paid trial gating (internal/billing) -- 7-day/strategy-count/trade-count paper-trial caps + Razorpay subscription checkout. No admin bypass on purpose -- flip on to test the caps themselves."); err != nil {
 		zap.L().Warn("failed to register feature flag", zap.String("key", featureflags.FlagPaidTrial), zap.Error(err))
 	}
+	if err := featureflags.EnsureDefined(featureflags.FlagSingleStockFutures,
+		"NSE single-stock futures -- admin-only paper trading + backtest on the continuous \"-FUT\" universe (free NSE F&O bhavcopy data). Flip on to open the deploy-page instrument toggle to all users."); err != nil {
+		zap.L().Warn("failed to register feature flag", zap.String("key", featureflags.FlagSingleStockFutures), zap.Error(err))
+	}
 
 	// The NSE trading-holiday calendar is maintained by hand and will lapse
 	// (see internal/risk/holidays.go). Warn while there's still time to add
@@ -323,6 +327,18 @@ func main() {
 		backtestScheduler := backtest.NewScheduler(logger)
 		backtestScheduler.Start()
 		defer backtestScheduler.Stop()
+
+		// 5f1. NSE F&O bhavcopy scheduler (internal/marketfeed) -- pulls each
+		// trading day's end-of-day derivatives bhavcopy and rebuilds the
+		// continuous single-stock-futures series in market_bars. Off unless
+		// FUTURES_DATA_ENABLED: single-stock futures are an admin-gated,
+		// opt-in capability and nothing reads the "-FUT" series until an
+		// operator has also run `cmd/futsync -full` once.
+		if config.AppConfig.FuturesDataEnabled {
+			futuresScheduler := marketfeed.NewFuturesScheduler(logger, config.AppConfig.FuturesRollOffsetDays)
+			futuresScheduler.Start()
+			defer futuresScheduler.Stop()
+		}
 
 		// 5f2. Suspicious-activity monitoring: rule-based sweeps over real
 		// recorded activity (risk decisions, fills, broker disconnects), see
