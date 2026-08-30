@@ -100,6 +100,38 @@ func (c *Client) Holdings(ctx context.Context, session broker.Session) ([]broker
 	return out, nil
 }
 
+// marginSummaryRow is getreportmarginsummary's real shape, confirmed
+// 2026-08-30 against a live production account -- NOT a flat object with
+// pre-named balance fields (what this originally, incorrectly, assumed),
+// but a ledger: one row per line item, e.g.
+// {"srno":102,"particulars":"Total Available Margin for Cash","amount":-3296.64}.
+// "particulars" is a free-text label, so matching it is substring/keyword
+// based (see marginRowValue), not an exact-string map key.
+type marginSummaryRow struct {
+	Particulars string  `json:"particulars"`
+	Amount      float64 `json:"amount"`
+}
+
+// marginRowValue sums the amount of every row whose particulars contains
+// needle (case-insensitive) -- sum, not first-match, in case MO ever splits
+// one figure across more than one row (e.g. per-segment cash lines) the way
+// some of its other report endpoints do. found reports whether ANY row
+// matched, so callers can distinguish "genuinely zero" from "this label
+// isn't in the ledger at all" the same way extractFloat's callers need to
+// (see that function's own doc comment) -- summing silently to 0 for a
+// label that plain doesn't exist would reintroduce the exact bug this
+// replaced.
+func marginRowValue(rows []marginSummaryRow, needle string) (sum float64, found bool) {
+	needle = strings.ToLower(needle)
+	for _, r := range rows {
+		if strings.Contains(strings.ToLower(r.Particulars), needle) {
+			sum += r.Amount
+			found = true
+		}
+	}
+	return sum, found
+}
+
 func (c *Client) Balance(ctx context.Context, session broker.Session) (broker.Balance, error) {
 	body := map[string]any{"userid": session.ExternalUserID}
 	data, err := c.do(ctx, "/rest/report/v3/getreportmarginsummary", body, &session)
@@ -107,38 +139,40 @@ func (c *Client) Balance(ctx context.Context, session broker.Session) (broker.Ba
 		return broker.Balance{}, fmt.Errorf("motilaloswal: fetching balance: %w", err)
 	}
 
-	// Some MO report endpoints return a single object, others a one-element
-	// array for the same shape of data -- handle both.
-	var obj map[string]any
-	if err := json.Unmarshal(data, &obj); err != nil {
-		var rows []map[string]any
-		if err := json.Unmarshal(data, &rows); err != nil || len(rows) == 0 {
+	// A single-object fallback stays here defensively -- some MO report
+	// endpoints return a bare object instead of a ledger array for certain
+	// account states (e.g. genuinely no margin activity yet) -- but the
+	// ledger-of-rows form below is the real, confirmed shape, not this.
+	var rows []marginSummaryRow
+	if err := json.Unmarshal(data, &rows); err != nil || len(rows) == 0 {
+		var obj map[string]any
+		if err := json.Unmarshal(data, &obj); err != nil {
 			zap.L().Warn("motilaloswal: unexpected balance shape", zap.ByteString("data", truncate(data, 500)))
 			return broker.Balance{}, fmt.Errorf("motilaloswal: decoding balance")
 		}
-		obj = rows[0]
+		return broker.Balance{
+			AvailableCash: extractFloat(obj, "availablecash", "cashavailable", "netavailablemargin"),
+			MarginUsed:    extractFloat(obj, "marginused", "utilizedmargin", "marginutilized"),
+			Total:         extractFloat(obj, "totalmargin", "netmarginavailable", "total"),
+		}, nil
 	}
 
-	balance := broker.Balance{
-		AvailableCash: extractFloat(obj, "availablecash", "cashavailable", "netavailablemargin"),
-		MarginUsed:    extractFloat(obj, "marginused", "utilizedmargin", "marginutilized"),
-		Total:         extractFloat(obj, "totalmargin", "netmarginavailable", "total"),
-	}
-	if balance == (broker.Balance{}) && len(obj) > 0 {
-		// Decoded fine, object is non-empty, yet all three candidate-name
-		// groups came up empty -- extractFloat can't tell "MO genuinely
-		// reports zero" from "none of these guessed keys exist in the real
-		// response" (see its own doc comment), so this is the only place
-		// that distinction can be made. A real live account showing an
-		// unchanging (in practice, stuck-at-zero) balance is exactly this:
-		// log the real object so the candidate lists above can be corrected
-		// against MO's actual field names instead of guessed again.
-		if raw, err := json.Marshal(obj); err == nil {
-			zap.L().Warn("motilaloswal: balance object matched none of the expected keys",
-				zap.ByteString("object", truncate(raw, 500)))
+	// "available margin for cash" confirmed live 2026-08-30 (see this
+	// function's own history). "margin used"/"total margin" are still a
+	// best-effort keyword guess -- not yet confirmed against a real ledger
+	// that has a nonzero used-margin line, hence the same
+	// log-the-real-thing-on-a-miss treatment extractFloat's callers get.
+	cash, cashFound := marginRowValue(rows, "available margin for cash")
+	used, usedFound := marginRowValue(rows, "margin used")
+	total, totalFound := marginRowValue(rows, "total margin")
+	if !cashFound || !usedFound || !totalFound {
+		if raw, err := json.Marshal(rows); err == nil {
+			zap.L().Warn("motilaloswal: margin summary ledger missing an expected particulars label",
+				zap.Bool("cash_found", cashFound), zap.Bool("used_found", usedFound), zap.Bool("total_found", totalFound),
+				zap.ByteString("rows", truncate(raw, 2000)))
 		}
 	}
-	return balance, nil
+	return broker.Balance{AvailableCash: cash, MarginUsed: used, Total: total}, nil
 }
 
 // resolveOrder bundles what PlaceOrder and ModifyOrder both need from a
