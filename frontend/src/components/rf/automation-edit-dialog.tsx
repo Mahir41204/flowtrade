@@ -126,7 +126,13 @@ export function AutomationEditDialog({
   // live.
   const transitioningToLive = automation.mode !== "live" && mode === "live";
   const trackRecordBlocked = shadowStatus ? !shadowStatus.eligible_for_live : false;
-  const sebiBlocked = strategy ? strategy.sebi_registration_status !== "registered" : true;
+  // SEBI algo-registration is waived for admins while live trading is
+  // admin-only (mirrors automation.go's Create/UpdateConfig, which skip the
+  // check when role == "admin"). A non-admin can't reach live mode at all
+  // right now (adminOnlyBlocked below), so this only changes what the
+  // requirements list shows the operator.
+  const sebiBlocked =
+    !isAdmin && (strategy ? strategy.sebi_registration_status !== "registered" : true);
   const kycBlocked = user ? user.kyc_status !== "verified" : true;
   const adminOnlyBlocked = !isAdmin;
   const liveBlocked = adminOnlyBlocked || trackRecordBlocked || sebiBlocked || kycBlocked;

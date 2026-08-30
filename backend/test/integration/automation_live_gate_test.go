@@ -13,11 +13,13 @@ import (
 )
 
 // These tests exist because api/handlers/automation.go's mode "live" gate
-// (KYC verified, strategy SEBI-registered, connected broker, and a 14-day
-// paper track record for the (user, strategy) pair) previously had zero
-// automated coverage -- this is the exact gate standing between a user and
-// a strategy placing real, unattended orders, and until now it was verified
-// by manual code review only.
+// (admin-only during rollout, KYC verified, connected broker, and a paper
+// track record for the (user, strategy) pair -- plus strategy
+// SEBI-registration, which is currently WAIVED for admins, see
+// TestCreateLiveAutomationWaivesSEBIForAdmins) previously had zero automated
+// coverage -- this is the exact gate standing between a user and a strategy
+// placing real, unattended orders, and until now it was verified by manual
+// code review only.
 
 // seedRegisteredStrategy creates a minimal, deployable Strategy row:
 // DataQuality left at its zero value so the 'real' DB default applies (not
@@ -105,13 +107,17 @@ func TestCreateLiveAutomationRequiresKYC(t *testing.T) {
 	}
 }
 
-func TestCreateLiveAutomationRequiresSEBIRegistration(t *testing.T) {
+// TestCreateLiveAutomationWaivesSEBIForAdmins: the SEBI algo-registration
+// check is skipped for admins while live trading is admin-only -- the
+// operator is trading their own account to verify the live path, not routing
+// a public strategy's order flow (see automation.go's Create, where the
+// check is guarded `role != "admin" && ...`). An unregistered strategy
+// therefore gets PAST the SEBI check and fails only on the missing broker
+// (400, not 422). The check re-applies to non-admins automatically once the
+// role gate ahead of it is lifted.
+func TestCreateLiveAutomationWaivesSEBIForAdmins(t *testing.T) {
 	db := testutil.RequireDB(t)
 	r := testutil.NewRouter()
-	// Live mode is admin-only during rollout (see automation.go's Create) --
-	// an admin identity is needed here so the request actually reaches the
-	// SEBI check this test is about, rather than being turned away earlier
-	// by that rollout gate.
 	token, userID := adminTokenFor(t, r, "livegate-sebi-"+uuid.NewString()[:8]+"@example.com")
 	uid, _ := uuid.Parse(userID)
 	// Strategy explicitly NOT SEBI-registered.
@@ -126,15 +132,17 @@ func TestCreateLiveAutomationRequiresSEBIRegistration(t *testing.T) {
 		"strategy_id": strategyID.String(), "mode": "live", "capital": 5000,
 	}, token, &resp)
 
-	if w.Code != http.StatusUnprocessableEntity {
-		t.Fatalf("live deploy against a non-SEBI-registered strategy: status = %d, want 422, body: %s", w.Code, w.Body.String())
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("admin live deploy of an unregistered strategy (no broker): status = %d, want 400 (past SEBI, blocked on missing broker), body: %s",
+			w.Code, w.Body.String())
 	}
 }
 
 func TestCreateLiveAutomationRequiresBrokerConnection(t *testing.T) {
 	db := testutil.RequireDB(t)
 	r := testutil.NewRouter()
-	// Same rollout-gate reasoning as TestCreateLiveAutomationRequiresSEBIRegistration.
+	// Admin identity so the request reaches the broker check rather than
+	// being turned away by the admin-only rollout gate first.
 	token, userID := adminTokenFor(t, r, "livegate-broker-"+uuid.NewString()[:8]+"@example.com")
 	uid, _ := uuid.Parse(userID)
 	strategyID := seedRegisteredStrategy(t, db, "registered")

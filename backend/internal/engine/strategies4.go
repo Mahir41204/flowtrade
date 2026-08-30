@@ -167,6 +167,15 @@ const atrStopPeriod = 14
 func stackExitSignal(closes []float64, c []marketdata.Candle, avgCost float64, fastLen, midLen, slowLen int, atrStopMult float64) (exit bool, reason, rule string) {
 	price := closes[len(closes)-1]
 	mid := marketdata.SMA(closes, midLen)
+	// A stricter "exit on ANY non-bullish stack ordering, not just the fully
+	// bearish one" variant was tried and reverted (2026-08-27, on the
+	// platform owner's own instruction after seeing the backtest): it
+	// matched a described intent but performed consistently worse in both
+	// halves of history (more whipsaw exits on brief partial mismatches
+	// that would have recovered) -- see flowtrade_ma_stack_stackexit_review
+	// memory. Only the fully-reversed bearish stack exits here; don't
+	// re-introduce !bullish as an exit trigger without a genuinely
+	// different backtest result than that one.
 	_, bearish := maStack(closes, fastLen, midLen, slowLen)
 	atr := marketdata.ATR(c, atrStopPeriod)
 	stopPrice := avgCost - atrStopMult*atr

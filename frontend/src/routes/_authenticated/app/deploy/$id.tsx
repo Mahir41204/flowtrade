@@ -8,6 +8,7 @@ import {
   watchlistApi,
   marketApi,
   riskApi,
+  portfoliosApi,
 } from "@/lib/api/resources";
 import { ApiError } from "@/lib/api/http";
 import { useAuthUser, useIsAdmin, useFeatureFlag } from "@/lib/use-auth";
@@ -166,7 +167,13 @@ function Deploy() {
   // The backend applies a paper-track-record gate before "live" is reachable
   // (see automation.go's Create) -- this mirrors that status.
   const trackRecordBlocked = shadowStatus ? !shadowStatus.eligible_for_live : false;
-  const sebiBlocked = strategy ? strategy.sebi_registration_status !== "registered" : true;
+  // SEBI algo-registration is waived for admins while live trading is
+  // admin-only -- mirrors automation.go's Create/UpdateConfig, which skip
+  // the check when role == "admin". A non-admin is blocked from live by
+  // adminOnlyBlocked below regardless, so this only affects what the
+  // requirements list shows the operator.
+  const sebiBlocked =
+    !isAdmin && (strategy ? strategy.sebi_registration_status !== "registered" : true);
   const kycBlocked = user ? user.kyc_status !== "verified" : true;
   // Backend enforces this independently (automation.go's Create) -- this is
   // UX only, so a non-admin doesn't get confused chasing KYC/SEBI/track-
@@ -179,6 +186,24 @@ function Deploy() {
     queryFn: async () => (await brokersApi.list()).filter((b) => b.status === "connected"),
     enabled: !!user,
   });
+
+  // Real cash + open-position value read fresh from the connected broker(s)
+  // -- the same figure GET /api/portfolios/live shows on the dashboard, and
+  // the same one the backend validates allocated capital against for a live
+  // deploy (committedCapitalExceedsPortfolio's live branch). Only fetched
+  // once "live" is actually selected.
+  const { data: livePortfolio } = useQuery({
+    queryKey: ["portfolio-live", user?.id],
+    queryFn: () => portfoliosApi.live(),
+    enabled: !!user && mode === "live",
+  });
+  const liveAccountValue = livePortfolio ? livePortfolio.cash + livePortfolio.equity_value : null;
+  const liveOverAllocated =
+    mode === "live" &&
+    livePortfolio != null &&
+    livePortfolio.connections_included > 0 &&
+    liveAccountValue != null &&
+    capital > liveAccountValue;
 
   // The candidate pool this deployment will actually get -- mirrors
   // engine.ResolveUniverse on the backend, shown here so the answer to "which
@@ -300,6 +325,19 @@ function Deploy() {
                       ? `Below this strategy's minimum -- raise to at least ${inr(Number(strategy.min_capital))} to deploy.`
                       : `Min for this strategy: ${inr(Number(strategy.min_capital))}`}
                   </p>
+                  {mode === "live" && livePortfolio && livePortfolio.connections_included > 0 && (
+                    <p
+                      className={`mt-1 text-xs ${liveOverAllocated ? "font-medium text-destructive" : "text-muted-foreground"}`}
+                    >
+                      {liveOverAllocated
+                        ? `Only ${inr(liveAccountValue ?? 0)} available in your broker account -- lower the capital or add funds before deploying.`
+                        : `Available in your broker account: ${inr(livePortfolio.cash)}${
+                            livePortfolio.equity_value > 0
+                              ? ` · ${inr(livePortfolio.equity_value)} in open positions`
+                              : ""
+                          }`}
+                    </p>
+                  )}
                 </div>
                 <div>
                   <Label>Execution mode</Label>

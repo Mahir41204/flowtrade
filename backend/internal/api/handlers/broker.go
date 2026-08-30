@@ -75,6 +75,16 @@ func betaModeBlocked(c *gin.Context, brokerCode string) bool {
 	if !config.AppConfig.BetaMode {
 		return false
 	}
+	// Admins bypass the beta gate: live trading is being verified end-to-end
+	// against a real broker account, which requires connecting one. Every
+	// other beta user still gets the "coming soon" response below -- broker
+	// connections and live trading aren't open to them yet. role is the JWT
+	// claim (middleware.JWTAuth), the same source middleware.RequireRole and
+	// the live-deploy gates in automation.go read, so a stale client-side
+	// check can't spoof it.
+	if role, _ := c.Get("role"); role == "admin" {
+		return false
+	}
 	c.JSON(http.StatusServiceUnavailable, gin.H{
 		"code": "beta_mode",
 		"error": "FlowTrade is currently in beta testing. Broker connections and live " +

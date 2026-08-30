@@ -65,6 +65,23 @@ func simulate(
 	var trades []Trade
 	equityCurve := make([]float64, 0, endIdx-startIdx)
 
+	// lastRebalanceAt mirrors engine.go/live.go's auto.LastRebalanceAt gate
+	// (engine.go:850, live.go:389): a strategy that declares a non-zero
+	// RebalanceIntervalMinutes (weekly/monthly/quarterly/annual -- anything
+	// that isn't the event-driven RebalanceIntervalMinutes=0 strategies) is
+	// only allowed to ACT on a fresh set of targets once that interval has
+	// elapsed since it last actually traded, in both the live engine and
+	// here. Before this, simulate() called stratFn every single day and
+	// applied whatever it returned immediately regardless of this field --
+	// silently re-ranking/re-rebalancing a WEEKLY strategy like Contrarian
+	// Rotation (short_term_reversal) DAILY, ~7x its real turnover, which
+	// alone was enough to turn a strategy with a genuinely positive
+	// per-trade edge (65% win rate, +6.3% avg P&L) into a -35% CAGR / 98%
+	// max-drawdown backtest result purely from paying the transaction cost
+	// thousands of extra times. Zero value (time.Time{}) means "never
+	// rebalanced yet" -- matches auto.LastRebalanceAt == nil, always due.
+	var lastRebalanceAt time.Time
+
 	// cursor[symbol] is how many of that symbol's bars (from the start) are
 	// "as of" the current day -- candles[symbol] == fullCandles[symbol][:cursor[symbol]],
 	// and a symbol absent from candles has cursor 0 (no bars yet). Seeded via
@@ -108,6 +125,19 @@ func simulate(
 			Now:              day,
 		}
 		res := stratFn(ctx)
+
+		if res.RebalanceIntervalMinutes > 0 && !lastRebalanceAt.IsZero() &&
+			day.Sub(lastRebalanceAt) < time.Duration(res.RebalanceIntervalMinutes)*time.Minute {
+			// Not due yet -- hold existing positions unchanged and mark
+			// today's equity, but don't touch res.Targets at all this tick.
+			equity := cash
+			for symbol, pos := range positions {
+				equity += pos.Qty * lastClose(candles[symbol])
+			}
+			equityCurve = append(equityCurve, equity)
+			continue
+		}
+		actedThisTick := false
 
 		// Sells before buys, in two passes over the SAME tick's targets --
 		// not just cleaner, but required for correctness. A strategy that
@@ -158,6 +188,7 @@ func simulate(
 				PnL: pnl, HoldDays: holdDays,
 				EntryDate: entryDate, EntryPrice: current.AvgCost,
 			})
+			actedThisTick = true
 		}
 
 		for _, target := range res.Targets {
@@ -205,6 +236,11 @@ func simulate(
 				openedAt[target.Symbol] = day
 			}
 			trades = append(trades, Trade{Symbol: target.Symbol, Side: "buy", Qty: delta, Price: price, Date: day})
+			actedThisTick = true
+		}
+
+		if actedThisTick {
+			lastRebalanceAt = day
 		}
 
 		equity := cash

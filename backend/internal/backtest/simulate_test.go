@@ -166,6 +166,66 @@ func TestSimulateSkipsARebalanceBelowMinNotional(t *testing.T) {
 	}
 }
 
+// TestSimulateGatesOnRebalanceInterval covers the fix for a real bug: a
+// weekly/monthly/quarterly/annual-rebalance strategy (RebalanceIntervalMinutes
+// > 0) was being re-evaluated AND re-applied every single simulated day,
+// exactly like an event-driven strategy (RebalanceIntervalMinutes == 0) --
+// simulate() never checked the field at all. The live engine
+// (engine.go/live.go) always gated real trading on auto.LastRebalanceAt; this
+// mismatch meant the backtest tested a materially higher-turnover strategy
+// than the one that actually runs live, silently. For Contrarian Rotation
+// (short_term_reversal, weekly) this alone was enough to turn a strategy
+// whose closed trades individually had a 65% win rate and +6.3% average P&L
+// into a -35% CAGR / 98% max-drawdown backtest result, purely from paying
+// the transaction cost roughly 7x as often as the strategy actually would
+// live.
+func TestSimulateGatesOnRebalanceInterval(t *testing.T) {
+	days := make([]time.Time, 9)
+	fullCandles := map[string][]marketdata.Candle{"A": make([]marketdata.Candle, 9), "B": make([]marketdata.Candle, 9)}
+	for i := 0; i < 9; i++ {
+		days[i] = day(i)
+		fullCandles["A"][i] = candle(i, 100)
+		fullCandles["B"][i] = candle(i, 50)
+	}
+	dayIndex := map[time.Time]int{}
+	for i, d := range days {
+		dayIndex[d] = i
+	}
+
+	const weeklyMinutes = 7 * 24 * 60
+	strat := func(ctx engine.StrategyContext) engine.StrategyResult {
+		if dayIndex[ctx.Now] == 0 {
+			return engine.StrategyResult{
+				Targets:                  []engine.TargetPosition{{Symbol: "A", TargetWeight: 1.0}},
+				RebalanceIntervalMinutes: weeklyMinutes,
+			}
+		}
+		// From day 1 onward the strategy WANTS to be fully in B instead --
+		// whether that actually happens on day 1 or is held off until day 7
+		// is exactly what's under test.
+		return engine.StrategyResult{
+			Targets:                  []engine.TargetPosition{{Symbol: "A", TargetWeight: 0}, {Symbol: "B", TargetWeight: 1.0}},
+			RebalanceIntervalMinutes: weeklyMinutes,
+		}
+	}
+
+	result := simulate(strat, nil, nil, fullCandles, days, 0, 9, 10000, tradingDaysPerYear)
+
+	var switchDay time.Time
+	for _, tr := range result.Trades {
+		if tr.Symbol == "B" && tr.Side == "buy" {
+			switchDay = tr.Date
+		}
+	}
+	if switchDay.IsZero() {
+		t.Fatal("never switched into B at all")
+	}
+	if switchDay.Before(day(7)) {
+		t.Errorf("switched into B on %v, before day 7 -- a weekly-rebalance strategy must not act on new targets until "+
+			"7 days after its last real trade (day 0), not every single day", switchDay)
+	}
+}
+
 func TestSummarizeComputesWinRateAndTotalTrades(t *testing.T) {
 	start := day(0)
 	end := day(10)

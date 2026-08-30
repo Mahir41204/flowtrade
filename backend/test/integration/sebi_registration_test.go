@@ -104,37 +104,14 @@ func TestRevokeSEBIRegistrationSetsStrategyRevoked(t *testing.T) {
 	}
 }
 
-func TestSEBIRegistrationBlocksLiveDeployUntilRegistered(t *testing.T) {
-	db := testutil.RequireDB(t)
-	r := testutil.NewRouter()
-	tokenAdmin, userID := adminTokenFor(t, r, "sebi-live-gate-"+uuid.NewString()[:8]+"@example.com")
-	uid, _ := uuid.Parse(userID)
-	strategyID := seedRegisteredStrategy(t, db, "unregistered")
-	seedPaperTrackRecord(t, db, uid, strategyID, 30)
-	verifyKYC(t, db, userID)
-
-	// Unregistered: refused.
-	wBefore := testutil.DoJSON(t, r, http.MethodPost, "/api/automations", map[string]any{
-		"strategy_id": strategyID.String(), "mode": "live", "capital": 5000,
-	}, tokenAdmin, nil)
-	if wBefore.Code != http.StatusUnprocessableEntity {
-		t.Fatalf("live deploy before registering: status = %d, want 422, body: %s", wBefore.Code, wBefore.Body.String())
-	}
-
-	testutil.DoJSON(t, r, http.MethodPost, "/api/admin/strategies/"+strategyID.String()+"/sebi-registration",
-		map[string]any{"status": "registered", "registration_number": "SEBI/ALGO/2026/GATE"}, tokenAdmin, nil)
-
-	// Registered, but still no broker connection -- the gate should now be
-	// past the SEBI check specifically (400 for missing broker, not 422 for
-	// SEBI), confirming the new filing flow feeds the exact same gate the
-	// old bare status string did.
-	wAfter := testutil.DoJSON(t, r, http.MethodPost, "/api/automations", map[string]any{
-		"strategy_id": strategyID.String(), "mode": "live", "capital": 5000,
-	}, tokenAdmin, nil)
-	if wAfter.Code != http.StatusBadRequest {
-		t.Errorf("live deploy after registering (no broker): status = %d, want 400, body: %s", wAfter.Code, wAfter.Body.String())
-	}
-}
+// The SEBI algo-registration filing -> strategy.sebi_registration_status
+// wiring is covered by TestFileSEBIRegistrationUpdatesStrategyStatus and
+// TestRevokeSEBIRegistrationSetsStrategyRevoked above. Its effect on the
+// live-deploy gate is exercised by
+// automation_live_gate_test.go's TestCreateLiveAutomationWaivesSEBIForAdmins
+// -- while live trading is admin-only, that check is waived for the one role
+// that can reach it, so there is no longer a "blocks live deploy until
+// registered" path to assert here.
 
 func TestSEBIRegistrationRoutesRequireAdmin(t *testing.T) {
 	db := testutil.RequireDB(t)

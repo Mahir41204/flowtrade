@@ -3,11 +3,14 @@ package integration
 import (
 	"net/http"
 	"testing"
+	"time"
 
+	"flowtrade/internal/broker"
 	"flowtrade/internal/models"
 	"flowtrade/test/testutil"
 
 	"github.com/google/uuid"
+	"gorm.io/gorm"
 )
 
 // These tests cover handlers.committedCapitalExceedsPortfolio: capital
@@ -129,5 +132,74 @@ func TestUpdateCapitalAllowsLoweringEvenWhenAlreadyOverCommitted(t *testing.T) {
 	if wLower.Code != http.StatusOK {
 		t.Errorf("lowering capital while over-committed: status = %d, want 200 (a decrease must never be blocked), body: %s",
 			wLower.Code, wLower.Body.String())
+	}
+}
+
+// seedConnectedFakeBroker registers a non-stub fake broker adapter reporting
+// availableCash and gives userID a "connected" BrokerConnection plus a
+// still-valid cached-session credential for it -- everything
+// handlers.aggregateLivePortfolio needs to read a real balance for a "live"
+// deploy. A "live" book has no local models.Portfolio row, so
+// committedCapitalExceedsPortfolio validates a live deploy's capital against
+// this figure instead. Returns the connection ID.
+func seedConnectedFakeBroker(t *testing.T, db *gorm.DB, userID uuid.UUID, availableCash float64) uuid.UUID {
+	t.Helper()
+	code := "capcap_live_" + uuid.NewString()[:8]
+	broker.Register(&fakeReconcileBroker{code: code, balance: broker.Balance{AvailableCash: availableCash}})
+
+	conn := models.BrokerConnection{ID: uuid.New(), UserID: userID, Broker: code, Status: "connected"}
+	if err := db.Create(&conn).Error; err != nil {
+		t.Fatalf("seed broker connection: %v", err)
+	}
+	expiry := time.Now().Add(time.Hour)
+	cred := models.BrokerCredential{
+		ID: uuid.New(), BrokerConnectionID: conn.ID, AuthMode: "direct",
+		SessionToken: "cached-session", SessionExpiresAt: &expiry, SessionExtra: "{}",
+	}
+	if err := db.Create(&cred).Error; err != nil {
+		t.Fatalf("seed broker credential: %v", err)
+	}
+	return conn.ID
+}
+
+// TestCreateLiveAutomationBlocksCapitalExceedingBrokerBalance covers
+// committedCapitalExceedsPortfolio's "live" branch: with no local portfolio
+// row for live, the account value comes from the connected broker's reported
+// AvailableCash + open-position value (aggregateLivePortfolio).
+func TestCreateLiveAutomationBlocksCapitalExceedingBrokerBalance(t *testing.T) {
+	db := testutil.RequireDB(t)
+	r := testutil.NewRouter()
+	tokenAdmin, userID := adminTokenFor(t, r, "capcap-live-block-"+uuid.NewString()[:8]+"@example.com")
+	uid, _ := uuid.Parse(userID)
+	strategyID := seedRegisteredStrategy(t, db, "registered")
+	seedPaperTrackRecord(t, db, uid, strategyID, 30)
+	verifyKYC(t, db, userID)
+	connID := seedConnectedFakeBroker(t, db, uid, 50000)
+
+	w := testutil.DoJSON(t, r, http.MethodPost, "/api/automations", map[string]any{
+		"strategy_id": strategyID.String(), "mode": "live", "capital": 120000,
+		"broker_connection_id": connID.String(),
+	}, tokenAdmin, nil)
+	if w.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("live deploy of 120k against a 50k broker balance: status = %d, want 422, body: %s", w.Code, w.Body.String())
+	}
+}
+
+func TestCreateLiveAutomationAllowsCapitalWithinBrokerBalance(t *testing.T) {
+	db := testutil.RequireDB(t)
+	r := testutil.NewRouter()
+	tokenAdmin, userID := adminTokenFor(t, r, "capcap-live-allow-"+uuid.NewString()[:8]+"@example.com")
+	uid, _ := uuid.Parse(userID)
+	strategyID := seedRegisteredStrategy(t, db, "registered")
+	seedPaperTrackRecord(t, db, uid, strategyID, 30)
+	verifyKYC(t, db, userID)
+	connID := seedConnectedFakeBroker(t, db, uid, 200000)
+
+	w := testutil.DoJSON(t, r, http.MethodPost, "/api/automations", map[string]any{
+		"strategy_id": strategyID.String(), "mode": "live", "capital": 120000,
+		"broker_connection_id": connID.String(),
+	}, tokenAdmin, nil)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("live deploy of 120k against a 200k broker balance: status = %d, want 201, body: %s", w.Code, w.Body.String())
 	}
 }

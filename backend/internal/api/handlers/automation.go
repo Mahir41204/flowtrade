@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"flowtrade/internal/audit"
@@ -306,7 +307,14 @@ func (h *AutomationHandler) Create(c *gin.Context) {
 			})
 			return
 		}
-		if strategy.SEBIRegistrationStatus != "registered" {
+		// SEBI algo-registration is waived while live trading is admin-only:
+		// the platform operator is trading their own account end-to-end to
+		// verify the live path, not routing a public strategy's order flow.
+		// The check re-applies automatically to any non-admin the moment the
+		// role gate above is lifted -- the models.SEBIRegistration filing
+		// table, its admin endpoints, and admin.go's status logic are all
+		// left untouched, only this one enforcement point changes.
+		if role != "admin" && strategy.SEBIRegistrationStatus != "registered" {
 			c.JSON(http.StatusUnprocessableEntity, gin.H{
 				"error": fmt.Sprintf("%s isn't SEBI algo-registered yet (status: %s) -- an admin must mark it \"registered\" before it can trade live", strategy.Name, strategy.SEBIRegistrationStatus),
 			})
@@ -345,13 +353,17 @@ func (h *AutomationHandler) Create(c *gin.Context) {
 	var existingPortfolio models.Portfolio
 	hasExistingPortfolio := database.DB.Where("user_id = ? AND mode = ?", userID, req.Mode).
 		First(&existingPortfolio).Error == nil
-	if hasExistingPortfolio {
+	// "live" has no local portfolio row, so hasExistingPortfolio is always
+	// false for it -- check it explicitly, since a live deploy's capital
+	// still has to fit the connected broker account (see
+	// committedCapitalExceedsPortfolio's live branch).
+	if req.Mode == "live" || hasExistingPortfolio {
 		if exceeds, committed, portfolioValue := committedCapitalExceedsPortfolio(
-			userID.(uuid.UUID), req.Mode, req.Capital, nil); exceeds {
+			c.Request.Context(), userID.(uuid.UUID), req.Mode, req.Capital, nil); exceeds {
 			c.JSON(http.StatusUnprocessableEntity, gin.H{
 				"error": fmt.Sprintf(
-					"Deploying %s at Rs.%.0f would commit Rs.%.0f total to running %s strategies, but that account is only worth Rs.%.0f. Lower this strategy's capital, reduce another running strategy's allocation, or add funds first.",
-					strategy.Name, req.Capital, committed, automationModeLabel(req.Mode), portfolioValue),
+					"Deploying %s at Rs.%.0f would commit Rs.%.0f total to running %s strategies, but that account is only worth Rs.%.0f. Lower this strategy's capital, reduce another running strategy's allocation, or %s.",
+					strategy.Name, req.Capital, committed, automationModeLabel(req.Mode), portfolioValue, addFundsHint(req.Mode)),
 			})
 			return
 		}
@@ -435,6 +447,17 @@ func automationModeLabel(mode string) string {
 	}
 }
 
+// addFundsHint is the "...or <hint>." tail of the over-commit error message,
+// pointed at the right place per mode: a paper book is topped up with the
+// Deposit button in-app, while a live book's cash is whatever the connected
+// broker reports and has to be funded there.
+func addFundsHint(mode string) string {
+	if mode == "live" {
+		return "add funds to your broker account first"
+	}
+	return "add funds first"
+}
+
 // committedCapitalExceedsPortfolio reports whether committing `capital` to a
 // (user, mode) book -- on top of every OTHER running automation's own
 // capital target in that same mode -- would push the total above what that
@@ -445,16 +468,32 @@ func automationModeLabel(mode string) string {
 //
 // excludeAutomationID lets UpdateCapital re-check an automation against its
 // OWN new target without double-counting its current one.
-func committedCapitalExceedsPortfolio(userID uuid.UUID, mode string, capital float64, excludeAutomationID *uuid.UUID) (exceeds bool, committed, portfolioValue float64) {
-	var portfolio models.Portfolio
-	if database.DB.Where("user_id = ? AND mode = ?", userID, mode).First(&portfolio).Error != nil {
-		// No portfolio yet -- there's nothing to exceed. The first
-		// automation ever deployed in a mode seeds Portfolio.Cash with its
-		// own capital (loadOrCreatePortfolio), so it can't be "over" a
-		// value that doesn't exist until it runs.
-		return false, capital, 0
+//
+// "live" has no local models.Portfolio row (CLAUDE.md: live portfolio state
+// is broker-derived, never assumed) -- for that mode the account value comes
+// from the connected real broker(s), read fresh via aggregateLivePortfolio,
+// the same source GET /api/portfolios/live and manual_trade.go's
+// brokerRiskState use. With no readable real broker there's no figure to
+// validate against, so the guard stays a no-op rather than blocking on a
+// value it couldn't fetch.
+func committedCapitalExceedsPortfolio(ctx context.Context, userID uuid.UUID, mode string, capital float64, excludeAutomationID *uuid.UUID) (exceeds bool, committed, portfolioValue float64) {
+	if mode == "live" {
+		live, err := aggregateLivePortfolio(ctx, userID)
+		if err != nil || live.ConnectionsIncluded == 0 {
+			return false, capital, 0
+		}
+		portfolioValue = live.Cash + live.EquityValue
+	} else {
+		var portfolio models.Portfolio
+		if database.DB.Where("user_id = ? AND mode = ?", userID, mode).First(&portfolio).Error != nil {
+			// No portfolio yet -- there's nothing to exceed. The first
+			// automation ever deployed in a mode seeds Portfolio.Cash with its
+			// own capital (loadOrCreatePortfolio), so it can't be "over" a
+			// value that doesn't exist until it runs.
+			return false, capital, 0
+		}
+		portfolioValue = portfolio.Cash + portfolio.EquityValue
 	}
-	portfolioValue = portfolio.Cash + portfolio.EquityValue
 
 	q := database.DB.Model(&models.Automation{}).
 		Where("user_id = ? AND mode = ? AND status = ?", userID, mode, "running")
@@ -880,11 +919,11 @@ func (h *AutomationHandler) UpdateCapital(c *gin.Context) {
 	// relevant when RAISING: a decrease can only ever bring the total down.
 	if req.Capital > auto.Capital {
 		if exceeds, committed, portfolioValue := committedCapitalExceedsPortfolio(
-			userID, auto.Mode, req.Capital, &auto.ID); exceeds {
+			c.Request.Context(), userID, auto.Mode, req.Capital, &auto.ID); exceeds {
 			c.JSON(http.StatusUnprocessableEntity, gin.H{
 				"error": fmt.Sprintf(
-					"Raising %s to Rs.%.0f would commit Rs.%.0f total to running %s strategies, but that account is only worth Rs.%.0f. Choose a smaller increase, reduce another running strategy's allocation, or add funds first.",
-					auto.Strategy.Name, req.Capital, committed, automationModeLabel(auto.Mode), portfolioValue),
+					"Raising %s to Rs.%.0f would commit Rs.%.0f total to running %s strategies, but that account is only worth Rs.%.0f. Choose a smaller increase, reduce another running strategy's allocation, or %s.",
+					auto.Strategy.Name, req.Capital, committed, automationModeLabel(auto.Mode), portfolioValue, addFundsHint(auto.Mode)),
 			})
 			return
 		}
@@ -1080,7 +1119,10 @@ func (h *AutomationHandler) UpdateConfig(c *gin.Context) {
 			})
 			return
 		}
-		if auto.Strategy.SEBIRegistrationStatus != "registered" {
+		// Waived for admins -- see Create's identical SEBI block for the full
+		// reasoning; re-applies to non-admins automatically once the role
+		// gate above is lifted.
+		if role != "admin" && auto.Strategy.SEBIRegistrationStatus != "registered" {
 			c.JSON(http.StatusUnprocessableEntity, gin.H{
 				"error": fmt.Sprintf("%s isn't SEBI algo-registered yet (status: %s) -- an admin must mark it \"registered\" before it can trade live", auto.Strategy.Name, auto.Strategy.SEBIRegistrationStatus),
 			})
@@ -1109,11 +1151,11 @@ func (h *AutomationHandler) UpdateConfig(c *gin.Context) {
 	// switching paper<->live moves this capital into a different book's
 	// commitment total entirely.
 	if exceeds, committed, portfolioValue := committedCapitalExceedsPortfolio(
-		userID, req.Mode, req.Capital, &auto.ID); exceeds {
+		c.Request.Context(), userID, req.Mode, req.Capital, &auto.ID); exceeds {
 		c.JSON(http.StatusUnprocessableEntity, gin.H{
 			"error": fmt.Sprintf(
-				"Setting %s to Rs.%.0f would commit Rs.%.0f total to running %s strategies, but that account is only worth Rs.%.0f. Choose a smaller amount, reduce another running strategy's allocation, or add funds first.",
-				auto.Strategy.Name, req.Capital, committed, automationModeLabel(req.Mode), portfolioValue),
+				"Setting %s to Rs.%.0f would commit Rs.%.0f total to running %s strategies, but that account is only worth Rs.%.0f. Choose a smaller amount, reduce another running strategy's allocation, or %s.",
+				auto.Strategy.Name, req.Capital, committed, automationModeLabel(req.Mode), portfolioValue, addFundsHint(req.Mode)),
 		})
 		return
 	}

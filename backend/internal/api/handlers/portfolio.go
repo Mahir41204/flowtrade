@@ -1,9 +1,11 @@
 package handlers
 
 import (
+	"context"
 	"errors"
 	"flowtrade/internal/audit"
 	"flowtrade/internal/broker"
+	"flowtrade/internal/brokersession"
 	"flowtrade/internal/database"
 	"flowtrade/internal/ledger"
 	"flowtrade/internal/models"
@@ -189,11 +191,34 @@ func (h *PortfolioHandler) GetLive(c *gin.Context) {
 	userIDVal, _ := c.Get("user_id")
 	userID := userIDVal.(uuid.UUID)
 
+	resp, err := aggregateLivePortfolio(c.Request.Context(), userID)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to load broker connections"})
+		return
+	}
+	c.JSON(http.StatusOK, resp)
+}
+
+// aggregateLivePortfolio reads real cash + positions fresh from every one of
+// userID's connected real (non-stub) broker connections and folds them into
+// a single LivePortfolio. It is the shared core of GET /api/portfolios/live
+// (PortfolioHandler.GetLive) and the live-mode branch of
+// committedCapitalExceedsPortfolio in automation.go -- rather than a third,
+// slightly-different way to compute the same thing (see LivePortfolio's own
+// doc comment). Never a local row: CLAUDE.md's rule is that live portfolio
+// state is broker-derived, never assumed.
+//
+// Only the initial connection lookup returns an error; a per-connection
+// broker failure is recorded in ConnectionErrors and that connection is
+// skipped, exactly as the HTTP handler always did. ConnectionsIncluded is
+// how many real brokers actually contributed -- 0 means "no readable real
+// broker", which callers treat as "nothing to validate against" rather than
+// a zero balance.
+func aggregateLivePortfolio(ctx context.Context, userID uuid.UUID) (LivePortfolio, error) {
 	var connections []models.BrokerConnection
 	if err := database.DB.Where("user_id = ? AND status = ?", userID, "connected").
 		Find(&connections).Error; err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to load broker connections"})
-		return
+		return LivePortfolio{Positions: []LivePosition{}}, err
 	}
 
 	resp := LivePortfolio{Positions: []LivePosition{}}
@@ -206,12 +231,11 @@ func (h *PortfolioHandler) GetLive(c *gin.Context) {
 			continue // simulated/placeholder connection -- nothing real to read
 		}
 
-		session, err := resolveSession(c, conn)
+		session, err := brokersession.Resolve(ctx, conn)
 		if err != nil {
 			resp.ConnectionErrors = append(resp.ConnectionErrors, conn.Broker+": "+err.Error())
 			continue
 		}
-		ctx := c.Request.Context()
 
 		positions, err := b.Positions(ctx, session)
 		if err != nil {
@@ -263,7 +287,7 @@ func (h *PortfolioHandler) GetLive(c *gin.Context) {
 		resp.EquityValue += pos.Qty * pos.LTP
 	}
 
-	c.JSON(http.StatusOK, resp)
+	return resp, nil
 }
 
 type DepositRequest struct {
