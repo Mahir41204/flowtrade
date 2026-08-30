@@ -15,10 +15,20 @@ import (
 // and orders. Per docs/motilal-oswal-openapi-reference.md, response field
 // names for positions/holdings/balance/order-book aren't fully specified
 // (only Place Order's request body is) -- parsed defensively via
-// extractField/extractString/extractFloat, with a zap.Debug log of the raw
-// row on a parse miss. Place Order's fields ARE documented and implemented
-// with higher confidence; still worth a small test order before relying on
-// it for size.
+// extractField/extractString/extractFloat, with a zap.Warn log of the raw
+// row on a parse miss OR a shape that decoded fine but matched none of the
+// candidate field names (extractFloat has no way to distinguish "genuinely
+// zero" from "wrong key guessed" on its own -- see its doc comment -- so
+// that second case needs a caller-side check against the real response).
+// Was zap.Debug for the decode-failure case until 2026-08-30: this app logs
+// at zap.NewProduction's default level (INFO), so every one of those debug
+// logs had been silently dropped since this file was written -- a genuine
+// live account showing an unchanging (in practice, stuck-at-zero) balance
+// traced back to exactly this: MO's real getreportmarginsummary response
+// apparently uses different field names than any of Balance's candidates,
+// and there was no visible signal that had happened. Place Order's fields
+// ARE documented and implemented with higher confidence; still worth a
+// small test order before relying on it for size.
 
 func (c *Client) Positions(ctx context.Context, session broker.Session) ([]broker.Position, error) {
 	body := map[string]any{"userid": session.ExternalUserID}
@@ -29,8 +39,19 @@ func (c *Client) Positions(ctx context.Context, session broker.Session) ([]broke
 
 	var rows []map[string]any
 	if err := json.Unmarshal(data, &rows); err != nil {
-		zap.L().Debug("motilaloswal: unexpected positions shape", zap.ByteString("data", truncate(data, 500)))
+		zap.L().Warn("motilaloswal: unexpected positions shape", zap.ByteString("data", truncate(data, 500)))
 		return nil, fmt.Errorf("motilaloswal: decoding positions: %w", err)
+	}
+	if len(rows) > 0 && extractString(rows[0], "symbol", "tradingsymbol", "scripname") == "" {
+		// Decoded as an array of objects fine, but not ONE candidate symbol
+		// key matched on the first row -- every position in this response is
+		// about to be silently dropped (the symbol=="" skip below), not just
+		// under-populated. Logging the real row is the only way to learn
+		// MO's actual field names here rather than guessing again.
+		if raw, err := json.Marshal(rows[0]); err == nil {
+			zap.L().Warn("motilaloswal: positions row matched none of the expected symbol keys",
+				zap.ByteString("row", truncate(raw, 500)))
+		}
 	}
 
 	out := make([]broker.Position, 0, len(rows))
@@ -59,7 +80,7 @@ func (c *Client) Holdings(ctx context.Context, session broker.Session) ([]broker
 
 	var rows []map[string]any
 	if err := json.Unmarshal(data, &rows); err != nil {
-		zap.L().Debug("motilaloswal: unexpected holdings shape", zap.ByteString("data", truncate(data, 500)))
+		zap.L().Warn("motilaloswal: unexpected holdings shape", zap.ByteString("data", truncate(data, 500)))
 		return nil, fmt.Errorf("motilaloswal: decoding holdings: %w", err)
 	}
 
@@ -92,17 +113,32 @@ func (c *Client) Balance(ctx context.Context, session broker.Session) (broker.Ba
 	if err := json.Unmarshal(data, &obj); err != nil {
 		var rows []map[string]any
 		if err := json.Unmarshal(data, &rows); err != nil || len(rows) == 0 {
-			zap.L().Debug("motilaloswal: unexpected balance shape", zap.ByteString("data", truncate(data, 500)))
+			zap.L().Warn("motilaloswal: unexpected balance shape", zap.ByteString("data", truncate(data, 500)))
 			return broker.Balance{}, fmt.Errorf("motilaloswal: decoding balance")
 		}
 		obj = rows[0]
 	}
 
-	return broker.Balance{
+	balance := broker.Balance{
 		AvailableCash: extractFloat(obj, "availablecash", "cashavailable", "netavailablemargin"),
 		MarginUsed:    extractFloat(obj, "marginused", "utilizedmargin", "marginutilized"),
 		Total:         extractFloat(obj, "totalmargin", "netmarginavailable", "total"),
-	}, nil
+	}
+	if balance == (broker.Balance{}) && len(obj) > 0 {
+		// Decoded fine, object is non-empty, yet all three candidate-name
+		// groups came up empty -- extractFloat can't tell "MO genuinely
+		// reports zero" from "none of these guessed keys exist in the real
+		// response" (see its own doc comment), so this is the only place
+		// that distinction can be made. A real live account showing an
+		// unchanging (in practice, stuck-at-zero) balance is exactly this:
+		// log the real object so the candidate lists above can be corrected
+		// against MO's actual field names instead of guessed again.
+		if raw, err := json.Marshal(obj); err == nil {
+			zap.L().Warn("motilaloswal: balance object matched none of the expected keys",
+				zap.ByteString("object", truncate(raw, 500)))
+		}
+	}
+	return balance, nil
 }
 
 // resolveOrder bundles what PlaceOrder and ModifyOrder both need from a
