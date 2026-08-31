@@ -44,6 +44,13 @@ import (
 // position sizing raised to 0.12/8 (96% max deployed, more exposure to a
 // strategy that already works, at the cost of proportionally larger
 // drawdowns); every entry now attaches an ATR-based StopLossPrice.
+//
+// Strategy 27 (MAStackDirectEntry) was then redesigned again on 2026-08-31 to
+// the platform owner's "direct trend entry" spec -- a price-position entry
+// zone around the stack instead of the transition-day-plus-volume trigger,
+// and its own two-rule exit (see its header). It no longer uses volume
+// confirmation, stackExitSignal, or an ATR StopLossPrice; strategies 26 and
+// 28 are unaffected.
 // -----------------------------------------------------------------------------
 
 func init() {
@@ -269,19 +276,41 @@ func MAStackRangeBreakout(ctx StrategyContext) StrategyResult {
 }
 
 // -----------------------------------------------------------------------------
-// STRATEGY 27 -- MA Stack Direct Entry (8/34/50, no breakout wait, 2x volume)
+// STRATEGY 27 -- MA Stack Direct Entry (8/34/50 trend context, price-position entry)
 // -----------------------------------------------------------------------------
-// Same trend condition and volume filter as Strategy 26, minus the
-// range-breakout wait: buys the day the stack first aligns bullish, full
-// stop. Enters earlier and more often; no confirmation that the move has
-// actually started moving through the prior range.
+// Redesigned 2026-08-31 on the platform owner's own spec ("direct trend
+// entry"), replacing the earlier "buy the transition day on 2x volume, exit
+// on the stackExitSignal cascade" version.
+//
+//	Entry -- the 8/34/50 SMAs must be stacked bullish first (this is a TREND
+//	entry, and "between the 8/34/50 averages" only has a defined meaning when
+//	the three are ordered). Given that, buy when ANY ONE of:
+//	  (1) price is within the band the three averages span -- i.e. >= the slow
+//	      (50) average and <= the fast (8) one -- a pullback INTO the averages;
+//	  (2) price is above the fast (8) average; or
+//	  (3) price is no more than pullbackTolerancePct (default 1%) below the
+//	      fast average -- a shallow dip just under it.
+//	Price broken down below all of that => no entry.
+//
+//	Exit -- when EITHER:
+//	  (1) the fast (8) average crosses below the mid (34) average; or
+//	  (2) price closes below its trailing exitAverageLength-candle (default 20)
+//	      average.
+//
+// No volume filter and no ATR stop anymore -- the spec defines entry and exit
+// in full and names neither. NOTE on exit (2): the spec says "the average of
+// 20 candles AFTER the buy", but a strategy function here cannot see its own
+// entry bar (StrategyContext carries Qty/AvgCost only, no open date) -- the
+// same limitation every avgCost-anchored stop in this file works around. So
+// this is the trailing 20-candle SMA of close, evaluated while the position
+// is held, not a window anchored to the entry date. Strategies 26 and 28 are
+// unchanged and still use maStack / volumeConfirms / stackExitSignal.
 func MAStackDirectEntry(ctx StrategyContext) StrategyResult {
 	fastLen := ctx.Config.Int("fastLength", 8)
 	midLen := ctx.Config.Int("midLength", 34)
 	slowLen := ctx.Config.Int("slowLength", 50)
-	volMultiple := ctx.Config.Float("volumeMultiple", 2.0)
-	volLookback := ctx.Config.Int("volumeLookback", 20)
-	atrStopMult := ctx.Config.Float("atrStopMultiple", 2.0)
+	pullbackTolPct := ctx.Config.Float("pullbackTolerancePct", 1.0)
+	exitAvgLen := ctx.Config.Int("exitAverageLength", 20)
 	posSize := ctx.Config.Float("positionSize", 0.12) // see MAStackRangeBreakout's own comment on this change
 	maxPositions := ctx.Config.Int("maxPositions", 8)
 
@@ -292,44 +321,75 @@ func MAStackDirectEntry(ctx StrategyContext) StrategyResult {
 		}
 	}
 
+	minBars := slowLen + 2
+	if exitAvgLen+2 > minBars {
+		minBars = exitAvgLen + 2
+	}
+
 	var targets []TargetPosition
 	for _, s := range ctx.Universe {
 		c := ctx.Candles[s.Ticker]
-		if len(c) < slowLen+volLookback+2 {
+		if len(c) < minBars {
 			continue
 		}
 		closes := marketdata.Closes(c)
-		bullish, _ := maStack(closes, fastLen, midLen, slowLen)
+		price := closes[len(closes)-1]
+		fast := marketdata.SMA(closes, fastLen)
+		mid := marketdata.SMA(closes, midLen)
 
-		if pos, isHeld := ctx.CurrentPositions[s.Ticker]; isHeld {
-			if exit, reason, rule := stackExitSignal(closes, c, pos.AvgCost, fastLen, midLen, slowLen, atrStopMult); exit {
+		if _, isHeld := ctx.CurrentPositions[s.Ticker]; isHeld {
+			if exit, reason, rule := directTrendExitSignal(closes, fast, mid, fastLen, midLen, exitAvgLen); exit {
 				targets = append(targets, TargetPosition{Symbol: s.Ticker, TargetWeight: 0,
 					Reason: fmt.Sprintf("%s %s", s.Ticker, reason), TriggeredRule: "ma_stack_direct_" + rule})
 			}
 			continue
 		}
-		if heldCount >= maxPositions || !bullish {
-			continue
-		}
-		bullishYest, _ := maStack(closes[:len(closes)-1], fastLen, midLen, slowLen)
-		if bullishYest {
-			continue // only the day it FIRST aligns, not every day it stays aligned
-		}
-		ratio, volOK := volumeConfirms(c, volLookback, volMultiple)
-		if !volOK {
+		if heldCount >= maxPositions {
 			continue
 		}
 
-		today := c[len(c)-1]
-		atr := marketdata.ATR(c, atrStopPeriod)
-		stopPrice := today.Close - atrStopMult*atr
-		targets = append(targets, TargetPosition{Symbol: s.Ticker, TargetWeight: posSize, StopLossPrice: &stopPrice,
-			Reason:        fmt.Sprintf("%s's %d/%d/%d-day averages just aligned bullish on %.1fx average volume -- entering directly, no range-breakout wait", s.Ticker, fastLen, midLen, slowLen, ratio),
-			TriggeredRule: "ma_stack_direct_entry",
-			Features:      map[string]float64{"volume_ratio": ratio}})
+		bullish, _ := maStack(closes, fastLen, midLen, slowLen)
+		if !bullish {
+			continue // trend context: no bullish 8/34/50 stack, no entry
+		}
+		slow := marketdata.SMA(closes, slowLen)
+
+		var entryRule string
+		switch {
+		case price >= slow && price <= fast:
+			entryRule = "in_band"
+		case price > fast:
+			entryRule = "above_fast"
+		case price >= fast*(1-pullbackTolPct/100):
+			entryRule = "shallow_dip"
+		default:
+			continue // price has broken down through the averages -- no entry
+		}
+
+		targets = append(targets, TargetPosition{Symbol: s.Ticker, TargetWeight: posSize,
+			Reason: fmt.Sprintf("%s: %d/%d/%d-day averages stacked bullish, price %.2f vs 8-day %.2f / 50-day %.2f (%s) -- direct trend entry",
+				s.Ticker, fastLen, midLen, slowLen, price, fast, slow, entryRule),
+			TriggeredRule: "ma_stack_direct_" + entryRule,
+			Features:      map[string]float64{"price": price, "fast_ma": fast, "mid_ma": mid, "slow_ma": slow}})
 		heldCount++
 	}
 	return StrategyResult{Targets: targets, RebalanceIntervalMinutes: 0}
+}
+
+// directTrendExitSignal implements MAStackDirectEntry's two-rule exit (see
+// that function's header). fast/mid are SMA(closes,fastLen)/SMA(closes,midLen),
+// already computed by the caller. Unlike stackExitSignal (which strategies 26
+// and 28 still share) this exits on the 8-below-34 cross, not price<SMA(34),
+// and has no ATR stop leg.
+func directTrendExitSignal(closes []float64, fast, mid float64, fastLen, midLen, exitAvgLen int) (exit bool, reason, rule string) {
+	price := closes[len(closes)-1]
+	if fast < mid {
+		return true, fmt.Sprintf("its %d-day average fell below its %d-day average", fastLen, midLen), "fast_below_mid_exit"
+	}
+	if exitAvg := marketdata.SMA(closes, exitAvgLen); price < exitAvg {
+		return true, fmt.Sprintf("closed at %.2f, below its trailing %d-candle average (%.2f)", price, exitAvgLen, exitAvg), "avg_lookback_exit"
+	}
+	return false, "", ""
 }
 
 // -----------------------------------------------------------------------------
