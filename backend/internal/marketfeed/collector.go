@@ -45,6 +45,10 @@ type Collector struct {
 	stopped  chan struct{}
 	stopOnce sync.Once
 	now      func() time.Time
+
+	// dailyMu guards lastDaily -- see dailyRefreshInterval.
+	dailyMu   sync.Mutex
+	lastDaily time.Time
 }
 
 func New(provider livemarket.Provider, cfg Config) *Collector {
@@ -104,12 +108,14 @@ func (c *Collector) run(interval time.Duration) {
 			zap.L().Info("marketfeed: collector stopped")
 			return
 		case <-timer.C:
-			// 8 minutes, not 2: this cycle now has to cover
-			// len(marketdata.NSESymbols) symbols (2000+ after the 2026-08-23
-			// beyond-NIFTY-500 expansion, up from ~500), and even with
-			// collectOnce's own concurrency a full pass needs more wall-clock
-			// headroom than a 500-symbol universe ever did.
-			ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
+			// 5 minutes: this cycle covers ~2530 symbols, but since
+			// dailyRefreshInterval decoupled the heavier daily-bar fetch to
+			// its own hourly cadence (2026-08-31), almost every pass here is
+			// intraday-only -- lighter per-symbol work than when every pass
+			// also pulled 300 daily bars per symbol. Sized to comfortably
+			// clear even the once-an-hour pass that still does both, given
+			// collectorConcurrency=30.
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 			c.collectOnce(ctx)
 			cancel()
 			timer.Reset(c.waitFor(interval))
@@ -150,7 +156,33 @@ func (c *Collector) waitFor(interval time.Duration) time.Duration {
 // script that fetched this expanded universe's own seed data used against
 // the same unauthenticated Yahoo endpoint, for ~2000 symbols, with zero
 // failures.
-const collectorConcurrency = 15
+//
+// Raised 15 -> 30 on 2026-08-31 alongside the 5-minute cadence restore: a
+// tighter poll interval gives each pass a shorter wall-clock budget to clear
+// the same ~2530 symbols in, so throughput needs to roughly double to match.
+const collectorConcurrency = 30
+
+// intradayOutputSize is how many recent intraday bars each fetch requests.
+// 15 bars at the "5min" default granularity is 75 minutes of history per
+// call -- comfortable overlap even if a single cycle is delayed or dropped,
+// without carrying the far larger payload a full session's worth (120 bars,
+// the pre-2026-08-31 value, meant for a much slower ~hourly cadence where
+// each fetch had to bridge a longer gap) would cost on every 5-minute pass.
+const intradayOutputSize = 15
+
+// dailyRefreshInterval decouples the daily-bar fetch from the intraday poll
+// cycle. Before 2026-08-31, collectOnce fetched BOTH intraday and daily bars
+// for every symbol on every pass -- 2 real Yahoo calls/symbol/cycle even
+// though MarketFeedDailyCallBudget's formula (see PollInterval) only ever
+// modeled 1. That mismatch was invisible at the old ~hourly cadence but
+// would have doubled real call volume the moment the budget was raised to
+// restore a 5-minute cadence. Daily bars only change once per session at
+// most, so topping them up hourly (matched against collectOnce's own
+// lastDaily bookkeeping, not a separate ticker) is more than fresh enough
+// for what reads them -- GetCandles' longer chart timeframes and
+// Momentum12_1's 260-bar window -- while keeping the hot intraday path down
+// to the 1 call/symbol/cycle the budget is actually sized for.
+const dailyRefreshInterval = time.Hour
 
 // collectOnce fetches and stores one round of bars, spread across a bounded
 // pool of workers rather than one request at a time (see collectorConcurrency).
@@ -167,6 +199,19 @@ func (c *Collector) collectOnce(ctx context.Context) {
 	// weekend boot has history to draw -- but skip the intraday sampling,
 	// which would only re-record a static close.
 	intraday := IsMarketOpen(c.now())
+
+	// includeDaily gates the once-per-dailyRefreshInterval daily-bar fetch
+	// (see that constant's doc comment). now() is called once here rather
+	// than per-worker so every symbol in this pass agrees on whether it's
+	// "a daily pass" -- lastDaily is updated eagerly (before the fetches
+	// actually run) so a slow pass can't leave the window open for a
+	// concurrent second pass to also decide it owes a daily fetch.
+	c.dailyMu.Lock()
+	includeDaily := c.now().Sub(c.lastDaily) >= dailyRefreshInterval
+	if includeDaily {
+		c.lastDaily = c.now()
+	}
+	c.dailyMu.Unlock()
 
 	symbols := make(chan string)
 	go func() {
@@ -201,14 +246,16 @@ func (c *Collector) collectOnce(ctx context.Context) {
 			defer wg.Done()
 			for symbol := range symbols {
 				if intraday {
-					record(c.collectSymbol(ctx, symbol, c.cfg.IntradayInterval, 120))
+					record(c.collectSymbol(ctx, symbol, c.cfg.IntradayInterval, intradayOutputSize))
 				}
-				// 300, not a rounder 250: Momentum12_1
-				// (internal/engine/strategies.go) needs 260 daily bars, so 250
-				// left it permanently just short. Yahoo buckets outputSize>250
-				// into a "2y" range instead of "1y" (see yahooInterval) --
-				// same one call per symbol, just a wider window.
-				record(c.collectSymbol(ctx, symbol, dailyBarInterval, 300))
+				if includeDaily {
+					// 300, not a rounder 250: Momentum12_1
+					// (internal/engine/strategies.go) needs 260 daily bars, so 250
+					// left it permanently just short. Yahoo buckets outputSize>250
+					// into a "2y" range instead of "1y" (see yahooInterval) --
+					// same one call per symbol, just a wider window.
+					record(c.collectSymbol(ctx, symbol, dailyBarInterval, 300))
+				}
 			}
 		}()
 	}
@@ -216,13 +263,18 @@ func (c *Collector) collectOnce(ctx context.Context) {
 
 	zap.L().Info("marketfeed: collection complete",
 		zap.Int("bars_stored", stored), zap.Int("symbols_failed", failed),
-		zap.Bool("intraday", intraday))
+		zap.Bool("intraday", intraday), zap.Bool("daily", includeDaily))
 }
 
 func (c *Collector) collectSymbol(ctx context.Context, symbol, interval string, outputSize int) (int, error) {
 	bars, err := c.provider.Candles(ctx, symbol, interval, outputSize)
 	if err != nil {
-		zap.L().Debug("marketfeed: candle fetch failed",
+		// Warn, not Debug: this deployment runs zap.NewProduction(), whose
+		// default level is INFO -- a Debug call here is silently dropped and
+		// a symbol can fail every single cycle with nothing to show for it
+		// in production logs (the same blind spot found and fixed in
+		// motilaloswal/trading.go's decode-miss logging).
+		zap.L().Warn("marketfeed: candle fetch failed",
 			zap.String("symbol", symbol), zap.String("interval", interval), zap.Error(err))
 		return 0, err
 	}

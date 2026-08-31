@@ -40,6 +40,19 @@ const deepBackfillThresholdBars = 3000
 // this is politeness, not a documented rate limit to satisfy.
 const deepBackfillPause = 400 * time.Millisecond
 
+// deepBackfillStartupDelay staggers DeepBackfill away from Collector's own
+// boot-time pass (run() calls collectOnce immediately, before its ticker
+// even starts -- see that comment). Both fire from the same cmd/api/main.go
+// boot sequence on every restart/deploy, competing for the same
+// unauthenticated Yahoo endpoint and the same DB connection pool at the
+// exact moment the process is least warmed up. Added 2026-08-31 alongside
+// the collector's cadence restore, which raised how often that boot-time
+// collision recurs in practice by shortening the steady-state poll
+// interval; DeepBackfill itself is cheap per restart (deepBackfillThresholdBars
+// skips anything already backfilled) so this only delays the rarer case of a
+// genuinely new symbol's first-ever fetch, not a resource contention risk.
+const deepBackfillStartupDelay = 3 * time.Minute
+
 // DeepBackfill fetches each symbol's daily history back to
 // livemarket.deepBackfillRange (via YahooClient.FetchDailyHistory) and
 // stores it, once -- unlike Collector, which only ever keeps the trailing
@@ -52,6 +65,12 @@ const deepBackfillPause = 400 * time.Millisecond
 // bars, so a restart doesn't re-fetch years of history per symbol every
 // time -- this is a one-time-per-symbol job, not a recurring poll.
 func DeepBackfill(ctx context.Context, yahoo *livemarket.YahooClient, symbols []string) {
+	select {
+	case <-ctx.Done():
+		return
+	case <-time.After(deepBackfillStartupDelay):
+	}
+
 	zap.L().Info("marketfeed: deep backfill starting", zap.Int("symbols", len(symbols)))
 
 	var backfilled, skipped, failed int

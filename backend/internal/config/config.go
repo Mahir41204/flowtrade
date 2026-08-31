@@ -223,6 +223,26 @@ type Config struct {
 	// the OTHER half of this fix (raising the budget alone doesn't help if a
 	// single cycle still can't finish a pass over 2500+ symbols before its
 	// own timeout).
+	//
+	// Retuned AGAIN 2026-08-23->2026-08-31: the ~hourly cadence the 16000
+	// change above landed on turned out to be a real regression, not an
+	// acceptable tradeoff -- every prior expansion had silently degraded
+	// cadence (5min at NIFTY 50, ~25min at NIFTY 500, ~60min at the current
+	// ~2530-symbol universe) and nobody had gone back to re-tune it, which
+	// starves the engine's 45-minute bar-freshness gate for large swaths of
+	// the trading day. 200000 restores a ~5-minute cadence at the current
+	// symbol count -- see marketfeed.Collector's dailyRefreshInterval, which
+	// decoupled that same day: the daily bar fetch used to run every
+	// intraday cycle too (2 real Yahoo calls/symbol/cycle even though this
+	// budget's formula only ever modeled 1), so on its own this raise would
+	// have doubled real call volume against the formula's expectation. With
+	// daily bars pulled out to their own hourly top-up, this budget now
+	// covers ONLY the intraday call per symbol per cycle, matching the
+	// formula again. 200000 calls over a 6h20m session against unauthenticated
+	// Yahoo is still self-imposed conservatism, not a known Yahoo limit --
+	// same "raise it when a real limit is known" philosophy as every prior
+	// retuning, just recalibrated to what "near-real-time" actually requires
+	// at this universe size instead of drifting further from it unnoticed.
 	MarketFeedDailyCallBudget int `mapstructure:"MARKET_FEED_DAILY_CALL_BUDGET"`
 	// Clamps on the derived interval: the floor stops a large budget from
 	// becoming a hot loop, the ceiling stops a small one from leaving charts
@@ -240,6 +260,14 @@ type Config struct {
 	// raised to allow. Exactly the same clamp-causes-overshoot failure mode
 	// as the 2026-08-01 change's own doc comment describes, just triggered by
 	// this expansion instead.
+	//
+	// Left at 4200 in the 2026-08-31 retune (see MarketFeedDailyCallBudget's
+	// matching comment): the new 200000 budget derives to ~288s at ~2530
+	// symbols, well under this ceiling, so it never clamps in normal
+	// operation. Deliberately NOT tightened to track the new target cadence
+	// -- it exists purely as a "don't leave charts frozen if the budget is
+	// ever misconfigured too low" backstop, not as the thing that sets
+	// steady-state cadence.
 	MarketFeedMinIntervalSeconds int `mapstructure:"MARKET_FEED_MIN_INTERVAL_SECONDS"`
 	MarketFeedMaxIntervalSeconds int `mapstructure:"MARKET_FEED_MAX_INTERVAL_SECONDS"`
 	// MarketFeedIntradayInterval is the bar granularity stored during the
@@ -463,15 +491,16 @@ func LoadConfig() {
 	viper.SetDefault("TRUSTED_PROXIES", "")
 
 	viper.SetDefault("MARKET_FEED_ENABLED", true)
-	// 16000 calls across a 6h20m session, ~2530 tracked symbols (every NSE
-	// stock Yahoo has data for, beyond just NIFTY 500, as of 2026-08-23) --
-	// derives to roughly an hourly cadence per symbol. See
-	// MarketFeedDailyCallBudget/MarketFeedMaxIntervalSeconds' own doc
-	// comments in the Config struct above for why both moved together from
-	// their NIFTY-500-era values (8000 / 1800s). Conservative on purpose
-	// while MO's real limit is unknown, same philosophy as before both
-	// expansions.
-	viper.SetDefault("MARKET_FEED_DAILY_CALL_BUDGET", 16000)
+	// 200000 calls across a 6h20m session, ~2530 tracked symbols -- derives to
+	// a ~5-minute intraday cadence per symbol (restored 2026-08-31 after the
+	// prior 16000 default had silently drifted cadence out to ~hourly; see
+	// MarketFeedDailyCallBudget's own doc comment in the Config struct above
+	// for the full history and why this is safe against the same real-call
+	// overshoot risk the smaller values were guarding against: the daily bar
+	// fetch decoupled to its own hourly cadence the same day, so this budget
+	// now covers only the intraday call/symbol/cycle it was always modeled
+	// on).
+	viper.SetDefault("MARKET_FEED_DAILY_CALL_BUDGET", 200000)
 	viper.SetDefault("MARKET_FEED_MIN_INTERVAL_SECONDS", 30)
 	viper.SetDefault("MARKET_FEED_MAX_INTERVAL_SECONDS", 4200)
 	viper.SetDefault("MARKET_FEED_INTRADAY_INTERVAL", "5min")
