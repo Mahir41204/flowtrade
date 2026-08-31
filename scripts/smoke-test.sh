@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Post-deploy smoke test: /health plus one real authenticated round-trip.
 #
-# /health alone (Render's own healthCheckPath, see render.yaml) only proves
-# the HTTP server itself came up -- handlers.Metrics/routes.go's /health
-# handler is a hardcoded {"status":"ok"}, with no database check at all.
+# /health alone only proves the HTTP server itself came up -- routes.go's
+# /health handler is a hardcoded {"status":"ok"}, with no database check at
+# all.
 # A process that boots fine but can't reach Postgres (a bad DATABASE_URL
 # after a rotation, a Supabase pooler outage) passes /health and fails
 # every real request. This adds one more check that actually exercises the
@@ -15,7 +15,7 @@
 #
 # Usage:
 #   ./scripts/smoke-test.sh [base-url]
-#   BASE_URL="https://flowtrade-backend.onrender.com" ./scripts/smoke-test.sh
+#   BASE_URL="https://api.flowtrade.wystone.tech" ./scripts/smoke-test.sh
 #
 # base-url defaults to http://localhost:3000 if neither the argument nor
 # BASE_URL is given. Exits non-zero (and prints which check failed) on any

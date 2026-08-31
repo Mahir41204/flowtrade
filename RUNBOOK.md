@@ -37,24 +37,38 @@ Metrics (Prometheus text format, needs `METRICS_TOKEN` set locally):
 
 ### Production
 
-**Current status: all three tiers are live** (re-verified 2026-07-31, HTTP
-200 from each):
+**Current status: both tiers live** (backend re-verified 2026-08-30, HTTP
+200 with a `Via: 1.1 Caddy` header):
 
 | Tier | URL | Host |
 |---|---|---|
 | Frontend | https://flowtrade.wystone.tech | Cloudflare Worker + Custom Domain |
-| Backend | https://api.flowtrade.wystone.tech | Render (`flowtrade-backend`) |
-| Backend (direct) | https://flowtrade-backend.onrender.com | Render, bypasses the CNAME |
+| Backend | https://api.flowtrade.wystone.tech | Oracle Cloud VM (Caddy → `flowtrade-prod` Docker container) |
 
-**How each redeploys:**
+The backend moved off Render entirely on 2026-08-29. It now runs as a
+Docker container on an OCI Always-Free VM — see
+[`infra/oracle-vm/README.md`](infra/oracle-vm/README.md) for the full
+setup, box details (Ampere A1, Ubuntu 26.04 aarch64, 4 OCPU / 24 GB,
+`ap-mumbai-1`, reserved IP `92.4.82.160`), and redeploy steps.
 
-- **Backend** — Render service `flowtrade-backend`
-  (`srv-d9l49hdg1s2s7382uhng`) builds `backend/Dockerfile` from the
-  `main` branch of https://github.com/Mahir41204/flowtrade with
-  `autoDeploy: yes`. **Any push to `main` redeploys it**; there is no
-  separate command to run. `render.yaml` at the repo root describes the
-  same service as a Blueprint, kept in sync for disaster recovery — it is
-  not what's driving the live deploy.
+**How each redeploys** — neither is automatic; there is no CI deploy step:
+
+- **Backend** — SSH to the OCI VM, rebuild the image on the box from the
+  target commit's `backend/` source, and swap the container. Full
+  commands in [`infra/oracle-vm/README.md`](infra/oracle-vm/README.md)
+  ("Redeploying after a code change"). In short:
+  ```bash
+  KEY=<path to the OCI ssh private key>; VER=vN
+  git archive --format=tar.gz -o /tmp/backend-src.tar.gz HEAD:backend
+  scp -i "$KEY" /tmp/backend-src.tar.gz ubuntu@92.4.82.160:/tmp/
+  ssh -i "$KEY" ubuntu@92.4.82.160 'rm -rf ~/flowtrade-backend && mkdir -p ~/flowtrade-backend/backend && tar xzf /tmp/backend-src.tar.gz -C ~/flowtrade-backend/backend'
+  ssh -i "$KEY" ubuntu@92.4.82.160 "cd ~/flowtrade-backend/backend && sudo docker build -t flowtrade-api:$VER ."
+  ssh -i "$KEY" ubuntu@92.4.82.160 "sudo docker rm -f flowtrade-prod && sudo docker run -d --name flowtrade-prod --restart unless-stopped --env-file /opt/flowtrade/flowtrade-prod.env -p 127.0.0.1:3000:3000 flowtrade-api:$VER"
+  curl -s https://api.flowtrade.wystone.tech/health
+  ```
+  The swap drops the API for a few seconds (single binary, no rolling
+  deploy) — do it outside a live engine tick. Roll back by re-running the
+  last step with a previous `flowtrade-api:vN` tag.
 - **Frontend** — not automatic, and there is no `deploy` npm script. From
   `frontend/`:
   ```
@@ -67,13 +81,11 @@ Metrics (Prometheus text format, needs `METRICS_TOKEN` set locally):
   merges with the build output; the `flowtrade.wystone.tech` Custom Domain
   is declared there, so Cloudflare re-provisions DNS/TLS on each deploy.
 
-Free-tier caveat that still applies: Render's free web services spin down
-after ~15 min idle and cold-start (~30-60s) on the next request, so the
-background schedulers (8s engine tick, reconciliation, reports) pause
-during idle stretches rather than running continuously. That matters most
-for the session-timed strategies, which need to be evaluated inside
-specific minutes of the NSE session — see the note in
-`internal/engine/session_strategies.go`. A paid instance is the fix.
+The OCI VM is always-on, so the background schedulers (8s engine tick,
+reconciliation, reports, backtest sweeps) run continuously — the
+Render-era idle-spindown that used to pause them, and the session-timed
+strategies' sensitivity to it (see
+`internal/engine/session_strategies.go`), no longer apply.
 
 **Cloudflare Containers** (`cloudflare/backend/`) remains in the repo as a
 fully built, `wrangler deploy --dry-run`-verified alternative backend
@@ -81,8 +93,8 @@ path, abandoned once the account turned out to be on the Free plan
 (Containers needs Workers Paid). Not deleted, not active. See the git
 history around 2026-07-29 if reviving it.
 
-**Database**: both paths point at the same Supabase Postgres project via
-the **Supavisor pooler** (`aws-1-ap-northeast-2.pooler.supabase.com:5432`),
+**Database**: the backend points at a Supabase Postgres project via the
+**Supavisor pooler** (`aws-1-ap-northeast-2.pooler.supabase.com:5432`),
 not the direct `db.<ref>.supabase.co` host — that one is IPv6-only and
 won't resolve from most IPv4-only environments (confirmed against this
 session's own sandboxed environment). Migrations + all 25 strategies
@@ -92,9 +104,9 @@ already ran successfully against it.
 `MOTILAL_APP_KEY`/`MOTILAL_APP_SECRET`/`MOTILAL_ENVIRONMENT=production`,
 `MO_CLIENT_DEVICE_ID` (freshly generated — arbitrary stable identifier,
 not tied to real hardware), and `MO_CLIENT_IP=3.111.160.237` are all set
-on the Render service. Since Render's free/default tier has no static
-outbound IP of its own, MO API traffic specifically (not the rest of the
-app) is routed through **`infra/mo-proxy/`** — a ~150-line scoped HTTP
+in the container env file on the OCI VM. MO has that Lightsail IP on file,
+so MO API traffic specifically (not the rest of the app) is routed through
+**`infra/mo-proxy/`** regardless of where the backend runs — a ~150-line scoped HTTP
 CONNECT proxy running as a systemd service on a dedicated AWS Lightsail
 "Nano" instance (`ruleforge-mo-api`, `ap-south-1`/Mumbai) that already
 existed with a static IP attached (created 2026-07-23, predates this
@@ -109,12 +121,11 @@ steps and firewall setup. `STATIC_IP_CONFIRMED=true` now, accurately.
 
 - **Email — configured, via Brevo's HTTPS API (not raw SMTP).** Account is
   the owner's own Brevo account ("CliniQFlow"). Raw SMTP
-  (`smtp-relay.brevo.com:587`) was tried first and hangs indefinitely from
-  Render's network — confirmed directly (Postgres on 5432 works fine from
-  the same service, so it's specifically the SMTP port, not all non-443
-  outbound traffic). Rather than debug which side is blocking it
-  (Render's egress policy vs. Brevo's own anti-abuse filtering — root
-  cause not confirmed either way), `BREVO_API_KEY` makes
+  (`smtp-relay.brevo.com:587`) was tried first on the old Render host and
+  hung indefinitely there (Postgres on 5432 worked fine from the same
+  service, so it was specifically the SMTP port). Rather than debug which
+  side was blocking it (host egress policy vs. Brevo's own anti-abuse
+  filtering — root cause never confirmed), `BREVO_API_KEY` makes
   `alerts.SendEmail`/`SendEmailWithAttachment` post to
   `api.brevo.com/v3/smtp/email` over HTTPS instead, which works
   immediately (same port everything else the app does already uses).
@@ -138,9 +149,10 @@ account, no session) and their email lands in the `waitlist_signups` table
 repeats via upsert rather than growing unbounded). It's a plain Postgres
 table (`waitlist_signups`, see `models.WaitlistSignup`) in the app's own
 database — query it directly with `psql`; there's no admin UI for it yet.
-Turn the gate off by setting `EARLY_ACCESS_MODE=false` in the Render
-dashboard's env vars for `flowtrade-backend` and redeploying (or letting
-auto-deploy pick it up); nothing about it is one-way. See
+It defaults to off (`config.go` sets `EARLY_ACCESS_MODE=false`), and the
+container env file currently leaves it that way — registration is open. To
+turn it back on, add `EARLY_ACCESS_MODE=true` to the env file on the OCI
+VM and re-run the container swap (below); nothing about it is one-way. See
 `internal/config/config.go`'s `EarlyAccessMode` doc comment and
 `handlers.AuthHandler`'s `earlyAccessAllowed`/`recordWaitlistSignup`.
 
@@ -149,20 +161,20 @@ Redeploying after a code change:
 # Frontend
 cd frontend && VITE_API_BASE_URL=https://api.flowtrade.wystone.tech npm run build && npx wrangler deploy
 
-# Backend -- Render: push to the connected branch, Render auto-deploys.
-# Backend -- Cloudflare (if that path gets revived instead):
-cd cloudflare/backend && npx wrangler deploy
+# Backend -- SSH to the OCI VM, rebuild the image on the box, swap the
+# container. Full steps: infra/oracle-vm/README.md ("Redeploying after a
+# code change"), also summarised under "How each redeploys" above.
 ```
 
 ---
 
-For any other Go-binary/container host (Render, Fly, AWS, bare
-`docker run`, etc.) instead of Cloudflare Containers: it's a single Go
-binary/container (`backend/Dockerfile`) — start it, point it at a
-reachable Postgres via `DATABASE_URL`, and it migrates its own schema on
-boot (`models.Migrate`, then `database.Backfill()` for any new columns
-that need populating on existing rows). There is no separate migration
-step to run by hand.
+Portability: it's a single Go binary/container (`backend/Dockerfile`), so
+any container host works the same way (the OCI VM runs it with bare
+`sudo docker run`; Fly/AWS/etc. would be no different) — start it, point
+it at a reachable Postgres via `DATABASE_URL`, and it migrates its own
+schema on boot (`models.Migrate`, then `database.Backfill()` for any new
+columns that need populating on existing rows). There is no separate
+migration step to run by hand.
 
 Graceful shutdown: the process traps `SIGTERM`/`SIGINT`, stops accepting
 new HTTP connections, waits up to 30s for in-flight requests to finish,
@@ -173,11 +185,11 @@ or a rolling deploy that sends `SIGTERM` and waits is safe; a hard kill
 
 ### Splitting API and worker roles (optional)
 
-**Not in use today** — the single `flowtrade-backend` Render service above
-runs everything (HTTP server + every engine/scheduler) in one process,
-exactly as it always has. `ROLE` (default `monolith`) exists so that can
-change later without a rewrite, if HTTP traffic and background-job load
-ever need to scale independently:
+**Not in use today** — the single `flowtrade-prod` container runs
+everything (HTTP server + every engine/scheduler) in one process, exactly
+as it always has. `ROLE` (default `monolith`) exists so that can change
+later without a rewrite, if HTTP traffic and background-job load ever need
+to scale independently:
 
 | `ROLE` | Runs |
 |---|---|
@@ -185,10 +197,10 @@ ever need to scale independently:
 | `api` | HTTP server only. No engine ticks, no reconciliation/report/backtest/surveillance sweeps, no market-bar collector. |
 | `worker` | Every engine/scheduler, no HTTP server. |
 
-To split: create a second Render service from the same repo/Dockerfile
-with `ROLE=worker` and no public port, and set `ROLE=api` on the existing
-`flowtrade-backend` service — both pointed at the same `DATABASE_URL`.
-Scale each independently from there.
+To split: run a second container from the same image with `ROLE=worker`
+and no published port, and set `ROLE=api` on the existing `flowtrade-prod`
+container — both pointed at the same `DATABASE_URL`. Scale each
+independently from there (a second host, once one VM isn't enough).
 
 **Before running more than one `worker` replica**, note that only the two
 engine ticks (simulation/live) hold a `singleton.TryAcquire` advisory
@@ -227,6 +239,9 @@ change behavior materially:
   (see the dev-server note in this repo's Claude memory, or just use
   `docker compose logs`).
 - **Docker Compose**: `docker compose logs -f backend` (or `postgres`).
+- **Production backend (OCI VM)**: `ssh ubuntu@92.4.82.160 'sudo docker
+  logs -f flowtrade-prod'` — same structured zap JSON. Caddy's own log:
+  `sudo journalctl -u caddy -f`.
 - **Frontend**: Cloudflare Workers logs (`npx wrangler tail`) once
   deployed; `npm run dev`'s own terminal output locally.
 
@@ -250,9 +265,10 @@ change behavior materially:
 ## Backups & recovery
 
 **Where production data actually lives:** a Supabase-hosted Postgres
-instance (see `DATABASE_URL` in Render's env vars — `aws-1-ap-northeast-2.pooler.supabase.com`,
-Supavisor session-mode pooler), not a self-hosted or Render-managed
-database. This matters because Supabase's own continuous point-in-time
+instance (see `DATABASE_URL` in the container env file on the OCI VM —
+`aws-1-ap-northeast-2.pooler.supabase.com`, Supavisor session-mode
+pooler), not a database on the app's own VM. This matters because
+Supabase's own continuous point-in-time
 recovery is a **paid add-on** (Pro/Team plans, priced per retention window
 — $100/mo for 7 days as of 2026), not something every Supabase project gets
 for free. **Check your project's actual plan and whether PITR is enabled
@@ -456,8 +472,9 @@ leaked":
    which is exactly what step 1 exists to establish first.
 
 **Third parties that may need their own notification**, depending on what
-was exposed: Supabase (database host), Render (app host), Persona/Cashfree
-(if identity-verification data specifically was exposed), Razorpay (if
+was exposed: Supabase (database host), Oracle Cloud (app host), AWS
+Lightsail (the `mo-proxy` relay host), Persona/Cashfree (if
+identity-verification data specifically was exposed), Razorpay (if
 billing/payment data specifically was exposed). None of these hold this
 app's own encryption keys or JWT secret — those live only in this app's own
 environment variables.
@@ -518,13 +535,12 @@ the `backend`/`frontend` jobs) on every push/PR; a failure uploads
 
 ### Smoke-testing a deploy
 
-`render.yaml`'s `healthCheckPath: /health` only proves the process itself
-came up; `/health` has no database check at all. `./scripts/smoke-test.sh
-[base-url]` adds one more check that actually exercises the database and
-auth handler chain (a deliberately-wrong login attempt, expecting 401 —
-or 429 if the script has run against the same URL recently). Run it by
-hand after a deploy:
+`/health` only proves the process came up — it has no database check at
+all. `./scripts/smoke-test.sh [base-url]` adds one more check that
+actually exercises the database and auth handler chain (a
+deliberately-wrong login attempt, expecting 401 — or 429 if the script
+has run against the same URL recently). Run it by hand after a deploy:
 
 ```bash
-./scripts/smoke-test.sh https://flowtrade-backend.onrender.com
+./scripts/smoke-test.sh https://api.flowtrade.wystone.tech
 ```

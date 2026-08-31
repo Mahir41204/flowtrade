@@ -1,171 +1,199 @@
 # FlowTrade backend on Oracle Cloud (Always Free)
 
-Replaces Render (`flowtrade-backend`, free plan) as the host for the API at
-`api.flowtrade.wystone.tech`. Render's free plan spins the whole process down
-after 15 minutes of no traffic *and* caps monthly bandwidth low enough that a
-keep-alive ping alone pushed it over into a billing suspension (see git log
-around 2026-08-08) -- both problems are Render free-tier limits, not
-something wrong with the app. Oracle's Always Free tier gives a real
-always-on VM with a far larger bandwidth allowance (up to 10TB/month
-outbound, vs. whatever pushed Render's 5GB over in days).
+Hosts the API at `api.flowtrade.wystone.tech`. Replaced Render
+(`flowtrade-backend`, free plan), which spun the whole process down after
+15 minutes of no traffic *and* capped monthly bandwidth low enough that a
+keep-alive ping alone pushed it into a billing suspension (see git log
+around 2026-08-08) — both are Render free-tier limits, not something wrong
+with the app. Render is no longer in the picture at all.
 
-Same deployment shape as `infra/mo-proxy` (a single static Go binary +
-systemd, no Docker daemon on the box) -- not the Dockerfile Render used,
-since a bare VM doesn't need the extra layer, and this project's own
-precedent for "Go binary on a raw box" already exists in mo-proxy.
+## What actually runs (verified against the box, not a plan)
+
+- **VM**: `VM.Standard.A1.Flex` (Ampere ARM64), **4 OCPU / 24 GB** — the
+  full Always-Free A1 allowance on the tenancy. Region `ap-mumbai-1`.
+  Image `Canonical-Ubuntu-26.04-aarch64`. Reserved public IP
+  `92.4.82.160` (`flowtrade-backend-public-ip`).
+- **Backend**: a single **Docker container** named `flowtrade-prod`, built
+  from `backend/Dockerfile`, run with `--restart unless-stopped`,
+  `--env-file`, and `-p 127.0.0.1:3000:3000` (published on loopback only —
+  nothing reaches the app except through Caddy).
+- **Caddy** on the box terminates TLS for `api.flowtrade.wystone.tech` and
+  reverse-proxies to `localhost:3000`. Config is `/etc/caddy/Caddyfile`
+  (matches this directory's `Caddyfile`). Caddy auto-provisions and renews
+  the Let's Encrypt cert once DNS points at the box and 80/443 are
+  reachable — no certbot step.
+
+There is **no systemd service, no `/opt/flowtrade` binary, and no
+`flowtrade` OS user**. An earlier version of this doc described that shape;
+it was never applied. If you're looking at `flowtrade-backend.service` in
+git history, that's why it was removed.
 
 ## What this does NOT change
 
-`infra/mo-proxy` (the Motilal Oswal static-IP proxy on AWS Lightsail) stays
-exactly where it is. The backend reaches it via `MOTILAL_PROXY_URL`
-regardless of where the backend itself runs -- moving the backend off Render
-does not require moving the MO proxy too.
+`infra/mo-proxy` (the Motilal Oswal static-IP relay on AWS Lightsail,
+`3.111.160.237`) stays exactly where it is. The backend reaches it via
+`MOTILAL_PROXY_URL` regardless of where the backend itself runs — MO has
+that Lightsail IP on file, so moving the backend does not require moving
+the proxy.
 
-The database (Supabase Postgres) is unaffected -- it's already external to
-whatever runs the API.
+The database is external and unaffected: the main DB is Supabase Postgres
+via the Supavisor pooler (`aws-1-ap-northeast-2.pooler.supabase.com:5432`);
+`market_bars` can optionally be split onto its own Postgres via
+`MARKET_DATA_DATABASE_URL` (unset → it shares the main DB — see
+`database.ConnectMarketData`).
 
-## 1. Provision the VM (OCI Console, or `oci` CLI if you have API keys set up)
+---
 
-- **Shape**: `VM.Standard.A1.Flex` (Ampere ARM, Always Free gives 2 OCPU /
-  12GB total across all A1 instances on the tenancy) -- far more headroom
-  than the AMD micro shape (1/8 OCPU, 1GB RAM), which is too tight for this
-  app's live market-data collector + engine + connection pool. If Ampere A1
-  capacity is unavailable in your home region ("out of host capacity" is a
-  known, common Always-Free error -- retry, or try a different Availability
-  Domain), fall back to `VM.Standard.E2.1.Micro` (AMD micro, x86_64) and
-  build with `GOARCH=amd64` instead of `arm64` below.
-- **Image**: Ubuntu 24.04 (matches mo-proxy's box for consistency).
-- **Networking**: attach a public IP. Note it down -- needed for DNS and for
-  the security-list rule below.
-- **SSH key**: add your own public key at creation time (or upload one
-  after) -- there's no password login.
+## First-time setup
 
-## 2. Open the firewall
+### 1. Provision the VM
 
-Two layers to open, both required:
+OCI Console → **Compute → Instances → Create Instance** (or `oci compute
+instance launch`):
 
-1. **OCI Security List / Network Security Group** (Console → your VCN →
-   Security Lists): add ingress rules for TCP 80 and 443 from `0.0.0.0/0`.
-   22 (SSH) is open by default on the default security list.
-2. **The VM's own `iptables`/`ufw`** (Oracle's Ubuntu images ship with a
-   fairly locked-down default `iptables`, separate from the Console-level
-   security list -- both must allow the port or it's still blocked):
+- **Shape**: `VM.Standard.A1.Flex`. Set it to **4 OCPU / 24 GB** — the
+  whole Always-Free A1 pool. The AMD micro shape (1/8 OCPU, 1 GB) is far
+  too tight for the market-data collector + engine + connection pool. If
+  A1 capacity is unavailable in the home region ("out of host capacity" is
+  a common Always-Free error — retry, or try another Availability Domain).
+- **Image**: Ubuntu 26.04 (aarch64).
+- **Networking**: attach a public IP and reserve it (`oci network
+  public-ip create --lifetime RESERVED`) so it survives a stop/start.
+- **SSH key**: add your own public key at creation. The private key is
+  gitignored (`*.pem` / `*.key` in the repo root `.gitignore`); keep it
+  out of the tree or under `backend/` where the ignore rule catches it.
+
+### 2. Open the firewall — two layers, both required
+
+1. **OCI Security List / NSG** (Console → your VCN → Security Lists): add
+   ingress for TCP **80** and **443** from `0.0.0.0/0`. 22 is open by
+   default. Via CLI: `oci network security-list update --security-list-id
+   <id> --ingress-security-rules file://ingress.json`.
+2. **The VM's own iptables** — Oracle's Ubuntu images ship with a
+   locked-down default `iptables`, separate from the Console security list;
+   both must allow the port:
    ```bash
    sudo iptables -I INPUT -p tcp --dport 80 -j ACCEPT
    sudo iptables -I INPUT -p tcp --dport 443 -j ACCEPT
    sudo netfilter-persistent save   # or: sudo apt install iptables-persistent
    ```
 
-## 3. Install Caddy (TLS termination + reverse proxy)
+### 3. Install Docker and Caddy
 
 ```bash
-sudo apt update
-sudo apt install -y debian-keyring debian-archive-keyring apt-transport-https curl
+# Docker
+sudo apt-get update
+sudo apt-get install -y docker.io git
+sudo systemctl enable --now docker
+sudo usermod -aG docker ubuntu   # log out/in for this to take effect
+
+# Caddy (official cloudsmith apt repo)
+sudo apt-get install -y debian-keyring debian-archive-keyring apt-transport-https curl
 curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/gpg.key' | sudo gpg --dearmor -o /usr/share/keyrings/caddy-stable-archive-keyring.gpg
 curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/debian.deb.txt' | sudo tee /etc/apt/sources.list.d/caddy-stable.list
-sudo apt update
-sudo apt install -y caddy
+sudo apt-get update
+sudo apt-get install -y caddy
 ```
 
 Then copy this directory's `Caddyfile` to `/etc/caddy/Caddyfile` and
-`sudo systemctl reload caddy`. Caddy auto-provisions and renews the Let's
-Encrypt cert for `api.flowtrade.wystone.tech` the moment DNS points at this
-box and port 80/443 are reachable -- no manual certbot step.
+`sudo systemctl restart caddy`.
 
-## 4. Build and deploy the backend binary
+### 4. Environment file
+
+The container's env is supplied by `--env-file`. `backend/.env.production`
+(gitignored) is the local copy of record — keep it in sync with what's on
+the box. Put the file somewhere durable on the VM:
 
 ```bash
-# From the repo root, on your own machine -- cross-compile for the VM
-cd backend
-CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o flowtrade-api ./cmd/api
-# (GOARCH=amd64 instead if you ended up on the E2.1.Micro fallback shape)
-
-scp flowtrade-api ubuntu@<vm-public-ip>:/tmp/
+scp -i <key> backend/.env.production ubuntu@92.4.82.160:/tmp/flowtrade-prod.env
+ssh -i <key> ubuntu@92.4.82.160 'sudo mkdir -p /opt/flowtrade && sudo mv /tmp/flowtrade-prod.env /opt/flowtrade/flowtrade-prod.env && sudo chmod 600 /opt/flowtrade/flowtrade-prod.env'
 ```
 
-On the box:
+> **Known rough edge:** the currently-running container was started with its
+> env file at `/tmp/flowtrade-prod-final.env`. `--restart unless-stopped`
+> bakes the env into the container at creation, so a reboot keeps the app
+> running, but `/tmp` is wiped on reboot, so the *next* redeploy needs the
+> file re-copied. Move it to `/opt/flowtrade/` on the next deploy and use
+> that path below.
+
+`JWT_SECRET` / `CREDENTIAL_ENCRYPTION_KEY` must stay byte-identical across
+redeploys — changing `JWT_SECRET` invalidates every session; changing
+`CREDENTIAL_ENCRYPTION_KEY` makes already-stored broker credentials
+undecryptable.
+
+`TRUSTED_PROXIES` must include the Docker bridge gateway the container sees
+Caddy's forwarded requests coming from (`172.17.0.1/32` on the default
+`bridge` network) so per-IP rate limits key on the real client, not on
+Caddy.
+
+### 5. Build and run the container
 
 ```bash
-sudo mkdir -p /opt/flowtrade
-sudo mv /tmp/flowtrade-api /opt/flowtrade/
-sudo chmod +x /opt/flowtrade/flowtrade-api
-sudo useradd --system --no-create-home --shell /usr/sbin/nologin flowtrade || true
-sudo chown flowtrade:flowtrade /opt/flowtrade/flowtrade-api
-
-sudo cp flowtrade-backend.service /etc/systemd/system/flowtrade-backend.service
+# On the box, from the backend source:
+cd ~/flowtrade-backend/backend       # see "Redeploying" for how source gets here
+sudo docker build -t flowtrade-api:v1 .
+sudo docker run -d --name flowtrade-prod --restart unless-stopped \
+  --env-file /opt/flowtrade/flowtrade-prod.env \
+  -p 127.0.0.1:3000:3000 \
+  flowtrade-api:v1
 ```
 
-## 5. Environment file
+The app migrates its own schema on boot (`models.Migrate`, then
+`database.Backfill()`); there is no separate migration step.
 
-Same keys currently set on Render (`backend/.env.production` locally has the
-real values, gitignored -- never commit this file):
+### 6. Cut over DNS
 
-```bash
-sudo tee /etc/flowtrade-backend.env > /dev/null <<'EOF'
-EARLY_ACCESS_MODE=...
-EARLY_ACCESS_OWNER_EMAIL=...
-MO_CLIENT_DEVICE_ID=...
-MO_CLIENT_IP=...
-MOTILAL_PROXY_URL=...
-MOTILAL_ENVIRONMENT=...
-MOTILAL_APP_SECRET=...
-MOTILAL_APP_KEY=...
-STATIC_IP_CONFIRMED=...
-BREVO_API_KEY=...
-SMTP_FROM=...
-SMTP_PASSWORD=...
-SMTP_USERNAME=...
-SMTP_PORT=...
-SMTP_HOST=...
-CREDENTIAL_ENCRYPTION_KEY=...
-JWT_SECRET=...
-DATABASE_URL=...
-PUBLIC_APP_URL=https://flowtrade.wystone.tech
-CORS_ALLOWED_ORIGINS=https://flowtrade.wystone.tech
-ENVIRONMENT=production
-EOF
-sudo chmod 600 /etc/flowtrade-backend.env
-```
-
-`JWT_SECRET`/`CREDENTIAL_ENCRYPTION_KEY` MUST be the exact same values Render
-was using -- changing them invalidates every existing session/refresh token
-and breaks decrypting already-stored broker credentials. Pull the real
-values from Render's dashboard (Environment tab) or `backend/.env.production`,
-don't regenerate them.
+`wystone.tech`'s zone is in Cloudflare. Point the
+`api.flowtrade.wystone.tech` A record at `92.4.82.160`, **DNS-only (grey
+cloud, not proxied)** — Caddy needs the real client IP for its Let's
+Encrypt HTTP-01 challenge and TLS termination.
 
 ```bash
-sudo systemctl daemon-reload
-sudo systemctl enable --now flowtrade-backend
-sudo systemctl status flowtrade-backend
-journalctl -u flowtrade-backend -f   # tail logs
-```
-
-## 6. Cut over DNS
-
-`wystone.tech`'s zone is in Cloudflare (same account the frontend Worker and
-`mo-proxy`'s doc reference). Update the `api.flowtrade.wystone.tech` DNS
-record (Cloudflare dashboard, or `wrangler`/API) from Render's target to
-this VM's public IP, **DNS-only (grey cloud, not orange-clouded/proxied)**
--- Caddy needs to see the real client for its own Let's Encrypt HTTP-01
-challenge and TLS termination; proxying it through Cloudflare too would
-double up TLS termination for no benefit here.
-
-Verify before fully cutting over:
-```bash
-curl -H "Host: api.flowtrade.wystone.tech" http://<vm-public-ip>/health
+curl -H "Host: api.flowtrade.wystone.tech" http://92.4.82.160/health
 # once DNS has propagated:
 curl https://api.flowtrade.wystone.tech/health
 ```
 
-Keep the Render service around (even suspended) until this is confirmed
-working end-to-end in a real browser session -- cheap rollback if something
-about the new box doesn't check out immediately.
+---
 
-## 7. After cutover
+## Redeploying after a code change
 
-- Remove the cron-job.org keep-alive ping pointed at Render -- no longer
-  needed on an always-on box, and no reason to keep spending its free quota.
-- The backtest scheduler and report scheduler (both previously starved by
-  Render's restarts) should finally get to run to completion -- worth
-  checking `journalctl -u flowtrade-backend` a day or two after cutover for
-  their normal "sweep complete" log lines.
+No auto-deploy, no CI deploy step. From a clean checkout of the commit you
+want live:
+
+```bash
+KEY=<path to the OCI ssh private key>
+VER=v2   # bump each deploy so you can roll back by re-running an old tag
+
+# 1. ship the backend source to the box
+git archive --format=tar.gz -o /tmp/backend-src.tar.gz HEAD:backend
+scp -i "$KEY" /tmp/backend-src.tar.gz ubuntu@92.4.82.160:/tmp/
+ssh -i "$KEY" ubuntu@92.4.82.160 'rm -rf ~/flowtrade-backend && mkdir -p ~/flowtrade-backend/backend && tar xzf /tmp/backend-src.tar.gz -C ~/flowtrade-backend/backend'
+
+# 2. build the new image on the box
+ssh -i "$KEY" ubuntu@92.4.82.160 "cd ~/flowtrade-backend/backend && sudo docker build -t flowtrade-api:$VER ."
+
+# 3. swap the container (drops the API for a few seconds — single binary,
+#    no rolling deploy; fine outside a live engine tick)
+ssh -i "$KEY" ubuntu@92.4.82.160 "sudo docker rm -f flowtrade-prod && sudo docker run -d --name flowtrade-prod --restart unless-stopped --env-file /opt/flowtrade/flowtrade-prod.env -p 127.0.0.1:3000:3000 flowtrade-api:$VER"
+
+# 4. verify
+curl -s https://api.flowtrade.wystone.tech/health
+ssh -i "$KEY" ubuntu@92.4.82.160 "sudo docker logs flowtrade-prod --since 2m 2>&1 | grep -iE 'error|fatal|panic' | tail; sudo docker inspect flowtrade-prod --format 'Status={{.State.Status}} RestartCount={{.RestartCount}}'"
+```
+
+Roll back by re-running step 3 with a previous `flowtrade-api:vN` tag
+(kept on the box until you `docker image prune`).
+
+## Operational notes
+
+- **Logs**: `sudo docker logs flowtrade-prod` (structured JSON via zap).
+  Caddy: `sudo journalctl -u caddy`.
+- **Restart just the app**: `sudo docker restart flowtrade-prod`.
+- **Resource check**: `sudo docker stats --no-stream flowtrade-prod`.
+- The backtest and report schedulers, previously starved by Render's
+  idle-spindown, now run to completion on this always-on box — check
+  `docker logs` a day or two after a change for their normal completion
+  lines.
+- The old cron-job.org keep-alive ping (pointed at Render) is obsolete —
+  remove it if it's still scheduled.

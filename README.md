@@ -6,7 +6,9 @@ risk-and-execution engine backend.
 - **Frontend** (`frontend/`) -- TanStack Start (React), deploys to
   Cloudflare Workers.
 - **Backend** (`backend/`) -- Go (Gin + GORM + Postgres), a single
-  containerized service, deployable to Render, AWS, Fly.io, or similar.
+  containerized service. Runs in production as a Docker container on an
+  Oracle Cloud VM (see [`infra/oracle-vm/README.md`](infra/oracle-vm/README.md));
+  portable to any container host.
 
 See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for the full layout and
 the reasoning behind it (including why this is a modular monolith rather
@@ -142,8 +144,8 @@ live inside `backend/` rather than the top-level `tests/` folder.
 # Frontend -- outputs a Cloudflare Workers build to frontend/.output/
 npm run build --workspace frontend
 
-# Backend -- container image
-docker build -t flowtrade-backend:latest ./backend
+# Backend -- container image (production tags this flowtrade-api:vN)
+docker build -t flowtrade-api:latest ./backend
 ```
 
 ## Deploying
@@ -161,10 +163,18 @@ deploys). Set `VITE_API_BASE_URL` (see `frontend/.env.example`) in the
 Cloudflare project settings to your **production** backend URL, not the
 local-dev one committed here.
 
-### Backend -> Render / AWS / Fly / etc.
+### Backend -> Oracle Cloud VM (Docker)
 
-The Dockerfile in `backend/` is what any of these will build. Whichever
-host you use, set at minimum:
+Production runs the `backend/Dockerfile` image as a single container
+(`flowtrade-prod`) on an OCI Always-Free VM, behind Caddy for TLS. Setup,
+box details, and the redeploy procedure are in
+[`infra/oracle-vm/README.md`](infra/oracle-vm/README.md); the operational
+view is in [`RUNBOOK.md`](RUNBOOK.md). There is no auto-deploy and no CI
+deploy step — a redeploy is a manual rebuild-on-the-box + container swap.
+
+The image is a plain single Go binary, so any container host works the
+same way (bare `docker run`, Fly, AWS, …). Whichever host you use, set at
+minimum:
 
 | Variable                | Notes                                                             |
 | ------------------------ | ------------------------------------------------------------------ |

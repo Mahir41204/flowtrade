@@ -1,3 +1,15 @@
+# Deployed to /etc/caddy/Caddyfile on the OCI VM. Terminates TLS for the
+# API hostname and reverse-proxies to the flowtrade-prod container, which
+# publishes on 127.0.0.1:3000.
+#
+# The explicit acme_ca pins production Let's Encrypt: an earlier bring-up
+# hit LE's staging endpoint and cached a staging cert, which browsers
+# reject. Leave this in unless you have a reason to change CAs.
+
+{
+	acme_ca https://acme-v02.api.letsencrypt.org/directory
+}
+
 api.flowtrade.wystone.tech {
 	reverse_proxy localhost:3000
 }
