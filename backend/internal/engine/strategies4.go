@@ -305,6 +305,15 @@ func MAStackRangeBreakout(ctx StrategyContext) StrategyResult {
 // this is the trailing 20-candle SMA of close, evaluated while the position
 // is held, not a window anchored to the entry date. Strategies 26 and 28 are
 // unchanged and still use maStack / volumeConfirms / stackExitSignal.
+//
+// Entry additionally skips any symbol that would ALREADY satisfy exit rule
+// (2) (see the directTrendExitSignal call below) -- entry bands (1) and (3)
+// are defined purely against the fast/mid/slow stack, with nothing tying
+// them to where the exit average sits, so without this guard a pullback deep
+// enough to sit "in band" or "shallow dip" can already be below the trailing
+// 20-candle average that triggers an exit. That produced real same-day
+// buy-then-sell round-trips in production (found 2026-09-01) -- this closes
+// the gap without changing either rule the platform owner actually specified.
 func MAStackDirectEntry(ctx StrategyContext) StrategyResult {
 	fastLen := ctx.Config.Int("fastLength", 8)
 	midLen := ctx.Config.Int("midLength", 34)
@@ -353,6 +362,20 @@ func MAStackDirectEntry(ctx StrategyContext) StrategyResult {
 			continue // trend context: no bullish 8/34/50 stack, no entry
 		}
 		slow := marketdata.SMA(closes, slowLen)
+
+		// The entry band (in_band/shallow_dip below) is defined purely against
+		// the fast/mid/slow stack and has no idea where the exitAverageLength
+		// trailing average sits -- nothing stops it from firing on a symbol
+		// that's ALREADY below that average, i.e. already past exit rule (2).
+		// Reported live 2026-09-01: positions opened this way got closed on
+		// the very next evaluation (dueForEvaluation's 15-minute floor, since
+		// an exit is never delayed by the entry cooldown -- see pacing.go),
+		// which reads as "buys and sells immediately". Skipping any entry
+		// that's already exit-eligible closes the round-trip without changing
+		// the entry bands or exit rules the platform owner actually specified.
+		if wouldExit, _, _ := directTrendExitSignal(closes, fast, mid, fastLen, midLen, exitAvgLen); wouldExit {
+			continue
+		}
 
 		var entryRule string
 		switch {
