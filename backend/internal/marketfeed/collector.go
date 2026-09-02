@@ -184,6 +184,44 @@ const intradayOutputSize = 15
 // to the 1 call/symbol/cycle the budget is actually sized for.
 const dailyRefreshInterval = time.Hour
 
+// dailyBackfillOutputSize is the daily-bar fetch size used ONLY on this
+// collector's very first daily-inclusive pass (c.lastDaily still its zero
+// value at boot). 300, not a rounder 250: Momentum12_1
+// (internal/engine/strategies.go) needs 260 daily bars, and Yahoo buckets
+// outputSize>250 into a "2y" range instead of "1y" (see yahooInterval) --
+// same one call per symbol, just a wider window.
+const dailyBackfillOutputSize = 300
+
+// dailyTopUpOutputSize is the daily-bar fetch size used on every daily pass
+// AFTER the first. Deliberately small: once the full window is stored, the
+// only bar that legitimately still needs refreshing is today's (still
+// forming) one -- see pacing.go's "the CURRENT day's daily bar keeps
+// updating through the session" comment. Requesting the full
+// dailyBackfillOutputSize window on every hourly pass doesn't just waste a
+// larger Yahoo payload for no reason: StoreBars upserts EVERY bar in the
+// response, including ones for calendar days that already closed and
+// should be immutable, and re-running that upsert can silently rewrite an
+// already-settled day's close -- found live 2026-09-02, when a
+// MAStackDirectEntry entry that was valid the moment it fired got closed by
+// its own exit rule ~15 minutes later with no real price movement in
+// between: an hourly daily-bar refresh landed in the gap and nudged the
+// stored 20-day trailing average across the entry's threshold. 5 leaves
+// enough margin to also refresh a day or two of legitimately-still-settling
+// history (or bridge a missed pass across a long weekend) without
+// re-touching the other ~295 days DeepBackfill and the first pass already
+// captured.
+const dailyTopUpOutputSize = 5
+
+// dailyOutputSizeFor picks the daily-bar fetch size for a pass, split out as
+// its own pure function so the first-pass/top-up choice above is unit
+// testable without a live provider or database.
+func dailyOutputSizeFor(firstDailyPass bool) int {
+	if firstDailyPass {
+		return dailyBackfillOutputSize
+	}
+	return dailyTopUpOutputSize
+}
+
 // collectOnce fetches and stores one round of bars, spread across a bounded
 // pool of workers rather than one request at a time (see collectorConcurrency).
 func (c *Collector) collectOnce(ctx context.Context) {
@@ -207,11 +245,14 @@ func (c *Collector) collectOnce(ctx context.Context) {
 	// actually run) so a slow pass can't leave the window open for a
 	// concurrent second pass to also decide it owes a daily fetch.
 	c.dailyMu.Lock()
-	includeDaily := c.now().Sub(c.lastDaily) >= dailyRefreshInterval
+	firstDailyPass := c.lastDaily.IsZero()
+	includeDaily := firstDailyPass || c.now().Sub(c.lastDaily) >= dailyRefreshInterval
 	if includeDaily {
 		c.lastDaily = c.now()
 	}
 	c.dailyMu.Unlock()
+
+	dailyOutputSize := dailyOutputSizeFor(firstDailyPass)
 
 	symbols := make(chan string)
 	go func() {
@@ -249,12 +290,7 @@ func (c *Collector) collectOnce(ctx context.Context) {
 					record(c.collectSymbol(ctx, symbol, c.cfg.IntradayInterval, intradayOutputSize))
 				}
 				if includeDaily {
-					// 300, not a rounder 250: Momentum12_1
-					// (internal/engine/strategies.go) needs 260 daily bars, so 250
-					// left it permanently just short. Yahoo buckets outputSize>250
-					// into a "2y" range instead of "1y" (see yahooInterval) --
-					// same one call per symbol, just a wider window.
-					record(c.collectSymbol(ctx, symbol, dailyBarInterval, 300))
+					record(c.collectSymbol(ctx, symbol, dailyBarInterval, dailyOutputSize))
 				}
 			}
 		}()
@@ -263,7 +299,8 @@ func (c *Collector) collectOnce(ctx context.Context) {
 
 	zap.L().Info("marketfeed: collection complete",
 		zap.Int("bars_stored", stored), zap.Int("symbols_failed", failed),
-		zap.Bool("intraday", intraday), zap.Bool("daily", includeDaily))
+		zap.Bool("intraday", intraday), zap.Bool("daily", includeDaily),
+		zap.Int("daily_output_size", dailyOutputSize))
 }
 
 func (c *Collector) collectSymbol(ctx context.Context, symbol, interval string, outputSize int) (int, error) {
