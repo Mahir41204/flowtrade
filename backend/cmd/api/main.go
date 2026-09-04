@@ -247,7 +247,30 @@ func main() {
 		// (not the in-memory default) so this stays one shared allowance
 		// across every replica, not one per replica -- see
 		// livemarket.WithSharedRateLimit's doc comment.
-		livemarket.WithSharedRateLimit(database.DB, "yahoo-market-data", 60, 120),
+		//
+		// Raised 60/120 -> 200/200 on 2026-09-04: this bucket is shared by
+		// every ON-DEMAND quote consumer (automation P&L, the admin/
+		// marketplace quote endpoints, AI recommendations) and is separate
+		// from marketfeed.Collector's own budget above -- the collector
+		// calls Provider() directly, bypassing this limiter entirely (see
+		// that method's own doc comment), so raising MarketFeedDailyCallBudget
+		// on 2026-08-31 never touched this number. It was set 2026-08-04,
+		// 19 days BEFORE the beyond-NIFTY-500 expansion grew the tracked
+		// universe from ~500 to ~2530 symbols, and was never revisited --
+		// the same "sized for an earlier, smaller universe" gap that caused
+		// the collector cadence regression. automation.GetPnL explicitly
+		// refuses a synthetic quote for P&L purposes (falls back to "held
+		// at cost", i.e. that position's unrealized P&L silently reads as
+		// zero) rather than showing a fake number, which is the right
+		// safety call but means a starved bucket reads to a user as "this
+		// stock's value isn't updating" and their P&L looking wrong --
+		// found live 2026-09-04, the bucket observed sitting well below its
+		// old 60-token cap under real traffic. 200/200 stays well under
+		// what the collector alone already proves this IP can sustain
+		// against Yahoo without any throttling (500+ calls/min, see
+		// MarketFeedDailyCallBudget's own history) -- conservative
+		// self-imposed politeness, not a ceiling raised to its limit.
+		livemarket.WithSharedRateLimit(database.DB, "yahoo-market-data", 200, 200),
 	)
 
 	// 5c. Start the bar collector, which keeps models.MarketBar current so
