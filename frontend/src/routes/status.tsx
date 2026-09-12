@@ -7,8 +7,8 @@ export const Route = createFileRoute("/status")({
   component: StatusPage,
 });
 
-// Polls GET /health -- the same check Render's own healthCheckPath (see
-// render.yaml) and scripts/smoke-test.sh use. This page exists so an
+// Polls GET /health -- the same endpoint scripts/smoke-test.sh hits after
+// a deploy. This page exists so an
 // incident is something customers can check for themselves and something
 // the team announces, rather than something customers discover one at a
 // time by a request failing (see RUNBOOK.md's own "Incident checklist").

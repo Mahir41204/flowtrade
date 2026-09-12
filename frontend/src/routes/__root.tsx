@@ -165,16 +165,15 @@ function RootShell({ children }: { children: ReactNode }) {
 function RootComponent() {
   const { queryClient } = Route.useRouteContext();
   const router = useRouter();
-  useEffect(() => {
-    // Clears BOOT_RECOVERY_SCRIPT's retry guard once real content has
-    // definitely rendered, so a later, unrelated crash still gets its own
-    // fresh retry instead of jumping straight to the fallback prompt.
-    try {
-      sessionStorage.removeItem("rf-boot-recovery");
-    } catch {
-      // ignore -- storage can be unavailable (private browsing, etc.)
-    }
-  }, []);
+  // NOTE: BOOT_RECOVERY_SCRIPT's retry guard is deliberately NOT cleared
+  // here. This effect runs the instant React hydrates, which on the
+  // `ssr: false` /app and /admin routes is seconds before <Outlet/> has
+  // anything in it (their beforeLoad does two sequential auth round-trips
+  // with no pending UI). Clearing the guard in that gap defeated its
+  // one-shot: on a slow mobile connection the 6s watchdog fired while the
+  // page was still blank, and since every reload had already wiped the
+  // guard, the tab reload-looped. The watchdog now clears its own guard
+  // once it has actually seen painted content -- see lib/boot-recovery.ts.
   useEffect(() => {
     function onAuthChange() {
       router.invalidate();

@@ -1,9 +1,29 @@
 import { createFileRoute, Outlet, redirect } from "@tanstack/react-router";
-import { bootstrapAuth, tokenStore } from "@/lib/api/http";
+import { ApiError, bootstrapAuth, tokenStore } from "@/lib/api/http";
 import { userApi } from "@/lib/api/resources";
+
+// Rendered while beforeLoad runs. beforeLoad here is `ssr: false` and does
+// two sequential network round-trips (bootstrapAuth -> /api/auth/refresh,
+// then userApi.me()); on a fresh load or a hard reload that is the entire
+// gap between the HTML arriving and anything appearing on screen. Without
+// this the <body> stayed blank the whole time -- which on a slow mobile
+// connection outlasted BOOT_RECOVERY_SCRIPT's watchdog and got the tab
+// stuck reload-looping. Any visible text is enough to tell the watchdog the
+// boot is progressing; keep this dependency-free so it renders instantly.
+function AuthPending() {
+  return (
+    <div className="flex min-h-screen items-center justify-center bg-background">
+      <div className="flex flex-col items-center gap-3 text-muted-foreground">
+        <div className="h-6 w-6 animate-spin rounded-full border-2 border-current border-t-transparent" />
+        <p className="text-sm">Loading your workspace…</p>
+      </div>
+    </div>
+  );
+}
 
 export const Route = createFileRoute("/_authenticated")({
   ssr: false,
+  pendingComponent: AuthPending,
   beforeLoad: async ({ context }) => {
     // The access token lives only in memory (see http.ts) and is gone after
     // any full page load -- including landing here fresh (a bookmark, a
@@ -32,10 +52,17 @@ export const Route = createFileRoute("/_authenticated")({
         staleTime: 60_000,
       });
       return { user };
-    } catch {
-      // Access token invalid/expired and refresh failed (apiRequest already
-      // tried once) -- tokenStore.clear() has already run inside the
-      // failed refresh attempt, so just send them back to sign in.
+    } catch (err) {
+      // A refresh that failed only because the backend was briefly
+      // unreachable (a deploy's cutover) surfaces as this code from http.ts,
+      // with the in-memory token left intact -- rethrow it so the router
+      // shows its error boundary (which offers a reload) instead of logging
+      // a still-valid session out. A reload resumes the session once the
+      // backend is back.
+      if (err instanceof ApiError && err.code === "backend_unavailable") throw err;
+      // Otherwise the access token is genuinely invalid/expired and the
+      // refresh failed with a real 401/403 -- tokenStore.clear() has already
+      // run inside the failed refresh attempt, so just send them to sign in.
       throw redirect({ to: "/auth" });
     }
   },

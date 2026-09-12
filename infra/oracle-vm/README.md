@@ -117,9 +117,16 @@ ssh -i <key> ubuntu@92.4.82.160 'sudo mkdir -p /opt/flowtrade && sudo mv /tmp/fl
 > that path below.
 
 `JWT_SECRET` / `CREDENTIAL_ENCRYPTION_KEY` must stay byte-identical across
-redeploys — changing `JWT_SECRET` invalidates every session; changing
+redeploys — changing `JWT_SECRET` silently forces **every** logged-in user
+to sign in again the moment the new container starts (their refresh cookie
+is a JWT signed with the old secret and no longer verifies); changing
 `CREDENTIAL_ENCRYPTION_KEY` makes already-stored broker credentials
-undecryptable.
+undecryptable. Because the value only lives in the gitignored
+`backend/.env.production` and gets hand-copied to the box, this is easy to
+get wrong — `deploy.sh` (see "Redeploying" below) fingerprints both secrets
+against the running container and refuses to deploy on a mismatch. If you
+ever see "everyone got logged out after a deploy", this is the first thing
+to check.
 
 `TRUSTED_PROXIES` must include the Docker bridge gateway the container sees
 Caddy's forwarded requests coming from (`172.17.0.1/32` on the default
@@ -162,6 +169,30 @@ No auto-deploy, no CI deploy step. From a clean checkout of the commit you
 want live:
 
 ```bash
+infra/oracle-vm/deploy.sh --key <path to the OCI ssh private key>
+```
+
+`deploy.sh` runs the same steps as the manual sequence below, plus two
+guards:
+
+- **Secret preflight** — SHA-256-fingerprints `JWT_SECRET` and
+  `CREDENTIAL_ENCRYPTION_KEY` in `backend/.env.production` against the values
+  baked into the running container, and aborts on a mismatch (pass
+  `--allow-secret-change` only if the rotation is deliberate and you accept
+  that every session is invalidated). This is the guard against
+  "everyone got logged out after the deploy".
+- **Health-gated swap with auto-rollback** — after the container swap it
+  polls `https://api.flowtrade.wystone.tech/health`; if the new container
+  isn't healthy within 90s it restores the previous image automatically.
+
+It also copies the env file to the durable `/opt/flowtrade/` path (fixing
+the `/tmp` rough edge noted above). Flags: `--ver`, `--host`, `--env`,
+`--skip-build` (reuse an image already on the box — this is the rollback
+path), `--dry-run`, `--yes`, `-h`.
+
+### Manual sequence (what the script automates)
+
+```bash
 KEY=<path to the OCI ssh private key>
 VER=v2   # bump each deploy so you can roll back by re-running an old tag
 
@@ -183,7 +214,13 @@ ssh -i "$KEY" ubuntu@92.4.82.160 "sudo docker logs flowtrade-prod --since 2m 2>&
 ```
 
 Roll back by re-running step 3 with a previous `flowtrade-api:vN` tag
-(kept on the box until you `docker image prune`).
+(kept on the box until you `docker image prune`), or
+`deploy.sh --key <key> --skip-build --ver <old tag>`.
+
+The brief cutover gap in step 3 is expected and the frontend now rides it
+out: `bootstrapAuth` in `frontend/src/lib/api/http.ts` retries a refresh
+that fails only because the backend is momentarily unreachable, instead of
+treating it as a dead session and redirecting to the login page.
 
 ## Operational notes
 
