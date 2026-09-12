@@ -377,6 +377,14 @@ func SetupRoutes(r *gin.Engine) {
 				adminGroup.GET("/alerts", anyAdminScope, adminHandler.ListAlerts)
 				adminGroup.POST("/alerts/:id/acknowledge", anyAdminScope, adminHandler.AcknowledgeAlert)
 				adminGroup.POST("/alerts/test", tradingOrHigher, adminHandler.RaiseTestAlert)
+				// Sends one real email through the configured transport and
+				// reports the concrete result -- the way to tell a broken
+				// provider (bad key, unverified sender, quota) apart from a
+				// downstream deliverability problem when verification/reset
+				// emails aren't arriving. Rate-limited: it burns real provider
+				// quota, and diagnostics never need more than a few tries.
+				adminGroup.POST("/email/test", tradingOrHigher,
+					middleware.RateLimit("admin-email-test", 5, time.Hour), adminHandler.SendTestEmail)
 				// Backfills/refreshes every marketplace card's backtest stats
 				// immediately instead of waiting for the next scheduled sweep
 				// (see backtest.Scheduler) -- async, see the handler's own doc

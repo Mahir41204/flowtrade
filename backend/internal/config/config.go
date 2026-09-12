@@ -329,6 +329,11 @@ type Config struct {
 	// existing deployments don't need a second "from" setting. Only Brevo
 	// is implemented -- this is not a generic multi-provider abstraction.
 	BrevoAPIKey string `mapstructure:"BREVO_API_KEY"`
+	// BrevoAPIURL overrides the transactional-email endpoint sendViaBrevoAPI
+	// posts to. Defaults to https://api.brevo.com/v3/smtp/email; set it only
+	// to point at Brevo's regional endpoint or an interposed relay. Tests set
+	// it to an httptest.Server.
+	BrevoAPIURL string `mapstructure:"BREVO_API_URL"`
 
 	// StaticIPConfirmed records whether this deployment's outbound egress IP
 	// has been confirmed static and allowlisted with the broker -- some
@@ -652,8 +657,15 @@ func LoadConfig() {
 	if AppConfig.SMTPFrom == "" {
 		AppConfig.SMTPFrom = AppConfig.SMTPUsername
 	}
-	if AppConfig.SMTPHost == "" {
-		zap.L().Info("SMTP_HOST is not set -- email alerts are disabled (in-app notifications and webhook alerts still work).")
+	if AppConfig.BrevoAPIURL == "" {
+		AppConfig.BrevoAPIURL = "https://api.brevo.com/v3/smtp/email"
+	}
+	if AppConfig.SMTPHost == "" && AppConfig.BrevoAPIKey == "" {
+		zap.L().Info("neither SMTP_HOST nor BREVO_API_KEY is set -- email delivery is disabled " +
+			"(verification, password-reset, and report emails will no-op; in-app notifications and webhooks still work).")
+	} else if AppConfig.BrevoAPIKey != "" && AppConfig.SMTPFrom == "" {
+		zap.L().Warn("BREVO_API_KEY is set but SMTP_FROM is empty -- Brevo rejects every send from an " +
+			"unset or unverified sender address, so no email will actually be delivered until SMTP_FROM is a verified Brevo sender.")
 	}
 
 	if AppConfig.DatabaseURL == "" {

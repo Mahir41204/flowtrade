@@ -8,7 +8,7 @@ import (
 	"testing"
 )
 
-// withBrevoTestServer points brevoAPIURL at a local httptest.Server for the
+// withBrevoTestServer points config.AppConfig.BrevoAPIURL at a local httptest.Server for the
 // duration of one test, and sets/restores config.AppConfig's BrevoAPIKey and
 // SMTPFrom (the sender address sendViaBrevoAPI reuses from SMTP config).
 func withBrevoTestServer(t *testing.T, handler http.HandlerFunc) {
@@ -16,12 +16,12 @@ func withBrevoTestServer(t *testing.T, handler http.HandlerFunc) {
 	srv := httptest.NewServer(handler)
 	t.Cleanup(srv.Close)
 
-	prevURL, prevKey, prevFrom := brevoAPIURL, config.AppConfig.BrevoAPIKey, config.AppConfig.SMTPFrom
-	brevoAPIURL = srv.URL
+	prevURL, prevKey, prevFrom := config.AppConfig.BrevoAPIURL, config.AppConfig.BrevoAPIKey, config.AppConfig.SMTPFrom
+	config.AppConfig.BrevoAPIURL = srv.URL
 	config.AppConfig.BrevoAPIKey = "test-brevo-key"
 	config.AppConfig.SMTPFrom = "sender@example.com"
 	t.Cleanup(func() {
-		brevoAPIURL = prevURL
+		config.AppConfig.BrevoAPIURL = prevURL
 		config.AppConfig.BrevoAPIKey = prevKey
 		config.AppConfig.SMTPFrom = prevFrom
 	})

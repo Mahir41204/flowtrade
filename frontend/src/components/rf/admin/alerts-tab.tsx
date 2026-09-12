@@ -4,7 +4,7 @@ import { adminApi } from "@/lib/api/resources";
 import { ApiError } from "@/lib/api/http";
 import { Button } from "@/components/ui/button";
 import { relTime } from "@/lib/format";
-import { Bell, BellOff } from "lucide-react";
+import { Bell, BellOff, Mail } from "lucide-react";
 import { toast } from "sonner";
 import type { OpenPromptDialog } from "@/components/rf/admin/prompt-dialog";
 
@@ -34,6 +34,28 @@ export function AlertsTab({
     } catch (err) {
       toast.error(err instanceof ApiError ? err.message : "Failed to raise test alert");
     }
+  }
+
+  // Sends one real email through the configured transport and reports the
+  // concrete result -- the tool for "verification / password-reset emails
+  // aren't arriving": a success here means the problem is downstream
+  // deliverability, a failure surfaces the raw provider error (bad key,
+  // unverified sender, quota).
+  function sendTestEmail() {
+    openPromptDialog({
+      title: "Send test email",
+      description:
+        "Recipient (leave blank to send to your own account email). Sends one real email through the configured transport and reports the result.",
+      submitLabel: "Send",
+      onSubmit: async (to) => {
+        try {
+          const res = await adminApi.sendTestEmail(to.trim() || undefined);
+          toast.success(`Email sent via ${res.transport} to ${res.recipient}`);
+        } catch (err) {
+          toast.error(err instanceof ApiError ? err.message : "Failed to send test email");
+        }
+      },
+    });
   }
 
   function acknowledgeAlert(id: string) {
@@ -73,6 +95,9 @@ export function AlertsTab({
           </Button>
         </div>
         <div className="flex gap-2">
+          <Button size="sm" variant="outline" disabled={!canTradingOps} onClick={sendTestEmail}>
+            <Mail className="mr-1 h-3.5 w-3.5" /> Send test email
+          </Button>
           <Button size="sm" variant="outline" disabled={!canTradingOps} onClick={raiseTestAlert}>
             <Bell className="mr-1 h-3.5 w-3.5" /> Raise test alert
           </Button>

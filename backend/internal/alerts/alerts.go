@@ -240,9 +240,17 @@ type brevoContact struct {
 
 const brevoAPITimeout = 10 * time.Second
 
-// brevoAPIURL is a var, not a const, purely so tests can point it at an
-// httptest.Server instead of the real Brevo endpoint.
-var brevoAPIURL = "https://api.brevo.com/v3/smtp/email"
+// brevoEndpoint is the transactional-email URL to post to: the operator
+// override (config.BrevoAPIURL, also what tests point at an httptest.Server)
+// or Brevo's default endpoint. LoadConfig already fills the default in, but
+// fall back here too so a test that pokes config.AppConfig directly without
+// going through LoadConfig still hits a real URL rather than "".
+func brevoEndpoint() string {
+	if u := config.AppConfig.BrevoAPIURL; u != "" {
+		return u
+	}
+	return "https://api.brevo.com/v3/smtp/email"
+}
 
 // sendViaBrevoAPI posts to Brevo's HTTPS transactional email API
 // (api.brevo.com/v3/smtp/email) instead of dialing an SMTP relay directly --
@@ -266,7 +274,7 @@ func sendViaBrevoAPI(to, subject, htmlBody, textBody string, attachments []brevo
 
 	ctx, cancel := context.WithTimeout(context.Background(), brevoAPITimeout)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, brevoAPIURL, bytes.NewReader(reqBody))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, brevoEndpoint(), bytes.NewReader(reqBody))
 	if err != nil {
 		return fmt.Errorf("alerts: building Brevo request: %w", err)
 	}

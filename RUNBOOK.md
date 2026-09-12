@@ -140,6 +140,26 @@ steps and firewall setup. `STATIC_IP_CONFIRMED=true` now, accurately.
   unverified From address, so don't change this without checking that
   list first. Verification/password-reset emails now actually deliver.
 
+  **"Password-reset emails aren't arriving" — how to diagnose.** The
+  `sendAuthLink` path (verification + reset) is fire-and-forget and always
+  answers the caller with a generic "check your email" so it can't be used
+  to enumerate accounts — which also means a broken provider is invisible
+  from the outside. To see what's actually happening:
+  1. Admin panel → Alerts tab → **Send test email** (`POST
+     /api/admin/email/test`, trading-ops scope). It sends one real email
+     through the configured transport and shows the concrete result,
+     including the raw Brevo error (`402` = daily quota, `401` = bad key,
+     `"sender not valid"` = `SMTP_FROM` no longer a verified Brevo sender).
+  2. A hard send failure also raises a critical **OpsAlert**
+     (`source=email_delivery`) and logs `auth: failed to send email` in
+     `docker logs flowtrade-prod`.
+  3. If the test email reports `sent:true` but nothing arrives, it's
+     deliverability, not the app: check spam, and note that a reset for the
+     **owner's own address** is a From==To send (`pmahir2004@gmail.com` both
+     ways) that Gmail routinely hides or drops — test with a different
+     recipient to confirm the pipeline. `BREVO_API_URL` can point at Brevo's
+     regional endpoint or a relay if ever needed.
+
 **Early access gate**: `EARLY_ACCESS_MODE=true` + `EARLY_ACCESS_OWNER_EMAIL`
 restrict `Register`/`Login` to that one email plus any account already
 holding the `admin` role — everyone else gets a friendly "still in

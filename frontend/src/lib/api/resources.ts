@@ -885,6 +885,20 @@ export const adminApi = {
   /** Raises a synthetic alert with no real operational meaning -- the
    * deliberate way to verify the alert + acknowledgment flow end to end. */
   raiseTestAlert: () => apiRequest<OpsAlert>("/api/admin/alerts/test", { method: "POST" }),
+  /** Sends one real email through the configured transport (Brevo/SMTP) and
+   * reports the concrete result -- the way to tell a broken provider (bad
+   * key, unverified sender, quota) apart from a downstream deliverability
+   * problem when verification / password-reset emails aren't arriving.
+   * `to` defaults server-side to the calling admin's own account email. */
+  sendTestEmail: (to?: string) =>
+    apiRequest<{
+      transport: string;
+      sender: string;
+      public_app_url: string;
+      recipient: string;
+      sent: boolean;
+      error?: string;
+    }>("/api/admin/email/test", { method: "POST", body: { to: to ?? "" } }),
   /** Refreshes every public strategy's marketplace backtest stats
    * immediately instead of waiting for the next scheduled sweep -- runs
    * async server-side; an alert appears on the Alerts tab when it finishes. */
