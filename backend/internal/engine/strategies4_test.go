@@ -180,3 +180,46 @@ func TestDirectEntryExitsHeldPositionBelowTrailingAverage(t *testing.T) {
 		t.Fatalf("expected a held position below its trailing average to exit, got targets %+v", result.Targets)
 	}
 }
+
+// TestDirectTrendExitSignalRequiresBufferBelowAverage locks in the
+// 2026-09-12 whipsaw fix: a close merely UNDER the trailing average must not
+// exit -- it needs to be exitBufferPct or more below it. Validated against
+// real NSE history (RunVariants, full period + both halves independently)
+// before landing here; see directTrendExitSignal's own doc comment for the
+// numbers. fast/mid are passed in already satisfying fast>mid, so only the
+// average-lookback leg (not the fast-below-mid leg) is under test.
+func TestDirectTrendExitSignalRequiresBufferBelowAverage(t *testing.T) {
+	const exitBufferPct = 2.0
+	base := make([]float64, 19)
+	for i := range base {
+		base[i] = 100.0
+	}
+
+	closesFor := func(todayClose float64) []float64 {
+		return append(append([]float64{}, base...), todayClose)
+	}
+
+	// A shallow dip: comfortably under the average, but by less than the
+	// buffer -- must NOT exit. The old (unbuffered) rule would have exited
+	// on this alone, which is exactly the live whipsaw pattern this fixes.
+	shallow := closesFor(99.5)
+	shallowAvg := marketdata.SMA(shallow, 20)
+	shallowPctBelow := (shallowAvg - shallow[len(shallow)-1]) / shallowAvg * 100
+	if shallowPctBelow <= 0 || shallowPctBelow >= exitBufferPct {
+		t.Fatalf("fixture doesn't isolate the shallow-dip case: %.3f%% below average (want strictly between 0%% and %.1f%%)", shallowPctBelow, exitBufferPct)
+	}
+	if exit, _, rule := directTrendExitSignal(shallow, 110, 100, 8, 34, 20, exitBufferPct); exit {
+		t.Fatalf("expected no exit for a %.2f%% dip (under the %.1f%% buffer), got exit via rule %q", shallowPctBelow, exitBufferPct, rule)
+	}
+
+	// A real breakdown: clearly past the buffer -- must exit.
+	deep := closesFor(96.0)
+	deepAvg := marketdata.SMA(deep, 20)
+	deepPctBelow := (deepAvg - deep[len(deep)-1]) / deepAvg * 100
+	if deepPctBelow <= exitBufferPct {
+		t.Fatalf("fixture doesn't isolate the real-breakdown case: %.3f%% below average (want > %.1f%%)", deepPctBelow, exitBufferPct)
+	}
+	if exit, _, rule := directTrendExitSignal(deep, 110, 100, 8, 34, 20, exitBufferPct); !exit || rule != "avg_lookback_exit" {
+		t.Fatalf("expected avg_lookback_exit for a %.2f%% breakdown (past the %.1f%% buffer), got exit=%v rule=%q", deepPctBelow, exitBufferPct, exit, rule)
+	}
+}

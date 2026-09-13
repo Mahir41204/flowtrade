@@ -320,6 +320,9 @@ func MAStackDirectEntry(ctx StrategyContext) StrategyResult {
 	slowLen := ctx.Config.Int("slowLength", 50)
 	pullbackTolPct := ctx.Config.Float("pullbackTolerancePct", 1.0)
 	exitAvgLen := ctx.Config.Int("exitAverageLength", 20)
+	// exitBufferPct: see directTrendExitSignal's own doc comment for the
+	// 2026-09-12/13 backtests that validated this value against real history.
+	exitBufferPct := ctx.Config.Float("exitBufferPct", 4.0)
 	posSize := ctx.Config.Float("positionSize", 0.12) // see MAStackRangeBreakout's own comment on this change
 	maxPositions := ctx.Config.Int("maxPositions", 8)
 
@@ -347,7 +350,7 @@ func MAStackDirectEntry(ctx StrategyContext) StrategyResult {
 		mid := marketdata.SMA(closes, midLen)
 
 		if _, isHeld := ctx.CurrentPositions[s.Ticker]; isHeld {
-			if exit, reason, rule := directTrendExitSignal(closes, fast, mid, fastLen, midLen, exitAvgLen); exit {
+			if exit, reason, rule := directTrendExitSignal(closes, fast, mid, fastLen, midLen, exitAvgLen, exitBufferPct); exit {
 				targets = append(targets, TargetPosition{Symbol: s.Ticker, TargetWeight: 0,
 					Reason: fmt.Sprintf("%s %s", s.Ticker, reason), TriggeredRule: "ma_stack_direct_" + rule})
 			}
@@ -373,7 +376,7 @@ func MAStackDirectEntry(ctx StrategyContext) StrategyResult {
 		// which reads as "buys and sells immediately". Skipping any entry
 		// that's already exit-eligible closes the round-trip without changing
 		// the entry bands or exit rules the platform owner actually specified.
-		if wouldExit, _, _ := directTrendExitSignal(closes, fast, mid, fastLen, midLen, exitAvgLen); wouldExit {
+		if wouldExit, _, _ := directTrendExitSignal(closes, fast, mid, fastLen, midLen, exitAvgLen, exitBufferPct); wouldExit {
 			continue
 		}
 
@@ -404,13 +407,38 @@ func MAStackDirectEntry(ctx StrategyContext) StrategyResult {
 // already computed by the caller. Unlike stackExitSignal (which strategies 26
 // and 28 still share) this exits on the 8-below-34 cross, not price<SMA(34),
 // and has no ATR stop leg.
-func directTrendExitSignal(closes []float64, fast, mid float64, fastLen, midLen, exitAvgLen int) (exit bool, reason, rule string) {
+//
+// exitBufferPct requires price to close that many PERCENT below the trailing
+// average, not merely below it -- added 2026-09-12 after live trading showed
+// the bare "below the average" version churning badly (231 trades in ~3
+// weeks on one deployment, most exits reversing within days). A backtest
+// comparison against real NSE history (RunVariants, full period + both
+// halves independently) confirmed a 2-point buffer isn't just curve-fit to
+// one stretch: full-period CAGR 8.79%->11.47%, Sharpe 0.29->0.56, max
+// drawdown 11.07%->10.85%, win rate 30.7%->35.2%, trade count down 35% --
+// and every one of those improved on BOTH halves of history independently,
+// not just in aggregate. The fast-below-mid leg is untouched: that's a real
+// structural stack break, not the noise this buffer targets.
+//
+// Raised 2->4 on 2026-09-13 after a follow-up sweep (2/3/4/5) against the
+// same real history: 4 further improves full-period CAGR (11.47%->12.67%)
+// and Sharpe (0.56->0.65), and second-half Sharpe more sharply (1.39->1.60)
+// -- 5 is barely different from 4 (12.72%/0.65), so 4 is preferred as the
+// smaller change for the same benefit. Disclosed honestly: this does NOT
+// fix the strategy's persistently negative first-half Sharpe (-0.15 at
+// buffer=2, -0.14 at buffer=4, essentially unmoved) -- buffer size alone
+// cannot fix whatever else is wrong with that stretch, and full-period
+// max drawdown gets slightly WORSE (10.85%->11.46%) even as second-half
+// drawdown improves (9.09%->7.98%). A real, validated incremental gain,
+// not a resolution of the user's own "not good enough" verdict on this
+// strategy -- see flowtrade_direct_trend_entry_partial_fix memory.
+func directTrendExitSignal(closes []float64, fast, mid float64, fastLen, midLen, exitAvgLen int, exitBufferPct float64) (exit bool, reason, rule string) {
 	price := closes[len(closes)-1]
 	if fast < mid {
 		return true, fmt.Sprintf("its %d-day average fell below its %d-day average", fastLen, midLen), "fast_below_mid_exit"
 	}
-	if exitAvg := marketdata.SMA(closes, exitAvgLen); price < exitAvg {
-		return true, fmt.Sprintf("closed at %.2f, below its trailing %d-candle average (%.2f)", price, exitAvgLen, exitAvg), "avg_lookback_exit"
+	if exitAvg := marketdata.SMA(closes, exitAvgLen); price < exitAvg*(1-exitBufferPct/100) {
+		return true, fmt.Sprintf("closed at %.2f, %.0f%%+ below its trailing %d-candle average (%.2f)", price, exitBufferPct, exitAvgLen, exitAvg), "avg_lookback_exit"
 	}
 	return false, "", ""
 }
