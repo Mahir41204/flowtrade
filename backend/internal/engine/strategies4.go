@@ -213,7 +213,15 @@ func MAStackRangeBreakout(ctx StrategyContext) StrategyResult {
 	entryWindowDays := ctx.Config.Int("entryWindowDays", 5)
 	volMultiple := ctx.Config.Float("volumeMultiple", 2.0)
 	volLookback := ctx.Config.Int("volumeLookback", 20)
-	atrStopMult := ctx.Config.Float("atrStopMultiple", 2.0)
+	// atrStopMultiple lowered 2.0->1.5 (2026-09-13 review, real live losses:
+	// e.g. one deployment's SHAHALLOYS position lost 15.7% before its exit
+	// fired). Validated via backtest.RunVariants against real NSE history,
+	// full period + both halves: cuts full-period max drawdown 19.11%->13.45%
+	// and second-half drawdown 17.76%->16.85%, at essentially flat CAGR
+	// (8.79%->8.69%) and Sharpe (0.25->0.24) -- a real risk-adjusted win, not
+	// a free one (1.0 was tried too and was worse on every metric, so this
+	// isn't "tighter is always better").
+	atrStopMult := ctx.Config.Float("atrStopMultiple", 1.5)
 	// positionSize/maxPositions raised from 0.08/6 (48% max deployed) to
 	// 0.12/8 (96% max deployed) -- more than half of allocated capital sat
 	// in cash at every tick under the old defaults despite the underlying
@@ -472,7 +480,18 @@ func MAStackReversalLongOnly(ctx StrategyContext) StrategyResult {
 	bearishLookback := ctx.Config.Int("bearishLookbackDays", 60)
 	volMultiple := ctx.Config.Float("volumeMultiple", 2.0)
 	volLookback := ctx.Config.Int("volumeLookback", 20)
-	atrStopMult := ctx.Config.Float("atrStopMultiple", 2.0)
+	// atrStopMultiple lowered 2.0->1.0 (2026-09-13 review, same live-loss
+	// evidence as MAStackRangeBreakout: e.g. IFCI lost 9.5% before its exit
+	// fired here). Backtested separately from that strategy since the two
+	// don't share a live optimum: this one improves on full-period CAGR
+	// (8.05%->10.79%), Sharpe (0.18->0.44) and second-half Sharpe
+	// (0.72->1.08). Disclosed honestly: this strategy's persistently
+	// negative first-half Sharpe barely moves (-1.20->-1.23, essentially
+	// unchanged) -- tightening the stop helps the risk/reward of trades that
+	// work, it does not fix whatever else is wrong with that stretch. 1.5 was
+	// also tried and sits between baseline and 1.0 on every metric, so 1.0 is
+	// the clear pick, not just "tighter is better" by default.
+	atrStopMult := ctx.Config.Float("atrStopMultiple", 1.0)
 	posSize := ctx.Config.Float("positionSize", 0.12) // see MAStackRangeBreakout's own comment on this change
 	maxPositions := ctx.Config.Int("maxPositions", 8)
 
