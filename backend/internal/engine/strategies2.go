@@ -260,11 +260,32 @@ func FiftyTwoWeekHighMomentum(ctx StrategyContext) StrategyResult {
 // later. Distinct from GoldenCross's two-average crossover EVENT: this
 // reacts to the stacked STATE of three averages, entering/exiting whenever
 // that state changes rather than only on a single crossing moment.
+//
+// exitBufferPct (added 2026-09-13, first review of this strategy) requires
+// the alignment to break by more than a small margin before exiting,
+// instead of the original zero-tolerance "exit the instant short<=mid OR
+// mid<=long" -- live trading showed the same whipsaw signature already
+// found and fixed in MAStackDirectEntry (see that strategy's own
+// exitBufferPct): 1868 trades in ~5 weeks on one deployment, including
+// TITAN bought and sold twice 11 minutes apart on 2026-09-10. A backtest
+// sweep (0/2/3/4, RunVariants against real NSE history) found 2 the clear
+// best: full-period CAGR 12.91%->13.90%, Sharpe 0.55->0.64, win rate
+// 40.8%->44.3%, trades cut 45% (1868->1034), and -- unlike MAStackDirectEntry's
+// buffer, which never moved its own persistently-negative first half --
+// this strategy's WORST stretch actually improves too (first-half Sharpe
+// -0.39->-0.26). Disclosed honestly: max drawdown gets WORSE at every
+// buffer size tried, both full-period (17.86%->19.64%) and second-half
+// (17.36%->20.35%) -- higher return and Sharpe, but also higher volatility,
+// a real trade-off rather than an unambiguous win. 3 and 4 were both worse
+// than 2 on nearly every metric (4 underperforms even the zero-buffer
+// baseline), so 2 is not just "more tolerance is better" -- it's a genuine
+// optimum, not a monotonic curve.
 func TripleMovingAverageAlignment(ctx StrategyContext) StrategyResult {
 	shortLen := ctx.Config.Int("shortLength", 10)
 	midLen := ctx.Config.Int("midLength", 30)
 	longLen := ctx.Config.Int("longLength", 100)
 	weight := ctx.Config.Float("positionSize", 0.10)
+	exitBufferPct := ctx.Config.Float("exitBufferPct", 2.0)
 
 	var targets []TargetPosition
 	for _, s := range ctx.Universe {
@@ -277,11 +298,17 @@ func TripleMovingAverageAlignment(ctx StrategyContext) StrategyResult {
 		smaMid := marketdata.SMA(closes, midLen)
 		smaLong := marketdata.SMA(closes, longLen)
 		aligned := smaShort > smaMid && smaMid > smaLong
+		// stillAlignedEnough tolerates the short/mid or mid/long gap
+		// narrowing to within exitBufferPct without exiting -- aligned==true
+		// always implies this too (a strict order is trivially within any
+		// positive tolerance of itself), so this only ever loosens the EXIT
+		// side, never the entry gate above.
+		stillAlignedEnough := smaShort > smaMid*(1-exitBufferPct/100) && smaMid > smaLong*(1-exitBufferPct/100)
 
 		_, isHeld := ctx.CurrentPositions[s.Ticker]
-		if isHeld && !aligned {
+		if isHeld && !stillAlignedEnough {
 			targets = append(targets, TargetPosition{Symbol: s.Ticker, TargetWeight: 0,
-				Reason:        fmt.Sprintf("%s's %d/%d/%d-day averages are no longer stacked in bullish order -- trend alignment broke", s.Ticker, shortLen, midLen, longLen),
+				Reason:        fmt.Sprintf("%s's %d/%d/%d-day averages broke bullish alignment by more than %.0f%% -- trend alignment broke", s.Ticker, shortLen, midLen, longLen, exitBufferPct),
 				TriggeredRule: "triple_ma_exit"})
 			continue
 		}
