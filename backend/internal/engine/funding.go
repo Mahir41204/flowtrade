@@ -179,3 +179,16 @@ func splitTargets(targets []TargetPosition, positions map[string]models.Position
 	}
 	return exits, entries
 }
+
+// targetsSymbol reports whether the strategy already produced its own
+// target for symbol this tick -- used by the forced-lot-stop-loss merge in
+// engine.go's tick loop so it never overrides or duplicates an opinion the
+// strategy already has about that symbol, forced or not.
+func targetsSymbol(targets []TargetPosition, symbol string) bool {
+	for _, t := range targets {
+		if t.Symbol == symbol {
+			return true
+		}
+	}
+	return false
+}

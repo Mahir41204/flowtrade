@@ -918,7 +918,26 @@ func (s *SimulationRuntime) tick() {
 		}
 		result := stratFn(ctx)
 
-		if result.RebalanceIntervalMinutes > 0 && auto.LastRebalanceAt != nil {
+		// Per-lot forced stop-loss (added 2026-09-12) -- checked every tick
+		// regardless of the strategy's own rebalance cadence or whether it
+		// proposed anything at all this tick, since a safety stop must
+		// never wait on a strategy's own pacing. See
+		// risk.ForcedLotStopLossExits' doc comment; skipped entirely (nil)
+		// when LotStopLossPct is 0/disabled, which is every automation that
+		// hasn't opted in.
+		forcedExits := risk.ForcedLotStopLossExits(auto.ID, riskSettings, priceOf)
+		for _, fe := range forcedExits {
+			if targetsSymbol(result.Targets, fe.Symbol) {
+				continue // strategy already has its own opinion on this symbol this tick
+			}
+			result.Targets = append(result.Targets, TargetPosition{
+				Symbol: fe.Symbol, TargetWeight: 0,
+				Reason:        fmt.Sprintf("%s: forced exit -- down %.1f%% from its average cost, past the %.1f%% per-position stop-loss", fe.Symbol, fe.LossPct, riskSettings.LotStopLossPct),
+				TriggeredRule: "lot_stop_loss",
+			})
+		}
+
+		if len(forcedExits) == 0 && result.RebalanceIntervalMinutes > 0 && auto.LastRebalanceAt != nil {
 			if now.Sub(*auto.LastRebalanceAt) < time.Duration(result.RebalanceIntervalMinutes)*time.Minute {
 				database.DB.Model(&auto).Update("last_tick_at", now)
 				continue

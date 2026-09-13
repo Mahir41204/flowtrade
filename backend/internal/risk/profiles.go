@@ -33,6 +33,15 @@ type automationRiskOverride struct {
 	MaxPositionPct   *float64 `json:"max_position_pct"`
 	MaxOpenPositions *int     `json:"max_open_positions"`
 	KillSwitch       *bool    `json:"kill_switch"`
+	// AccountAutoSuspendDrawdownPct, MaxPositionPctOfCapital, and
+	// LotStopLossPct all added 2026-09-12 -- see their doc comments on
+	// models.RiskSetting for what each does and why. All three are opt-in
+	// (nil/absent leaves the account-wide default or, for the two new
+	// fields, disabled -- 0) so this stays backward compatible with every
+	// automation's existing risk_config JSON.
+	AccountAutoSuspendDrawdownPct *float64 `json:"account_auto_suspend_drawdown_pct"`
+	MaxPositionPctOfCapital       *float64 `json:"max_position_pct_of_capital"`
+	LotStopLossPct                *float64 `json:"lot_stop_loss_pct"`
 }
 
 // ApplyRiskConfigOverrides mutates base (the user's global risk settings)
@@ -61,6 +70,15 @@ func ApplyRiskConfigOverrides(base *models.RiskSetting, riskConfigJSON string) {
 	}
 	if override.KillSwitch != nil {
 		base.KillSwitch = *override.KillSwitch
+	}
+	if override.AccountAutoSuspendDrawdownPct != nil {
+		base.AccountAutoSuspendDrawdownPct = *override.AccountAutoSuspendDrawdownPct
+	}
+	if override.MaxPositionPctOfCapital != nil {
+		base.MaxPositionPctOfCapital = *override.MaxPositionPctOfCapital
+	}
+	if override.LotStopLossPct != nil {
+		base.LotStopLossPct = *override.LotStopLossPct
 	}
 }
 

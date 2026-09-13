@@ -65,6 +65,30 @@ func CheckExposure(req EvalRequest, universe []marketdata.Symbol) (approved bool
 		return false, ExposureHeadroom{}, fmt.Sprintf("Single-position limit of %.1f%% of portfolio already reached for %s", rs.MaxPositionPct, req.Signal.Symbol)
 	}
 
+	// Per-automation single-position limit (added 2026-09-12) -- see
+	// MaxPositionPctOfCapital's own doc comment on models.RiskSetting for
+	// why this exists ALONGSIDE the whole-account check above rather than
+	// instead of it: that one is deliberately account-wide (stops the same
+	// symbol being stacked past a real limit across several automations),
+	// which means on its own it does nothing to stop ONE automation sizing
+	// past its own stated risk_config when the user's total account is
+	// larger than that automation's capital slice. Disabled (0, the
+	// default) leaves this exactly as it was. Scoped to THIS automation's
+	// own notional in the symbol (automationNotional), not the blended
+	// cross-automation figure currentSymbolNotional uses above -- the whole
+	// point is bounding what THIS automation itself has committed.
+	if rs.MaxPositionPctOfCapital > 0 {
+		maxPositionOfCapital := req.Automation.Capital * (rs.MaxPositionPctOfCapital / 100)
+		ownSymbolNotional := automationNotional(req)
+		ownHeadroom := maxPositionOfCapital - ownSymbolNotional
+		if ownHeadroom <= 0 {
+			return false, ExposureHeadroom{}, fmt.Sprintf("Per-automation single-position limit of %.1f%% of this automation's own capital already reached for %s", rs.MaxPositionPctOfCapital, req.Signal.Symbol)
+		}
+		if ownHeadroom < positionHeadroom {
+			positionHeadroom = ownHeadroom
+		}
+	}
+
 	// Max capital allocation headroom (account-wide).
 	maxDeployable := portfolioValue * 0.95 // 5% minimum always reserved above any configured floor, as an absolute backstop
 	if rs.CashReservePct > 5 {

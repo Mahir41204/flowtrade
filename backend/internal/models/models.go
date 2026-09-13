@@ -1293,7 +1293,31 @@ type RiskSetting struct {
 	MaxCorrelatedPositions        int       `gorm:"default:3;not null" json:"max_correlated_positions"`
 	AccountAutoSuspendDrawdownPct float64   `gorm:"type:numeric;default:13.5;not null" json:"account_auto_suspend_drawdown_pct"`
 	KillSwitch                    bool      `gorm:"default:false;not null" json:"kill_switch"`
-	UpdatedAt                     time.Time `gorm:"default:now();not null" json:"updated_at"`
+	// MaxPositionPctOfCapital, when > 0, additionally caps a single position
+	// at this percentage of the AUTOMATION's own allocated capital, on top
+	// of MaxPositionPct's existing whole-account check. 0 (the default for
+	// every account and every existing row) means disabled -- opt-in only,
+	// per-automation via automationRiskOverride (see profiles.go), not yet
+	// exposed on the account-wide Risk Controls page. Added 2026-09-12:
+	// MaxPositionPct alone is deliberately whole-account-scoped (so one
+	// automation can't be sized up to 15% cross-multiplied by running the
+	// same symbol in several automations at once), but that means it does
+	// NOT bound any ONE automation's own worst-case position size when the
+	// user's total account is larger than that automation's own capital
+	// slice -- found live on Breakout Rider, where ATR-based sizing put
+	// three positions at 20-22% of their automation's own capital despite
+	// its risk_config saying 15%, because the check was against the whole
+	// account, not that automation.
+	MaxPositionPctOfCapital float64 `gorm:"type:numeric;default:0;not null" json:"max_position_pct_of_capital"`
+	// LotStopLossPct, when > 0, forces an immediate exit of a SPECIFIC held
+	// lot once its unrealized loss from its own average cost reaches this
+	// percentage -- independent of whatever the strategy's own exit rule
+	// says, and checked every tick regardless of whether the strategy even
+	// mentions that symbol. 0 (default) means disabled. Opt-in,
+	// per-automation only (see profiles.go) as of 2026-09-12; not yet
+	// exposed as an account-wide default. See risk.ForcedLotStopLossExits.
+	LotStopLossPct float64   `gorm:"type:numeric;default:0;not null" json:"lot_stop_loss_pct"`
+	UpdatedAt      time.Time `gorm:"default:now();not null" json:"updated_at"`
 }
 
 type PortfolioHistory struct {

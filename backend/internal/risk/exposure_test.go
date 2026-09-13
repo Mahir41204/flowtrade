@@ -79,6 +79,66 @@ func TestCheckExposureCapsHeadroomAtSinglePositionLimit(t *testing.T) {
 	}
 }
 
+// TestCheckExposureCapsHeadroomAtPerAutomationPositionLimit is the
+// regression test for the live Breakout Rider finding (2026-09-12): a user
+// whose whole account is much larger than one automation's own capital
+// slice could size a position past that automation's own stated
+// risk_config percentage, because the (deliberately account-wide, for
+// cross-automation concentration) MaxPositionPct check alone has no way to
+// bound any ONE automation's own worst case. MaxPositionPctOfCapital adds
+// that missing per-automation ceiling.
+func TestCheckExposureCapsHeadroomAtPerAutomationPositionLimit(t *testing.T) {
+	rs := baseSettings()
+	rs.MaxPositionPctOfCapital = 15 // this automation's own configured cap
+
+	req := EvalRequest{
+		RiskSettings: rs,
+		// This automation's own slice is Rs.1L; the whole account is
+		// ~19x bigger (matches the live BOSCHLTD/CONCORDBIO/GRSE case,
+		// where automation capital was ~19.3L against a much smaller per-
+		// automation intent).
+		Automation:      models.Automation{Capital: 100000},
+		Portfolio:       models.Portfolio{Cash: 1000000, EquityValue: 900000},
+		UniverseCandles: map[string][]marketdata.Candle{"RELIANCE": flatCandles(100, 300)},
+		Signal:          Signal{Symbol: "RELIANCE"},
+	}
+
+	approved, headroom, _ := CheckExposure(req, marketdata.NSESymbols)
+	if !approved {
+		t.Fatal("headroom should still be available under the per-automation cap; this should be approved")
+	}
+	// Whole-account 15% of Rs.19L would allow up to ~2.85L of headroom;
+	// the per-automation cap (15% of Rs.1L = Rs.15,000) must be the one
+	// that actually binds.
+	if headroom.MaxAdditionalNotional > 15000.01 {
+		t.Errorf("headroom of %.2f exceeds the per-automation cap (Rs.15,000 = 15%% of Rs.1L automation capital) -- "+
+			"the whole-account cap alone is binding instead, reproducing the live Breakout Rider bug", headroom.MaxAdditionalNotional)
+	}
+}
+
+// TestCheckExposureIgnoresPerAutomationCapWhenDisabled confirms the new
+// check is fully opt-in: MaxPositionPctOfCapital's zero value (the default
+// for every existing automation) must leave behavior byte-identical to
+// before this feature existed.
+func TestCheckExposureIgnoresPerAutomationCapWhenDisabled(t *testing.T) {
+	rs := baseSettings() // MaxPositionPctOfCapital left at its zero value
+
+	req := EvalRequest{
+		RiskSettings:    rs,
+		Automation:      models.Automation{Capital: 100000},
+		Portfolio:       models.Portfolio{Cash: 1000000, EquityValue: 900000},
+		UniverseCandles: map[string][]marketdata.Candle{"RELIANCE": flatCandles(100, 300)},
+		Signal:          Signal{Symbol: "RELIANCE"},
+	}
+
+	_, headroom, _ := CheckExposure(req, marketdata.NSESymbols)
+	// With the new cap disabled, only the whole-account 15% of Rs.19L binds.
+	want := 1900000.0 * 0.15
+	if headroom.MaxAdditionalNotional < want-0.01 || headroom.MaxAdditionalNotional > want+0.01 {
+		t.Errorf("headroom = %.2f, want %.2f (whole-account cap only, per-automation cap disabled)", headroom.MaxAdditionalNotional, want)
+	}
+}
+
 func TestCheckExposureBlocksAtMaxOpenPositions(t *testing.T) {
 	rs := baseSettings()
 	rs.MaxOpenPositions = 2

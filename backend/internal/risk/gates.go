@@ -161,3 +161,49 @@ func CheckAndUpdateSuspension(auto models.Automation, rs models.RiskSetting, pri
 
 	return true, reason
 }
+
+// ForcedExit is one held lot that has breached LotStopLossPct and must be
+// closed regardless of what the strategy's own signal for this tick says
+// (or whether it says anything about this symbol at all).
+type ForcedExit struct {
+	Symbol  string
+	LossPct float64
+}
+
+// ForcedLotStopLossExits implements the per-position stop-loss added
+// 2026-09-12 (see LotStopLossPct's doc comment on models.RiskSetting):
+// unlike every other control in this package, which only ever REJECTS or
+// DELAYS a signal the strategy already generated, this one can originate an
+// exit the strategy never asked for -- the caller (engine.go, right after
+// stratFn runs) is responsible for turning each returned ForcedExit into an
+// actual TargetPosition{TargetWeight: 0} and merging it into that tick's
+// targets, since this package cannot construct engine.TargetPosition itself
+// without an import cycle (engine already imports risk).
+//
+// Scoped to THIS automation's own lot (HeldLots), same reconstruction
+// automationDrawdownPct already uses -- a symbol another automation holds is
+// never touched by this one's stop-loss. Returns nil (not an error) when
+// LotStopLossPct is 0/disabled, or when a lot's current price isn't known
+// yet -- an unpriced position is held, never guessed at, same posture as
+// automationDrawdownPct's own priceOf handling.
+func ForcedLotStopLossExits(automationID uuid.UUID, rs models.RiskSetting, priceOf func(string) float64) []ForcedExit {
+	if rs.LotStopLossPct <= 0 || priceOf == nil {
+		return nil
+	}
+
+	var out []ForcedExit
+	for symbol, lot := range HeldLots(automationID) {
+		if lot.Qty <= 0 || lot.AvgBuyPrice <= 0 {
+			continue
+		}
+		price := priceOf(symbol)
+		if price <= 0 {
+			continue
+		}
+		lossPct := (lot.AvgBuyPrice - price) / lot.AvgBuyPrice * 100
+		if lossPct >= rs.LotStopLossPct {
+			out = append(out, ForcedExit{Symbol: symbol, LossPct: lossPct})
+		}
+	}
+	return out
+}

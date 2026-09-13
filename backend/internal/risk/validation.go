@@ -48,5 +48,18 @@ func ValidateTrade(req EvalRequest, sizedNotional float64, model SizingModel) (a
 		}
 	}
 
+	// Per-automation backstop (added 2026-09-12), mirroring CheckExposure's
+	// own per-automation headroom check -- see MaxPositionPctOfCapital's
+	// doc comment on models.RiskSetting. Re-checked here against the FINAL
+	// sized notional for the same reason the whole-account check above is:
+	// CheckExposure only bounded headroom in principle before sizing ran.
+	if rs.MaxPositionPctOfCapital > 0 && req.Automation.Capital > 0 {
+		existingOwnNotional := automationNotional(req)
+		maxOwnNotional := req.Automation.Capital * (rs.MaxPositionPctOfCapital / 100)
+		if existingOwnNotional+sizedNotional > maxOwnNotional*1.01 {
+			return false, fmt.Sprintf("Final sized position would exceed the %.1f%% per-automation single-position limit", rs.MaxPositionPctOfCapital)
+		}
+	}
+
 	return true, fmt.Sprintf("Trade validated (%s sizing)", model)
 }

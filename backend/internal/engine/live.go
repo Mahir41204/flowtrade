@@ -397,7 +397,23 @@ func (s *LiveRuntime) evaluate(auto models.Automation, universeCandles map[strin
 	}
 	result := stratFn(sctx)
 
-	if result.RebalanceIntervalMinutes > 0 && auto.LastRebalanceAt != nil {
+	// Per-lot forced stop-loss (added 2026-09-12) -- see engine.go's
+	// matching call site and risk.ForcedLotStopLossExits' own doc comment.
+	// Live is exactly where this matters most (real money), so it must not
+	// be a simulated-path-only control.
+	forcedExits := risk.ForcedLotStopLossExits(auto.ID, riskSettings, priceOf)
+	for _, fe := range forcedExits {
+		if targetsSymbol(result.Targets, fe.Symbol) {
+			continue
+		}
+		result.Targets = append(result.Targets, TargetPosition{
+			Symbol: fe.Symbol, TargetWeight: 0,
+			Reason:        fmt.Sprintf("%s: forced exit -- down %.1f%% from its average cost, past the %.1f%% per-position stop-loss", fe.Symbol, fe.LossPct, riskSettings.LotStopLossPct),
+			TriggeredRule: "lot_stop_loss",
+		})
+	}
+
+	if len(forcedExits) == 0 && result.RebalanceIntervalMinutes > 0 && auto.LastRebalanceAt != nil {
 		if now.Sub(*auto.LastRebalanceAt) < time.Duration(result.RebalanceIntervalMinutes)*time.Minute {
 			database.DB.Model(&auto).Update("last_tick_at", now)
 			return
