@@ -104,9 +104,26 @@ function Deploy() {
   const [brokerId, setBrokerId] = useState<string>("");
   const [dailyLossText, setDailyLossText] = useState("3");
   const [posSizeText, setPosSizeText] = useState("15");
+  // Two more risk controls, same family as dailyLoss/posSize above but each
+  // scoped to THIS automation specifically rather than the whole portfolio:
+  // positionCap additionally bounds a single position against this
+  // automation's own capital (catches ATR-based sizing that can put an
+  // individual position well past posSize's whole-account % once a large
+  // account is split across several automations -- see
+  // models.RiskSetting.MaxPositionPctOfCapital's own doc comment for the
+  // live Breakout Rider case that motivated it), and lotStopLoss force-exits
+  // a single held lot at this loss regardless of what the strategy's own
+  // exit rule says. Both are opt-in (0 = disabled) and, unlike dailyLoss/
+  // posSize, have no account-wide default to seed from -- lotStopLoss
+  // starts at 8% as a sane default; positionCap starts blank/disabled since
+  // no single "right" cap applies across every automation size.
+  const [positionCapText, setPositionCapText] = useState("");
+  const [lotStopLossText, setLotStopLossText] = useState("8");
   const capital = Number(capitalText) || 0;
   const dailyLoss = Number(dailyLossText) || 0;
   const posSize = Number(posSizeText) || 0;
+  const positionCap = Number(positionCapText) || 0;
+  const lotStopLoss = Number(lotStopLossText) || 0;
   const [liveConfirmed, setLiveConfirmed] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   // Which candidate pool THIS automation gets -- see engine.ResolveUniverse.
@@ -305,7 +322,12 @@ function Deploy() {
         broker_connection_id: mode === "live" ? brokerId || null : null,
         mode: isFutures ? "paper" : mode,
         capital,
-        risk_config: { max_daily_loss_pct: dailyLoss, max_position_pct: posSize },
+        risk_config: {
+          max_daily_loss_pct: dailyLoss,
+          max_position_pct: posSize,
+          max_position_pct_of_capital: positionCap,
+          lot_stop_loss_pct: lotStopLoss,
+        },
         // Fixed-sleeve strategies ignore this server-side regardless, but
         // send "all" rather than the raw pool choice so their request body
         // doesn't carry a "custom"/"watchlist" value that would never apply.
@@ -794,6 +816,44 @@ function Deploy() {
                     onChange={(e) => setPosSizeText(e.target.value)}
                     className="mt-1.5"
                   />
+                </div>
+                <div>
+                  <Label>Max position (% of this automation's own capital)</Label>
+                  <Input
+                    type="number"
+                    step="1"
+                    min={0}
+                    max={100}
+                    placeholder="Off"
+                    value={positionCapText}
+                    onChange={(e) => setPositionCapText(e.target.value)}
+                    className="mt-1.5"
+                  />
+                  <p className="mt-1 text-xs text-muted-foreground">
+                    A tighter, automation-scoped version of "Max single position" above -- caps one
+                    position against only this automation's own capital, not the whole portfolio.
+                    Catches sizing that can otherwise land well past the whole-portfolio limit once
+                    a large account is split across several automations. Leave blank to skip.
+                  </p>
+                </div>
+                <div>
+                  <Label>Per-trade stop-loss (% loss on any single position)</Label>
+                  <Input
+                    type="number"
+                    step="0.5"
+                    min={0}
+                    max={50}
+                    placeholder="Off"
+                    value={lotStopLossText}
+                    onChange={(e) => setLotStopLossText(e.target.value)}
+                    className="mt-1.5"
+                  />
+                  <p className="mt-1 text-xs text-muted-foreground">
+                    Force-closes any single held position once it's down this much from your buy
+                    price, checked every tick regardless of what the strategy's own exit rule says.
+                    Independent of "Max daily loss" above, which limits the whole account's loss for
+                    the day rather than any one position. Set to 0 to disable.
+                  </p>
                 </div>
               </div>
             </Section>

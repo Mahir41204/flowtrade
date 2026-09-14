@@ -58,6 +58,16 @@ export function AutomationEditDialog({
   const [posSizeText, setPosSizeText] = useState(
     String(automation.risk_config.max_position_pct ?? 15),
   );
+  // Same two automation-scoped risk controls as deploy/$id.tsx -- see that
+  // route's own comment for what each does. Seeded from this automation's
+  // OWN saved config (falling back to "off"/8% for one that predates these
+  // fields), not a fixed guess, matching how dailyLoss/posSize above work.
+  const [positionCapText, setPositionCapText] = useState(
+    String(automation.risk_config.max_position_pct_of_capital ?? ""),
+  );
+  const [lotStopLossText, setLotStopLossText] = useState(
+    String(automation.risk_config.lot_stop_loss_pct ?? 8),
+  );
   const [liveConfirmed, setLiveConfirmed] = useState(automation.mode === "live");
   const [poolChoice, setPoolChoice] = useState(automation.universe_mode);
   const [customSymbols, setCustomSymbols] = useState<string[]>(automation.symbols);
@@ -71,6 +81,8 @@ export function AutomationEditDialog({
   const capital = Number(capitalText) || 0;
   const dailyLoss = Number(dailyLossText) || 0;
   const posSize = Number(posSizeText) || 0;
+  const positionCap = Number(positionCapText) || 0;
+  const lotStopLoss = Number(lotStopLossText) || 0;
   const customDays = Number(customDaysText) || 0;
 
   const { data: strategy } = useQuery({
@@ -170,7 +182,12 @@ export function AutomationEditDialog({
         mode: isFutures ? "paper" : mode,
         broker_connection_id: mode === "live" ? brokerId || null : null,
         capital,
-        risk_config: { max_daily_loss_pct: dailyLoss, max_position_pct: posSize },
+        risk_config: {
+          max_daily_loss_pct: dailyLoss,
+          max_position_pct: posSize,
+          max_position_pct_of_capital: positionCap,
+          lot_stop_loss_pct: lotStopLoss,
+        },
         universe_mode: symbolScoped ? poolChoice : "all",
         symbols: symbolScoped && poolChoice === "custom" ? customSymbols : undefined,
         timeframe,
@@ -347,6 +364,40 @@ export function AutomationEditDialog({
                 onChange={(e) => setPosSizeText(e.target.value)}
                 className="mt-1.5"
               />
+            </div>
+            <div>
+              <Label>Max position (% of this automation's own capital)</Label>
+              <Input
+                type="number"
+                step="1"
+                min={0}
+                max={100}
+                placeholder="Off"
+                value={positionCapText}
+                onChange={(e) => setPositionCapText(e.target.value)}
+                className="mt-1.5"
+              />
+              <p className="mt-1 text-xs text-muted-foreground">
+                A tighter, automation-scoped version of "Max single position" above. Leave blank to
+                skip.
+              </p>
+            </div>
+            <div>
+              <Label>Per-trade stop-loss (% loss on any single position)</Label>
+              <Input
+                type="number"
+                step="0.5"
+                min={0}
+                max={50}
+                placeholder="Off"
+                value={lotStopLossText}
+                onChange={(e) => setLotStopLossText(e.target.value)}
+                className="mt-1.5"
+              />
+              <p className="mt-1 text-xs text-muted-foreground">
+                Force-closes any single held position at this loss, checked every tick regardless
+                of the strategy's own exit rule. Set to 0 to disable.
+              </p>
             </div>
           </div>
 
