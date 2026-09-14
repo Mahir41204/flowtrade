@@ -53,7 +53,15 @@ REMOTE_ENV="/opt/flowtrade/flowtrade-prod.env"
 CONTAINER="flowtrade-prod"
 PORT_MAP="127.0.0.1:3000:3000"
 API="https://api.flowtrade.wystone.tech"
-HEALTH_TIMEOUT_S=90
+# Raised 90->240 on 2026-09-15 after a real near-miss: GORM's AutoMigrate
+# issues its schema-introspection queries one at a time (each ~200-600ms
+# against Supabase's pooler), and there are more of them now than when 90s
+# was set -- this session alone added several new model columns. Both the
+# primary swap AND its own auto-rollback exceeded 90s and were reported as
+# failed, even though both containers came up fine ~30-60s later on their
+# own. 240s gives real margin without turning a genuinely stuck container
+# into a multi-minute wait before rollback kicks in.
+HEALTH_TIMEOUT_S=240
 KEY=""
 VER=""
 ALLOW_SECRET_CHANGE=0
@@ -80,6 +88,22 @@ done
 die() { echo "error: $*" >&2; exit 1; }
 say() { echo "==> $*"; }
 run() { if [[ $DRY_RUN -eq 1 ]]; then echo "  [dry-run] $*"; else eval "$*"; fi; }
+# wait_for_health polls $API/health every 3s for up to HEALTH_TIMEOUT_S,
+# returning 0 the moment it responds and 1 if the deadline passes. Shared by
+# both the primary swap and the rollback path below -- these used to have
+# two SEPARATE timeouts (this one, and a hardcoded 60s/20-try loop in the
+# rollback), which is exactly how the 2026-09-15 incident happened: the
+# rollback gave up on its own shorter clock before the container it had
+# just started even finished booting, well before the primary timeout (also
+# too short at the time) would have. One knob, one behavior, everywhere.
+wait_for_health() {
+  local deadline=$(( SECONDS + HEALTH_TIMEOUT_S ))
+  while (( SECONDS < deadline )); do
+    curl -fsS --max-time 5 "${API}/health" >/dev/null 2>&1 && return 0
+    sleep 3
+  done
+  return 1
+}
 
 [[ -n "$KEY" ]] || die "--key is required"
 [[ -f "$KEY" ]] || die "SSH key not found: $KEY"
@@ -176,14 +200,7 @@ if [[ $DRY_RUN -eq 1 ]]; then
 fi
 
 say "Waiting for ${API}/health (up to ${HEALTH_TIMEOUT_S}s)"
-healthy=0
-deadline=$(( SECONDS + HEALTH_TIMEOUT_S ))
-while (( SECONDS < deadline )); do
-  if curl -fsS --max-time 5 "${API}/health" >/dev/null 2>&1; then healthy=1; break; fi
-  sleep 3
-done
-
-if [[ $healthy -eq 1 ]]; then
+if wait_for_health; then
   say "Healthy. Deploy of flowtrade-api:$VER complete."
   "${SSH[@]}" "sudo docker logs ${CONTAINER} --since 2m 2>&1 | grep -iE 'error|fatal|panic' | tail -n 20; sudo docker inspect ${CONTAINER} --format 'Status={{.State.Status}} RestartCount={{.RestartCount}}'"
   exit 0
@@ -198,8 +215,9 @@ fi
 
 say "Rolling back to $PREV_IMAGE"
 "${SSH[@]}" "sudo docker rm -f ${CONTAINER} 2>/dev/null || true; sudo docker run -d --name ${CONTAINER} --restart unless-stopped --env-file ${REMOTE_ENV} -p ${PORT_MAP} ${PREV_IMAGE}"
-for _ in $(seq 1 20); do
-  curl -fsS --max-time 5 "${API}/health" >/dev/null 2>&1 && { say "Rolled back; ${API}/health is up again."; exit 1; }
-  sleep 3
-done
-die "rollback container started but ${API}/health is still down -- investigate on the box."
+say "Waiting for ${API}/health (up to ${HEALTH_TIMEOUT_S}s)"
+if wait_for_health; then
+  say "Rolled back; ${API}/health is up again."
+  exit 1
+fi
+die "rollback container started but ${API}/health is still down after ${HEALTH_TIMEOUT_S}s -- investigate on the box."
