@@ -116,6 +116,91 @@ func TestSplitTargetsPutsExitsFirst(t *testing.T) {
 	}
 }
 
+// TestOrderTargetsBlocksEntriesWhenSuspended is the regression for the
+// 2026-09-17 alert-storm fix: a suspended automation's strategy still
+// proposes entries every tick (only its EXITS are meant to keep working),
+// and without this check each one reached risk.Validate just to be
+// individually rejected and (per-symbol, per-day deduped) notified on.
+// Exits must still pass through untouched -- suspension is not a hard stop.
+func TestOrderTargetsBlocksEntriesWhenSuspended(t *testing.T) {
+	held := map[string]models.Position{"INFY": {Symbol: "INFY", Qty: 10, AvgCost: 1500}}
+	targets := []TargetPosition{
+		{Symbol: "INFY", TargetWeight: 0},    // exit -- must survive suspension
+		{Symbol: "RELIANCE", TargetWeight: 0.1},
+		{Symbol: "TCS", TargetWeight: 0.1},
+	}
+
+	ordered, entryStart := orderTargets(targets, held, true /* entriesAllowed */, true, /* suspended */
+		map[string]bool{}, 0)
+
+	if len(ordered) != 1 || ordered[0].Symbol != "INFY" {
+		t.Fatalf("ordered = %+v, want only the INFY exit -- entries must be dropped entirely while suspended", ordered)
+	}
+	if entryStart != 1 {
+		t.Errorf("entryStart = %d, want 1 (no entries appended)", entryStart)
+	}
+}
+
+func TestOrderTargetsAllowsEntriesWhenNotSuspended(t *testing.T) {
+	targets := []TargetPosition{
+		{Symbol: "INFY", TargetWeight: 0.1},
+		{Symbol: "TCS", TargetWeight: 0.1},
+	}
+
+	ordered, entryStart := orderTargets(targets, map[string]models.Position{}, true, false, map[string]bool{}, 0)
+
+	if len(ordered) != 2 {
+		t.Fatalf("ordered = %+v, want both entries when not suspended", ordered)
+	}
+	if entryStart != 0 {
+		t.Errorf("entryStart = %d, want 0 (no exits)", entryStart)
+	}
+}
+
+func TestOrderTargetsBlocksEntriesWhenFundingHalted(t *testing.T) {
+	// entriesAllowed=false, suspended=false -- the pre-existing funding gate
+	// must still work exactly as before this refactor.
+	targets := []TargetPosition{{Symbol: "RELIANCE", TargetWeight: 0.1}}
+
+	ordered, _ := orderTargets(targets, map[string]models.Position{}, false, false, map[string]bool{}, 0)
+
+	if len(ordered) != 0 {
+		t.Fatalf("ordered = %+v, want no entries when entriesAllowed is false", ordered)
+	}
+}
+
+func TestOrderTargetsRespectsCooldownAndCap(t *testing.T) {
+	targets := []TargetPosition{
+		{Symbol: "COOLING", TargetWeight: 0.1},
+		{Symbol: "FIRST", TargetWeight: 0.1},
+		{Symbol: "SECOND", TargetWeight: 0.1},
+	}
+	cooling := map[string]bool{"COOLING": true}
+
+	ordered, _ := orderTargets(targets, map[string]models.Position{}, true, false, cooling, 1)
+
+	if len(ordered) != 1 || ordered[0].Symbol != "FIRST" {
+		t.Fatalf("ordered = %+v, want only FIRST -- COOLING skipped by cooldown, SECOND skipped by the cap of 1", ordered)
+	}
+}
+
+func TestOrderTargetsCapDoesNotLimitAddingToAnExistingHolding(t *testing.T) {
+	// The entry cap bounds brand-NEW positions only -- adding to a symbol
+	// already held must never be blocked by it, matching splitTargets'
+	// existing "held" carve-out.
+	held := map[string]models.Position{"TCS": {Symbol: "TCS", Qty: 5, AvgCost: 3900}}
+	targets := []TargetPosition{
+		{Symbol: "NEWONE", TargetWeight: 0.1},
+		{Symbol: "TCS", TargetWeight: 0.2}, // already held -- adding, not new
+	}
+
+	ordered, _ := orderTargets(targets, held, true, false, map[string]bool{}, 1)
+
+	if len(ordered) != 2 {
+		t.Fatalf("ordered = %+v, want both -- the cap of 1 should only count the NEW entry, not the add to TCS", ordered)
+	}
+}
+
 func TestInvestableCashSubtractsReserve(t *testing.T) {
 	p := models.Portfolio{Cash: 30000, EquityValue: 70000}
 	rs := models.RiskSetting{CashReservePct: 10}

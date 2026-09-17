@@ -949,28 +949,12 @@ func (s *SimulationRuntime) tick() {
 		}
 
 		// Exits first: cash they free is available to entries in the same
-		// pass, and an exit must never lose its slot to an entry cap.
-		exits, entries := splitTargets(result.Targets, posMap)
-		ordered := exits
-		entryStart := len(exits)
-		if entriesAllowed {
-			cooling := symbolsInCooldown(auto.ID, symbolCooldown(cfg), now)
-			entryCap := maxNewEntries(cfg)
-			opened := 0
-			for _, e := range entries {
-				_, held := posMap[e.Symbol]
-				if !held {
-					if cooling[e.Symbol] {
-						continue // traded too recently -- see defaultSymbolCooldownMinutes
-					}
-					if entryCap > 0 && opened >= entryCap {
-						break // build into the rest on later evaluations
-					}
-					opened++
-				}
-				ordered = append(ordered, e)
-			}
-		}
+		// pass, and an exit must never lose its slot to an entry cap. See
+		// orderTargets' own doc comment (funding.go) for why entries are
+		// ALSO gated on !suspended -- the 2026-09-17 fix for a real
+		// alert-storm bug, shared with live.go's identical call site.
+		cooling := symbolsInCooldown(auto.ID, symbolCooldown(cfg), now)
+		ordered, entryStart := orderTargets(result.Targets, posMap, entriesAllowed, suspended, cooling, maxNewEntries(cfg))
 
 		actedThisTick := false
 

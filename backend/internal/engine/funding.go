@@ -180,6 +180,56 @@ func splitTargets(targets []TargetPosition, positions map[string]models.Position
 	return exits, entries
 }
 
+// orderTargets assembles the final ordered list of targets a tick should
+// actually act on: every exit first, always, then entries -- but only when
+// entries are currently allowed at all. Pulled out of engine.go's and
+// live.go's tick loops (which had built this inline, identically, in two
+// places) so the gating logic can't drift between them the way the two
+// loops' rebalance-gating logic once did (see
+// flowtrade_backtest_rebalance_gating_bugfix memory for that history) --
+// and so it's a plain function testable without either loop's DB/broker/
+// strategy-registry dependencies. cooling is the caller's own
+// symbolsInCooldown(...) result, passed in rather than computed here, to
+// keep this function free of any database access.
+//
+// !suspended is the load-bearing addition (2026-09-17): a suspended
+// automation's strategy still runs in full every tick (its exits must keep
+// working -- "existing positions can still be exited" is the whole point
+// of suspension over a hard stop), so without this check every entry it
+// still proposed was individually submitted to risk.Validate just to be
+// told "strategy_suspended" one symbol at a time. That rejection
+// notification dedupes per (automation, symbol, rule) per DAY, not per
+// automation, so a suspended automation whose strategy ranges across many
+// symbols could generate a fresh notification for every new symbol it
+// tried, all day, every day it stayed suspended. Traced 619 of one day's
+// ~870 trade_rejected notifications to exactly this, across 5 suspended
+// automations proposing entries across 50 symbols between them. Skipping
+// entries here is strictly more correct than generating and then rejecting
+// them: the risk engine's own strategy_suspended gate was never actually
+// protecting anything this check couldn't already prevent for free.
+func orderTargets(targets []TargetPosition, positions map[string]models.Position, entriesAllowed, suspended bool, cooling map[string]bool, entryCap int) (ordered []TargetPosition, entryStart int) {
+	exits, entries := splitTargets(targets, positions)
+	ordered = exits
+	entryStart = len(exits)
+	if !entriesAllowed || suspended {
+		return ordered, entryStart
+	}
+	opened := 0
+	for _, e := range entries {
+		if _, held := positions[e.Symbol]; !held {
+			if cooling[e.Symbol] {
+				continue // traded too recently -- see defaultSymbolCooldownMinutes
+			}
+			if entryCap > 0 && opened >= entryCap {
+				break // build into the rest on later evaluations
+			}
+			opened++
+		}
+		ordered = append(ordered, e)
+	}
+	return ordered, entryStart
+}
+
 // targetsSymbol reports whether the strategy already produced its own
 // target for symbol this tick -- used by the forced-lot-stop-loss merge in
 // engine.go's tick loop so it never overrides or duplicates an opinion the

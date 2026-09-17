@@ -425,26 +425,11 @@ func (s *LiveRuntime) evaluate(auto models.Automation, universeCandles map[strin
 		return
 	}
 
-	exits, entries := splitTargets(result.Targets, posMap)
-	ordered := exits
-	entryStart := len(exits)
-	if entriesAllowed {
-		cooling := symbolsInCooldown(auto.ID, symbolCooldown(cfg), now)
-		entryCap := maxNewEntries(cfg)
-		opened := 0
-		for _, e := range entries {
-			if _, held := posMap[e.Symbol]; !held {
-				if cooling[e.Symbol] {
-					continue
-				}
-				if entryCap > 0 && opened >= entryCap {
-					break
-				}
-				opened++
-			}
-			ordered = append(ordered, e)
-		}
-	}
+	// See orderTargets' own doc comment (funding.go) for why entries are
+	// gated on !suspended as well as entriesAllowed -- the 2026-09-17 fix
+	// for a real alert-storm bug.
+	cooling := symbolsInCooldown(auto.ID, symbolCooldown(cfg), now)
+	ordered, entryStart := orderTargets(result.Targets, posMap, entriesAllowed, suspended, cooling, maxNewEntries(cfg))
 
 	actedThisTick := false
 	for i, target := range ordered {
