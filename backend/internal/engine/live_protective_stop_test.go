@@ -149,6 +149,45 @@ func TestCancelProtectiveStopDefersTheExitWhenCancelFails(t *testing.T) {
 	}
 }
 
+// TestCancelProtectiveStopRateLimitsRepeatedFailureNotifications guards
+// against the alert-storm bug found 2026-09-16: this path retries every
+// liveTickInterval (60s) for as long as the broker cancel keeps failing, and
+// until this fix notified on every single retry -- one held position stuck
+// on a broker-side error spent a whole trading day emitting a "trade_rejected"
+// notification once a minute. Two consecutive failures for the same
+// (automation, symbol) must only ever produce one notification row.
+func TestCancelProtectiveStopRateLimitsRepeatedFailureNotifications(t *testing.T) {
+	db := requireEngineTestDB(t)
+	fake := &fakeStopBroker{code: "test_stop_broker_" + uuid.NewString()[:8], cancelErr: errors.New("broker: cancel failed")}
+	auto := models.Automation{ID: uuid.New(), UserID: uuid.New(), StrategyID: uuid.New()}
+
+	stop := models.Order{
+		ID: uuid.New(), UserID: auto.UserID, AutomationID: &auto.ID, Mode: "live",
+		Symbol: "WIPRO", Side: "sell", OrderType: "stop", Qty: 7, Status: "submitted",
+		BrokerOrderID: "BO-STOP-4", IdempotencyKey: uuid.NewString(),
+		Purpose: "protective_stop",
+	}
+	if err := db.Create(&stop).Error; err != nil {
+		t.Fatalf("failed to seed protective stop order: %v", err)
+	}
+
+	s := &LiveRuntime{logger: zap.NewNop()}
+	s.cancelProtectiveStop(context.Background(), fake, broker.Session{}, auto, "WIPRO")
+	s.cancelProtectiveStop(context.Background(), fake, broker.Session{}, auto, "WIPRO")
+
+	if len(fake.cancelCalls) != 2 {
+		t.Fatalf("expected the broker cancel to still be retried every call, got %d attempts", len(fake.cancelCalls))
+	}
+
+	var count int64
+	db.Model(&models.Notification{}).
+		Where("user_id = ? AND kind = ?", auto.UserID, "trade_rejected").
+		Count(&count)
+	if count != 1 {
+		t.Errorf("notification count after 2 consecutive cancel failures = %d, want 1 (rate-limited)", count)
+	}
+}
+
 func TestCancelProtectiveStopSkipsAnAlreadyResolvedStop(t *testing.T) {
 	db := requireEngineTestDB(t)
 	fake := &fakeStopBroker{code: "test_stop_broker_" + uuid.NewString()[:8]}

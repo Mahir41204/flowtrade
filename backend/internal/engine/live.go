@@ -9,6 +9,7 @@ import (
 	"flowtrade/internal/marketdata"
 	"flowtrade/internal/models"
 	"flowtrade/internal/notify"
+	"flowtrade/internal/ratelimit"
 	"flowtrade/internal/risk"
 	"flowtrade/internal/singleton"
 	"fmt"
@@ -953,9 +954,22 @@ func (s *LiveRuntime) cancelProtectiveStop(ctx context.Context, b broker.Broker,
 			s.logger.Warn("live: could not cancel a protective stop before strategy exit -- skipping this exit attempt to avoid double-selling",
 				zap.String("automation_id", auto.ID.String()), zap.String("symbol", symbol),
 				zap.String("stop_order_id", stop.ID.String()), zap.Error(err))
-			notify.Create(auto.UserID, "trade_rejected",
-				fmt.Sprintf("Couldn't cancel a protective stop for %s before exiting", symbol),
-				"Your strategy wants to exit this position, but FlowTrade couldn't confirm every broker-side protective stop was cancelled first. Skipping this attempt rather than risking a double sell -- it will retry next tick.", "")
+			// Rate-limited, unlike a one-off rejection: this path retries
+			// EVERY liveTickInterval (60s) for as long as the underlying
+			// cancel keeps failing (a stuck broker session, an MO quirk on
+			// the STOPLOSS order type -- see placeProtectiveStop's own doc
+			// comment on that being unverified in production), and until
+			// 2026-09-16 had no dedup at all: a persistent cancel failure on
+			// one held position notified once a minute for the rest of the
+			// trading day. Same 15-minute window/shape as
+			// alertOnDataGateClosed and alertOnTickPanic -- one notification
+			// per stuck (automation, symbol) per window, not one per tick.
+			key := fmt.Sprintf("live-stop-cancel-failed-%s-%s", auto.ID, symbol)
+			if allowed, _ := ratelimit.FixedWindowAllow(database.DB, key, 1, 15*time.Minute); allowed {
+				notify.Create(auto.UserID, "trade_rejected",
+					fmt.Sprintf("Couldn't cancel a protective stop for %s before exiting", symbol),
+					"Your strategy wants to exit this position, but FlowTrade couldn't confirm every broker-side protective stop was cancelled first. Skipping this attempt rather than risking a double sell -- it will keep retrying.", "")
+			}
 			allConfirmed = false
 			continue // still try to cancel any other resting stop rather than stopping at the first failure
 		}
