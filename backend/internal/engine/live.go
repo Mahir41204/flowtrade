@@ -942,6 +942,33 @@ func (s *LiveRuntime) cancelProtectiveStop(ctx context.Context, b broker.Broker,
 	}
 
 	allConfirmed := true
+	// Fetched lazily and at most once per call, only if a cancel actually
+	// fails -- the common case (cancel succeeds first try) never needs this
+	// extra broker call. nil means "couldn't fetch" (fail safe: treat every
+	// order as still resting rather than guess it's gone); a non-nil map
+	// with a false membership result means the broker's CURRENT order book
+	// genuinely doesn't list this order at all.
+	var brokerOrderIDs map[string]bool
+	orderBookFetched := false
+	stillRestingAtBroker := func(brokerOrderID string) bool {
+		if !orderBookFetched {
+			orderBookFetched = true
+			if brokerOrders, err := b.OrderBook(ctx, session); err == nil {
+				brokerOrderIDs = make(map[string]bool, len(brokerOrders))
+				for _, bo := range brokerOrders {
+					brokerOrderIDs[bo.BrokerOrderID] = true
+				}
+			} else {
+				s.logger.Warn("live: could not fetch the order book to check a stuck protective-stop cancel -- assuming it's still resting",
+					zap.String("automation_id", auto.ID.String()), zap.String("symbol", symbol), zap.Error(err))
+			}
+		}
+		if brokerOrderIDs == nil {
+			return true
+		}
+		return brokerOrderIDs[brokerOrderID]
+	}
+
 	for _, stop := range stops {
 		if protectiveStopDoneStatuses[strings.ToLower(stop.Status)] {
 			continue // already resolved (filled/cancelled/etc) -- reconcile already accounted for it
@@ -951,17 +978,43 @@ func (s *LiveRuntime) cancelProtectiveStop(ctx context.Context, b broker.Broker,
 		}
 
 		if err := b.CancelOrder(ctx, session, stop.BrokerOrderID); err != nil {
+			// A cancel failure has two very different causes that, until
+			// 2026-09-17, were treated identically: a genuinely stuck
+			// broker-side cancel (worth retrying and alerting on), and an
+			// order that has simply aged out of the broker's own order book
+			// -- already resolved there one way or another, just no longer
+			// listed, which makes every future cancel attempt fail FOREVER
+			// since there's nothing left at the broker to cancel. The
+			// second case was the actual root cause of the 2026-09-16 alert
+			// storm (see the rate-limit fix's own commit for how that
+			// symptom was first found): one protective stop had aged out of
+			// MO's order book, so this retried and failed every tick for
+			// the rest of the trading day with no way to ever self-heal.
+			// Checking the order book here breaks that permanently-stuck
+			// loop instead of just muting its alert.
+			if !stillRestingAtBroker(stop.BrokerOrderID) {
+				s.logger.Info("live: a protective stop's cancel failed but it's no longer in the broker's order book -- treating it as no longer resting and proceeding",
+					zap.String("automation_id", auto.ID.String()), zap.String("symbol", symbol),
+					zap.String("stop_order_id", stop.ID.String()), zap.Error(err))
+				key := fmt.Sprintf("live-stop-aged-out-%s-%s", auto.ID, symbol)
+				if allowed, _ := ratelimit.FixedWindowAllow(database.DB, key, 1, 15*time.Minute); allowed {
+					notify.Create(auto.UserID, "trade_executed",
+						fmt.Sprintf("A protective stop for %s had already left the broker's order book", symbol),
+						"FlowTrade tried to cancel this position's protective stop before a strategy exit, but the broker no longer lists it as resting -- it likely already resolved there (filled or cancelled) before this app's records caught up. Proceeding with the exit since there's nothing left to conflict with; please verify this position and its stop in your broker's own app.", "")
+				}
+				continue // resolved as far as this function's job is concerned -- don't hold allConfirmed false for it
+			}
+
 			s.logger.Warn("live: could not cancel a protective stop before strategy exit -- skipping this exit attempt to avoid double-selling",
 				zap.String("automation_id", auto.ID.String()), zap.String("symbol", symbol),
 				zap.String("stop_order_id", stop.ID.String()), zap.Error(err))
 			// Rate-limited, unlike a one-off rejection: this path retries
 			// EVERY liveTickInterval (60s) for as long as the underlying
-			// cancel keeps failing (a stuck broker session, an MO quirk on
-			// the STOPLOSS order type -- see placeProtectiveStop's own doc
-			// comment on that being unverified in production), and until
-			// 2026-09-16 had no dedup at all: a persistent cancel failure on
-			// one held position notified once a minute for the rest of the
-			// trading day. Same 15-minute window/shape as
+			// cancel keeps failing (a genuinely stuck broker session, not
+			// just an aged-out order -- that case is handled above), and
+			// until 2026-09-16 had no dedup at all: a persistent cancel
+			// failure on one held position notified once a minute for the
+			// rest of the trading day. Same 15-minute window/shape as
 			// alertOnDataGateClosed and alertOnTickPanic -- one notification
 			// per stuck (automation, symbol) per window, not one per tick.
 			key := fmt.Sprintf("live-stop-cancel-failed-%s-%s", auto.ID, symbol)

@@ -32,6 +32,13 @@ type fakeStopBroker struct {
 	code        string
 	cancelErr   error
 	cancelCalls []string
+	// restingOrderIDs is what OrderBook() reports as currently resting --
+	// nil means "empty book" (nothing resting), used to simulate an order
+	// that has aged out of the broker's own order book entirely. Tests that
+	// want a GENUINELY stuck cancel (the order still resting, but the
+	// cancel call itself keeps failing) must list that order's ID here, or
+	// cancelProtectiveStop's aged-out check will treat it as resolved.
+	restingOrderIDs []string
 }
 
 func (f *fakeStopBroker) Code() string        { return f.code }
@@ -65,7 +72,11 @@ func (f *fakeStopBroker) CancelOrder(ctx context.Context, session broker.Session
 	return f.cancelErr
 }
 func (f *fakeStopBroker) OrderBook(ctx context.Context, session broker.Session) ([]broker.OrderResult, error) {
-	return nil, nil
+	out := make([]broker.OrderResult, 0, len(f.restingOrderIDs))
+	for _, id := range f.restingOrderIDs {
+		out = append(out, broker.OrderResult{BrokerOrderID: id, Status: "submitted"})
+	}
+	return out, nil
 }
 
 func TestCancelProtectiveStopIsANoOpWhenNoneExists(t *testing.T) {
@@ -119,7 +130,11 @@ func TestCancelProtectiveStopCancelsAndMarksTheOrder(t *testing.T) {
 func TestCancelProtectiveStopDefersTheExitWhenCancelFails(t *testing.T) {
 	requireEngineTestDB(t)
 	db := database.DB
-	fake := &fakeStopBroker{code: "test_stop_broker_" + uuid.NewString()[:8], cancelErr: errors.New("broker: cancel failed")}
+	// restingOrderIDs includes the stop's own broker order ID: this test is
+	// specifically about a GENUINELY stuck cancel (still resting at the
+	// broker, but the cancel call itself fails), not the aged-out-of-the-
+	// order-book case covered separately below.
+	fake := &fakeStopBroker{code: "test_stop_broker_" + uuid.NewString()[:8], cancelErr: errors.New("broker: cancel failed"), restingOrderIDs: []string{"BO-STOP-2"}}
 	auto := models.Automation{ID: uuid.New(), UserID: uuid.New(), StrategyID: uuid.New()}
 
 	stop := models.Order{
@@ -158,7 +173,10 @@ func TestCancelProtectiveStopDefersTheExitWhenCancelFails(t *testing.T) {
 // (automation, symbol) must only ever produce one notification row.
 func TestCancelProtectiveStopRateLimitsRepeatedFailureNotifications(t *testing.T) {
 	db := requireEngineTestDB(t)
-	fake := &fakeStopBroker{code: "test_stop_broker_" + uuid.NewString()[:8], cancelErr: errors.New("broker: cancel failed")}
+	// restingOrderIDs: this test is about the genuinely-stuck path (repeated
+	// cancel failures on a stop still resting at the broker), not the
+	// aged-out-of-the-order-book path covered separately below.
+	fake := &fakeStopBroker{code: "test_stop_broker_" + uuid.NewString()[:8], cancelErr: errors.New("broker: cancel failed"), restingOrderIDs: []string{"BO-STOP-4"}}
 	auto := models.Automation{ID: uuid.New(), UserID: uuid.New(), StrategyID: uuid.New()}
 
 	stop := models.Order{
@@ -211,5 +229,62 @@ func TestCancelProtectiveStopSkipsAnAlreadyResolvedStop(t *testing.T) {
 	}
 	if len(fake.cancelCalls) != 0 {
 		t.Errorf("expected no CancelOrder call against an already-resolved stop, got %d", len(fake.cancelCalls))
+	}
+}
+
+// TestCancelProtectiveStopProceedsWhenOrderHasAgedOutOfTheBroker guards
+// against the ACTUAL root cause of the 2026-09-16 alert storm (the earlier
+// rate-limit fix only muted the symptom): a protective stop whose local
+// status is still non-terminal, but which the broker's OWN current order
+// book no longer lists at all -- e.g. it resolved there days ago and aged
+// out of the book's window. Before this fix, cancelProtectiveStop had no
+// way to distinguish this from a genuinely stuck cancel, so it retried and
+// failed FOREVER (nothing at the broker to ever successfully cancel),
+// deferring the exit and re-alerting every tick with no way to self-heal.
+// The correct behavior: recognize the order isn't resting anymore, let the
+// exit proceed (nothing left to conflict with), and notify once
+// (informationally, not as a rejection) rather than alert forever.
+func TestCancelProtectiveStopProceedsWhenOrderHasAgedOutOfTheBroker(t *testing.T) {
+	db := requireEngineTestDB(t)
+	// restingOrderIDs deliberately does NOT include this stop's broker order
+	// ID -- simulating an order the broker's current order book no longer
+	// lists at all, distinct from every other test in this file.
+	fake := &fakeStopBroker{code: "test_stop_broker_" + uuid.NewString()[:8], cancelErr: errors.New("broker: order not found"), restingOrderIDs: nil}
+	auto := models.Automation{ID: uuid.New(), UserID: uuid.New(), StrategyID: uuid.New()}
+
+	stop := models.Order{
+		ID: uuid.New(), UserID: auto.UserID, AutomationID: &auto.ID, Mode: "live",
+		Symbol: "HDFCBANK", Side: "sell", OrderType: "stop", Qty: 4, Status: "submitted",
+		BrokerOrderID: "BO-STOP-AGED", IdempotencyKey: uuid.NewString(),
+		Purpose: "protective_stop",
+	}
+	if err := db.Create(&stop).Error; err != nil {
+		t.Fatalf("failed to seed protective stop order: %v", err)
+	}
+
+	s := &LiveRuntime{logger: zap.NewNop()}
+	ok := s.cancelProtectiveStop(context.Background(), fake, broker.Session{}, auto, "HDFCBANK")
+
+	if !ok {
+		t.Fatal("cancelProtectiveStop returned false for an order the broker no longer lists -- the exit should proceed, nothing is left to conflict with")
+	}
+	if len(fake.cancelCalls) != 1 {
+		t.Errorf("expected exactly one CancelOrder attempt, got %d", len(fake.cancelCalls))
+	}
+
+	var rejectedCount int64
+	db.Model(&models.Notification{}).
+		Where("user_id = ? AND kind = ?", auto.UserID, "trade_rejected").
+		Count(&rejectedCount)
+	if rejectedCount != 0 {
+		t.Errorf("expected NO trade_rejected notification for an aged-out order, got %d", rejectedCount)
+	}
+
+	var infoCount int64
+	db.Model(&models.Notification{}).
+		Where("user_id = ? AND kind = ?", auto.UserID, "trade_executed").
+		Count(&infoCount)
+	if infoCount != 1 {
+		t.Errorf("expected exactly one informational trade_executed notification, got %d", infoCount)
 	}
 }
