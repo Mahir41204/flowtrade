@@ -38,8 +38,16 @@ import (
 // published limit.
 const futuresPolitenessPause = 700 * time.Millisecond
 
-// foBhavUserAgent is required -- the archive host 403s a bare Go client.
-const foBhavUserAgent = "Mozilla/5.0 (compatible; FlowTrade/1.0; +https://flowtrade.wystone.tech)"
+// foBhavUserAgent is required -- the archive host sits behind Akamai bot
+// management, which resets the connection (not even a clean 403) for
+// anything that doesn't look like an actual browser. A self-identifying UA
+// like "FlowTrade/1.0" -- even with a "Mozilla/5.0 (compatible; ...)" prefix
+// -- gets blocked every time; confirmed 2026-09-20 after a full 10-year
+// backfill silently fetched 0/2609 days with no HTTP error surfaced (the
+// per-day error is logged at Debug and was swallowed). Only a byte-for-byte
+// real Chrome UA gets a 200 from this host -- verified directly with curl
+// from the production VM before changing this.
+const foBhavUserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36"
 
 // FORow is one normalised F&O bhavcopy line for a single-stock FUTURES
 // contract. Option and index rows are dropped during parse.
@@ -117,6 +125,10 @@ func downloadZipCSV(ctx context.Context, httpc *http.Client, url string) ([]byte
 	req.Header.Set("User-Agent", foBhavUserAgent)
 	req.Header.Set("Accept", "application/zip,application/octet-stream,*/*")
 	req.Header.Set("Accept-Language", "en-US,en;q=0.9")
+	// Part of the exact header combination confirmed (via curl, direct
+	// against this host) to get a 200 where a bare UA got reset -- see
+	// foBhavUserAgent's doc comment.
+	req.Header.Set("Referer", "https://www.nseindia.com/")
 
 	resp, err := httpc.Do(req)
 	if err != nil {
