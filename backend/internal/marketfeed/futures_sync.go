@@ -129,6 +129,19 @@ func storeRawFORows(rows []FORow) error {
 	}).CreateInBatches(recs, 500).Error
 }
 
+// RebuildContinuousFromStore rebuilds every catalogued underlying's full-depth
+// continuous "-FUT" series from whatever raw rows already sit in
+// future_contract_bars, without fetching anything from NSE. For after a
+// catalog regen (marketdata.FUTUnderlyings grew) when the raw history for the
+// newly-added names is already there -- storeRawFORows keeps every bhavcopy
+// row regardless of catalog membership, so a wider catalog often just needs
+// its continuous series built, not a re-fetch of days already on file.
+func RebuildContinuousFromStore(ctx context.Context, rule RollRule) int {
+	n := rebuildAllContinuous(ctx, 0, rule)
+	checkLotSizeDrift()
+	return n
+}
+
 // rebuildAllContinuous rebuilds the continuous "-FUT" series for every
 // catalogued underlying. lookbackBars <= 0 rebuilds full depth. Returns how
 // many series it wrote.

@@ -13,6 +13,10 @@
 //	-from / -to       Override the -full range (YYYY-MM-DD, IST).
 //	-regen-catalog    Print a refreshed marketdata.FUTUnderlyings block from the
 //	                  latest available bhavcopy, for a human to paste. No writes.
+//	-rebuild-only     Rebuild every catalogued underlying's continuous series
+//	                  from raw rows already in future_contract_bars -- no NSE
+//	                  fetch. Run after a catalog regen adds names whose raw
+//	                  history a prior -full/incremental run already stored.
 //
 // Reads DATABASE_URL (+ MARKET_DATA_DATABASE_URL when the market_bars split is
 // configured) via the normal config path.
@@ -40,6 +44,7 @@ func main() {
 	var (
 		full        = flag.Bool("full", false, "backfill the full FUTURES_BACKFILL_YEARS range")
 		regen       = flag.Bool("regen-catalog", false, "print a refreshed FUTUnderlyings block and exit")
+		rebuildOnly = flag.Bool("rebuild-only", false, "rebuild continuous series from stored raw rows, no NSE fetch")
 		fromFlag    = flag.String("from", "", "start date YYYY-MM-DD (IST); overrides -full's default start")
 		toFlag      = flag.String("to", "", "end date YYYY-MM-DD (IST); defaults to today")
 		incrDays    = flag.Int("days", 6, "incremental mode: how many recent sessions to (re)sync")
@@ -71,6 +76,12 @@ func main() {
 			fmt.Print(marketfeed.BuildCatalogFromBhavcopy(rows, d))
 			return
 		}
+	}
+
+	if *rebuildOnly {
+		n := marketfeed.RebuildContinuousFromStore(ctx, rule)
+		fmt.Printf("Rebuilt %d continuous series from stored raw rows.\n", n)
+		return
 	}
 
 	to := time.Now().In(ist)
