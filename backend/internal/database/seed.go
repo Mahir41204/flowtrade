@@ -31,6 +31,19 @@ type seedStrategy struct {
 	// models.Strategy.DataQuality -- a "simulated_fundamentals" strategy is
 	// refused in any mode but paper.
 	DataQuality string
+	// StartPrivate seeds this strategy with IsPublic=false on first creation
+	// -- for a strategy that's real, tested code but has zero LIVE trade
+	// history yet (see e.g. flowtrade_conviction_breakout_new_strategy and
+	// flowtrade_strategy_hunt memories, 2026-09-14) and should earn a real
+	// paper-trading track record before ordinary users can find and deploy
+	// it. Only affects the row's state on CREATE -- an existing row's
+	// is_public is never touched by re-seeding (see the update branch
+	// below), so flipping this later does nothing; unhide via a direct
+	// admin action instead. Every strategy before this field existed
+	// defaults to false here (zero value) but that's moot: they all already
+	// have rows, so this only ever applies to a strategy seeded for the
+	// first time from here on.
+	StartPrivate bool
 }
 
 var seedStrategies = []seedStrategy{
@@ -472,6 +485,76 @@ var seedStrategies = []seedStrategy{
 		},
 		RiskLevel: "high", HoldingPeriod: "swing", MinCapital: 5000,
 	},
+	// The five strategies below (2026-09-14) came out of the marketplace-wide
+	// loss review that hid five long-running underperformers on 2026-09-20
+	// (see flowtrade_remaining_eight_strategies_review_2026-09-13 and
+	// flowtrade_strategy_hunt_2026-09-14). Each is backtested against real
+	// NSE history -- see internal/engine/strategies6.go and strategies7.go
+	// for the full methodology, every number below, and what was tried and
+	// rejected. All five start private (StartPrivate: true): real, tested
+	// code, but zero LIVE trade history -- they earn a public listing by
+	// running clean in paper first, the bar this platform should have held
+	// every strategy to before its first launch.
+	{
+		Name:            "Conviction Breakout",
+		EngineKey:       "conviction_breakout",
+		Category:        "Breakout",
+		Description:     "Buys a fresh price high only when volume and volatility-adjusted extension both agree it's a real move, not a thin one.",
+		LongDescription: "Enters only when three independent signals agree: a fresh 20-day high, on at least double average volume, with price stretched at least 4x its own ATR above its 20-day average. Requiring all three together -- rather than any single one -- was tested specifically against the whipsaw and no-filter failures found across this platform's other trend and breakout strategies. Exits the moment price closes back inside that same average. Backtested full period: 26.67% CAGR, 2.54 Sharpe, 6.80% max drawdown, 43.7% win rate over 676 trades -- the best full-period and lowest-drawdown result of any strategy reviewed or built this session. The first half of the backtest window was weak (2.95% CAGR), a pattern shared by nearly every trend/breakout strategy on this platform during that stretch of a rangebound market, not a flaw specific to this rule set.",
+		Config: map[string]interface{}{
+			"breakoutLength": 20, "volumeMultiple": 2.0, "smaLength": 20,
+			"atrLength": 20, "atrMultiple": 4.0, "positionSize": 0.10, "maxPositions": 8,
+		},
+		RiskLevel: "medium-high", HoldingPeriod: "swing", MinCapital: 5000, StartPrivate: true,
+	},
+	{
+		Name:            "Coiled Spring",
+		EngineKey:       "volatility_contraction_breakout",
+		Category:        "Breakout",
+		Description:     "Waits for a stock's volatility to compress well below its own normal range, then buys the breakout that follows.",
+		LongDescription: "Watches for a stock's short-term (10-day) volatility to contract to 85% or less of its own longer-term (30-day) volatility -- a real compression, not a guess -- then buys when price breaks above its 15-day high. Catches a move early, while a stock is still coiled, rather than only after it's already extended. Exits on a 15-day low, a wider window than the entry so a routine pullback doesn't unwind a fresh position immediately. Backtested full period: 16.83% CAGR, 1.57 Sharpe, 9.02% max drawdown, 42.4% win rate over 310 trades.",
+		Config: map[string]interface{}{
+			"contractionRatio": 0.85, "shortATRLength": 10, "longATRLength": 30,
+			"breakoutLength": 15, "exitLength": 15, "positionSize": 0.10, "maxPositions": 8,
+		},
+		RiskLevel: "medium-high", HoldingPeriod: "swing", MinCapital: 5000, StartPrivate: true,
+	},
+	{
+		Name:            "Momentum Leader",
+		EngineKey:       "momentum_leader_breakout",
+		Category:        "Momentum",
+		Description:     "Buys a genuine 3-month leader only once it also breaks out to a fresh short-term high -- momentum ranking plus breakout timing.",
+		LongDescription: "Requires a stock to already be up at least 15% over the trailing 3 months -- a real leader, not any stock at all -- and then waits for it to also close at a fresh 20-day high before buying, rather than buying the leader outright the moment it qualifies. Holds each position independently with its own exit, unlike a fixed-count reranked basket, which avoids the unbounded correlated drawdown that a always-invested momentum basket carries. Exits on a 15-day low. Backtested full period: 12.57% CAGR, 0.67 Sharpe, 12.52% max drawdown, 48.7% win rate over 316 trades.",
+		Config: map[string]interface{}{
+			"momLookback": 63, "momThresholdPct": 15.0, "breakoutLength": 20,
+			"exitLength": 15, "positionSize": 0.10, "maxPositions": 8,
+		},
+		RiskLevel: "medium-high", HoldingPeriod: "swing", MinCapital: 5000, StartPrivate: true,
+	},
+	{
+		Name:            "Patient Breakout",
+		EngineKey:       "breakout_persistence",
+		Category:        "Breakout",
+		Description:     "Only counts a breakout once price has held above the breakout level for 3 straight closes -- a cheap, thin breakout that reverses is skipped entirely.",
+		LongDescription: "Confirms a breakout by time rather than by a single day's volume or size: price must close above its 20-day breakout level for 3 consecutive sessions before the entry counts. A breakout that immediately fails never accumulates that persistence and is never bought; only the ones that have already shown they can hold the level under real trading are. Exits on a 15-day low. Backtested full period: 11.60% CAGR, 0.53 Sharpe, 19.39% max drawdown, 41.8% win rate over 410 trades -- the highest drawdown of this batch, so size it accordingly.",
+		Config: map[string]interface{}{
+			"breakoutLength": 20, "persistDays": 3, "exitLength": 15,
+			"positionSize": 0.10, "maxPositions": 8,
+		},
+		RiskLevel: "high", HoldingPeriod: "swing", MinCapital: 5000, StartPrivate: true,
+	},
+	{
+		Name:            "Narrow Range Breakout",
+		EngineKey:       "narrow_range_breakout",
+		Category:        "Breakout",
+		Description:     "Buys a breakout above an unusually tight prior day's range -- a classic low-supply setup, on a shorter timescale than Coiled Spring's multi-week compression.",
+		LongDescription: "Looks for a single day whose own high-low range was unusually tight -- at most half the average daily range of the 20 days before it -- and buys the very next close above that day's high. A narrow day means little supply was needed to move the stock; breaking out the day after is a classical high-conviction setup for exactly that reason. Exits on a 15-day low. Backtested full period: 21.61% CAGR, 1.61 Sharpe, 11.02% max drawdown, 38.6% win rate over 516 trades -- the only strategy from this batch whose first half was independently profitable (9.45% CAGR, positive Sharpe), suggesting it tracks a more time-stable signal than the rest of this platform's trend and breakout strategies.",
+		Config: map[string]interface{}{
+			"rangeLookback": 20, "narrowRatio": 0.5, "exitLength": 15,
+			"positionSize": 0.10, "maxPositions": 8,
+		},
+		RiskLevel: "medium-high", HoldingPeriod: "swing", MinCapital: 5000, StartPrivate: true,
+	},
 }
 
 // SeedStrategies upserts the thirty-three marketplace strategies by EngineKey, so it's
@@ -518,7 +601,7 @@ func SeedStrategies() {
 				HoldingPeriod:   s.HoldingPeriod,
 				MinCapital:      s.MinCapital,
 				DataQuality:     dataQuality,
-				IsPublic:        true,
+				IsPublic:        !s.StartPrivate,
 			}
 			if err := DB.Create(&strat).Error; err != nil {
 				zap.L().Error("failed to seed strategy", zap.String("engineKey", s.EngineKey), zap.Error(err))
