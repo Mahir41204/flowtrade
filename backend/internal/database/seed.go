@@ -605,6 +605,19 @@ func SeedStrategies() {
 			}
 			if err := DB.Create(&strat).Error; err != nil {
 				zap.L().Error("failed to seed strategy", zap.String("engineKey", s.EngineKey), zap.Error(err))
+				continue
+			}
+			// models.Strategy.IsPublic carries `gorm:"default:true"` -- GORM's
+			// Create silently omits any column left at its Go zero value when
+			// that column has a `default` tag, so the false above never
+			// actually reaches the INSERT and the DB's own default wins
+			// instead. A follow-up single-column Update has no such
+			// omission (there's no zero value to compare against), so it's
+			// the reliable way to actually persist StartPrivate.
+			if s.StartPrivate {
+				if err := DB.Model(&strat).Update("is_public", false).Error; err != nil {
+					zap.L().Error("failed to set is_public=false on new private strategy", zap.String("engineKey", s.EngineKey), zap.Error(err))
+				}
 			}
 			continue
 		}
