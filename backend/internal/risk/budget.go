@@ -74,32 +74,80 @@ func (h HeldLot) CostBasis() float64 { return h.Qty * h.AvgBuyPrice }
 // HeldLots reconstructs an automation's own open book from its trade
 // history. Positions in this codebase are shared per (portfolio, symbol)
 // rather than segregated per automation, so this is the only way to ask
-// "what does THIS automation still hold" -- used by the capital allocator
-// below and by the per-automation drawdown check (see gates.go).
+// "what does THIS automation still hold" -- used throughout the risk/engine
+// package (drawdown, the per-lot stop-loss/take-profit gates,
+// attributedRealizedPnL, the manual Sell handler) and by the P&L handlers in
+// api/handlers, everywhere the answer needs to be "what did I pay, on
+// average, for the shares I am STILL holding."
+//
+// AvgBuyPrice is a proper weighted-average cost basis, computed by replaying
+// this automation's trades in chronological order: each buy blends into the
+// running average, each sell reduces quantity WITHOUT changing the average
+// cost of what remains (standard weighted-average-cost accounting, the same
+// convention a real brokerage statement uses). This replaced a
+// lifetime-buy-notional / lifetime-buy-quantity formula that silently
+// included the cost of shares already sold -- found 2026-09-21: buy 100@100,
+// sell 50@150, buy 50 more@200 leaves 100 shares actually held at a true
+// cost of 150/share, but the old formula reported (100*100+50*200)/150 =
+// 133.33/share, materially overstating unrealized P&L, understating a
+// stop-loss's real loss%, and (via attributedRealizedPnL) stamping the wrong
+// realized P&L onto every sell after a symbol had been partially traded --
+// which also silently corrupted CreditAutomationCapital and drawdown
+// tracking, since both are driven by that same Trade.PnL.
+//
+// Deliberately NOT used by DeployedCapital/CheckRiskBudget below, which
+// needs the OPPOSITE property (P&L-neutral regardless of interim round
+// trips) for a different reason entirely -- see that function's own doc
+// comment. DeployedCapital runs its own separate, intentionally-different
+// aggregate query rather than calling this.
 func HeldLots(automationID uuid.UUID) map[string]HeldLot {
 	out := map[string]HeldLot{}
 	if database.DB == nil {
 		return out
 	}
 
-	var rows []deployedRow
-	err := database.DB.Model(&models.Trade{}).
-		Select(`symbol,
-		        SUM(CASE WHEN side = 'buy' THEN qty ELSE -qty END) AS net_qty,
-		        SUM(CASE WHEN side = 'buy' THEN qty ELSE 0 END)    AS buy_qty,
-		        SUM(CASE WHEN side = 'buy' THEN qty * price ELSE 0 END) AS buy_notional`).
+	var trades []models.Trade
+	err := database.DB.
+		Select("symbol", "side", "qty", "price").
 		Where("automation_id = ?", automationID).
-		Group("symbol").
-		Scan(&rows).Error
+		Order("executed_at asc, id asc").
+		Find(&trades).Error
 	if err != nil {
 		return out
 	}
 
-	for _, r := range rows {
-		if r.NetQty <= 0 || r.BuyQty <= 0 {
+	type lot struct {
+		qty     float64
+		avgCost float64
+	}
+	book := map[string]*lot{}
+	for _, t := range trades {
+		l, ok := book[t.Symbol]
+		if !ok {
+			l = &lot{}
+			book[t.Symbol] = l
+		}
+		if t.Side == "buy" {
+			totalCost := l.qty*l.avgCost + t.Qty*t.Price
+			l.qty += t.Qty
+			if l.qty > 0 {
+				l.avgCost = totalCost / l.qty
+			}
+			continue
+		}
+		// A sell reduces quantity only -- the average cost of whatever
+		// shares remain is unchanged by selling some of them.
+		l.qty -= t.Qty
+		if l.qty <= 0 {
+			l.qty, l.avgCost = 0, 0 // fully flat: the next buy starts a fresh lot
+		}
+	}
+
+	for symbol, l := range book {
+		if l.qty <= 0 {
 			continue // flat or net short (shouldn't happen; leverage is 0x)
 		}
-		out[r.Symbol] = HeldLot{Qty: r.NetQty, AvgBuyPrice: r.BuyNotional / r.BuyQty}
+		out[symbol] = HeldLot{Qty: l.qty, AvgBuyPrice: l.avgCost}
 	}
 	return out
 }
