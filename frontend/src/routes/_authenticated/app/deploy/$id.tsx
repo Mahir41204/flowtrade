@@ -104,26 +104,33 @@ function Deploy() {
   const [brokerId, setBrokerId] = useState<string>("");
   const [dailyLossText, setDailyLossText] = useState("3");
   const [posSizeText, setPosSizeText] = useState("15");
-  // Two more risk controls, same family as dailyLoss/posSize above but each
+  // Three more risk controls, same family as dailyLoss/posSize above but each
   // scoped to THIS automation specifically rather than the whole portfolio:
   // positionCap additionally bounds a single position against this
   // automation's own capital (catches ATR-based sizing that can put an
   // individual position well past posSize's whole-account % once a large
   // account is split across several automations -- see
   // models.RiskSetting.MaxPositionPctOfCapital's own doc comment for the
-  // live Breakout Rider case that motivated it), and lotStopLoss force-exits
-  // a single held lot at this loss regardless of what the strategy's own
-  // exit rule says. Both are opt-in (0 = disabled) and, unlike dailyLoss/
-  // posSize, have no account-wide default to seed from -- lotStopLoss
-  // starts at 8% as a sane default; positionCap starts blank/disabled since
-  // no single "right" cap applies across every automation size.
+  // live Breakout Rider case that motivated it), lotStopLoss force-exits a
+  // single held lot at this loss regardless of what the strategy's own exit
+  // rule says, and lotTakeProfit (added 2026-09-21) is its profit-side
+  // mirror -- the user's explicit ask for a symmetric "how much profit"
+  // barrier to go with the existing "how much loss" one. All three are
+  // opt-in (0/blank = disabled) and, unlike dailyLoss/posSize, have no
+  // account-wide default to seed from -- lotStopLoss starts at 8% as a sane
+  // default; positionCap and lotTakeProfit start blank/disabled since no
+  // single "right" cap or target applies across every automation and
+  // strategy (a trend-following strategy that's designed to let winners run
+  // would have its whole edge capped by a default-on take-profit).
   const [positionCapText, setPositionCapText] = useState("");
   const [lotStopLossText, setLotStopLossText] = useState("8");
+  const [lotTakeProfitText, setLotTakeProfitText] = useState("");
   const capital = Number(capitalText) || 0;
   const dailyLoss = Number(dailyLossText) || 0;
   const posSize = Number(posSizeText) || 0;
   const positionCap = Number(positionCapText) || 0;
   const lotStopLoss = Number(lotStopLossText) || 0;
+  const lotTakeProfit = Number(lotTakeProfitText) || 0;
   const [liveConfirmed, setLiveConfirmed] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   // Which candidate pool THIS automation gets -- see engine.ResolveUniverse.
@@ -327,6 +334,7 @@ function Deploy() {
           max_position_pct: posSize,
           max_position_pct_of_capital: positionCap,
           lot_stop_loss_pct: lotStopLoss,
+          lot_take_profit_pct: lotTakeProfit,
         },
         // Fixed-sleeve strategies ignore this server-side regardless, but
         // send "all" rather than the raw pool choice so their request body
@@ -853,6 +861,26 @@ function Deploy() {
                     price, checked every tick regardless of what the strategy's own exit rule says.
                     Independent of "Max daily loss" above, which limits the whole account's loss for
                     the day rather than any one position. Set to 0 to disable.
+                  </p>
+                </div>
+                <div>
+                  <Label>Per-trade take-profit (% gain on any single position)</Label>
+                  <Input
+                    type="number"
+                    step="0.5"
+                    min={0}
+                    max={500}
+                    placeholder="Off"
+                    value={lotTakeProfitText}
+                    onChange={(e) => setLotTakeProfitText(e.target.value)}
+                    className="mt-1.5"
+                  />
+                  <p className="mt-1 text-xs text-muted-foreground">
+                    The profit-side mirror of the stop-loss above: force-closes any single held
+                    position once it's up this much from your buy price, locking in the gain instead
+                    of leaving it to the strategy's own exit rule. Leave blank to let winners run
+                    uncapped -- some strategies are specifically designed to do that, so this stays
+                    off by default rather than picking a target for you.
                   </p>
                 </div>
               </div>

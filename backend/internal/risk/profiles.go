@@ -42,6 +42,9 @@ type automationRiskOverride struct {
 	AccountAutoSuspendDrawdownPct *float64 `json:"account_auto_suspend_drawdown_pct"`
 	MaxPositionPctOfCapital       *float64 `json:"max_position_pct_of_capital"`
 	LotStopLossPct                *float64 `json:"lot_stop_loss_pct"`
+	// LotTakeProfitPct added 2026-09-21, same opt-in shape as LotStopLossPct
+	// above -- see its doc comment on models.RiskSetting.
+	LotTakeProfitPct *float64 `json:"lot_take_profit_pct"`
 }
 
 // ApplyRiskConfigOverrides mutates base (the user's global risk settings)
@@ -79,6 +82,9 @@ func ApplyRiskConfigOverrides(base *models.RiskSetting, riskConfigJSON string) {
 	}
 	if override.LotStopLossPct != nil {
 		base.LotStopLossPct = *override.LotStopLossPct
+	}
+	if override.LotTakeProfitPct != nil {
+		base.LotTakeProfitPct = *override.LotTakeProfitPct
 	}
 }
 

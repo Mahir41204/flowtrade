@@ -162,12 +162,16 @@ func CheckAndUpdateSuspension(auto models.Automation, rs models.RiskSetting, pri
 	return true, reason
 }
 
-// ForcedExit is one held lot that has breached LotStopLossPct and must be
-// closed regardless of what the strategy's own signal for this tick says
-// (or whether it says anything about this symbol at all).
+// ForcedExit is one held lot that has breached LotStopLossPct or
+// LotTakeProfitPct and must be closed regardless of what the strategy's own
+// signal for this tick says (or whether it says anything about this symbol
+// at all). MovePct is always positive -- the magnitude of the move that
+// triggered this, a loss for ForcedLotStopLossExits or a gain for
+// ForcedLotTakeProfitExits. Which function produced a given slice tells the
+// caller which direction it is; the struct itself doesn't need a sign.
 type ForcedExit struct {
 	Symbol  string
-	LossPct float64
+	MovePct float64
 }
 
 // ForcedLotStopLossExits implements the per-position stop-loss added
@@ -202,7 +206,37 @@ func ForcedLotStopLossExits(automationID uuid.UUID, rs models.RiskSetting, price
 		}
 		lossPct := (lot.AvgBuyPrice - price) / lot.AvgBuyPrice * 100
 		if lossPct >= rs.LotStopLossPct {
-			out = append(out, ForcedExit{Symbol: symbol, LossPct: lossPct})
+			out = append(out, ForcedExit{Symbol: symbol, MovePct: lossPct})
+		}
+	}
+	return out
+}
+
+// ForcedLotTakeProfitExits is ForcedLotStopLossExits' profit-side mirror --
+// same per-automation, per-lot, opt-in shape (see LotTakeProfitPct's doc
+// comment on models.RiskSetting), except it force-exits a lot once its
+// unrealized GAIN reaches the threshold rather than its loss. Two separate
+// functions rather than one parameterized by direction: the two thresholds
+// are independent opt-ins (an automation can enable either, both, or
+// neither), and the caller (engine.go/live.go) needs to attach a different
+// TriggeredRule/Reason to each anyway, so nothing is saved by merging them.
+func ForcedLotTakeProfitExits(automationID uuid.UUID, rs models.RiskSetting, priceOf func(string) float64) []ForcedExit {
+	if rs.LotTakeProfitPct <= 0 || priceOf == nil {
+		return nil
+	}
+
+	var out []ForcedExit
+	for symbol, lot := range HeldLots(automationID) {
+		if lot.Qty <= 0 || lot.AvgBuyPrice <= 0 {
+			continue
+		}
+		price := priceOf(symbol)
+		if price <= 0 {
+			continue
+		}
+		gainPct := (price - lot.AvgBuyPrice) / lot.AvgBuyPrice * 100
+		if gainPct >= rs.LotTakeProfitPct {
+			out = append(out, ForcedExit{Symbol: symbol, MovePct: gainPct})
 		}
 	}
 	return out

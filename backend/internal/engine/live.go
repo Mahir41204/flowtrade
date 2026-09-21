@@ -401,20 +401,33 @@ func (s *LiveRuntime) evaluate(auto models.Automation, universeCandles map[strin
 	// Per-lot forced stop-loss (added 2026-09-12) -- see engine.go's
 	// matching call site and risk.ForcedLotStopLossExits' own doc comment.
 	// Live is exactly where this matters most (real money), so it must not
-	// be a simulated-path-only control.
-	forcedExits := risk.ForcedLotStopLossExits(auto.ID, riskSettings, priceOf)
-	for _, fe := range forcedExits {
+	// be a simulated-path-only control. ForcedLotTakeProfitExits (added
+	// 2026-09-21) is its profit-side mirror.
+	stopLossExits := risk.ForcedLotStopLossExits(auto.ID, riskSettings, priceOf)
+	for _, fe := range stopLossExits {
 		if targetsSymbol(result.Targets, fe.Symbol) {
 			continue
 		}
 		result.Targets = append(result.Targets, TargetPosition{
 			Symbol: fe.Symbol, TargetWeight: 0,
-			Reason:        fmt.Sprintf("%s: forced exit -- down %.1f%% from its average cost, past the %.1f%% per-position stop-loss", fe.Symbol, fe.LossPct, riskSettings.LotStopLossPct),
+			Reason:        fmt.Sprintf("%s: forced exit -- down %.1f%% from its average cost, past the %.1f%% per-position stop-loss", fe.Symbol, fe.MovePct, riskSettings.LotStopLossPct),
 			TriggeredRule: "lot_stop_loss",
 		})
 	}
+	takeProfitExits := risk.ForcedLotTakeProfitExits(auto.ID, riskSettings, priceOf)
+	for _, fe := range takeProfitExits {
+		if targetsSymbol(result.Targets, fe.Symbol) {
+			continue
+		}
+		result.Targets = append(result.Targets, TargetPosition{
+			Symbol: fe.Symbol, TargetWeight: 0,
+			Reason:        fmt.Sprintf("%s: forced exit -- up %.1f%% from its average cost, past the %.1f%% per-position take-profit", fe.Symbol, fe.MovePct, riskSettings.LotTakeProfitPct),
+			TriggeredRule: "lot_take_profit",
+		})
+	}
+	forcedExitCount := len(stopLossExits) + len(takeProfitExits)
 
-	if len(forcedExits) == 0 && result.RebalanceIntervalMinutes > 0 && auto.LastRebalanceAt != nil {
+	if forcedExitCount == 0 && result.RebalanceIntervalMinutes > 0 && auto.LastRebalanceAt != nil {
 		if now.Sub(*auto.LastRebalanceAt) < time.Duration(result.RebalanceIntervalMinutes)*time.Minute {
 			database.DB.Model(&auto).Update("last_tick_at", now)
 			return

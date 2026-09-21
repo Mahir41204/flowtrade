@@ -68,6 +68,12 @@ export function AutomationEditDialog({
   const [lotStopLossText, setLotStopLossText] = useState(
     String(automation.risk_config.lot_stop_loss_pct ?? 8),
   );
+  // Profit-side mirror of lotStopLoss above -- see deploy/$id.tsx's own
+  // comment. Falls back to "" (off) for an automation that predates this
+  // field, same as positionCap above, not to a nonzero default.
+  const [lotTakeProfitText, setLotTakeProfitText] = useState(
+    String(automation.risk_config.lot_take_profit_pct ?? ""),
+  );
   const [liveConfirmed, setLiveConfirmed] = useState(automation.mode === "live");
   const [poolChoice, setPoolChoice] = useState(automation.universe_mode);
   const [customSymbols, setCustomSymbols] = useState<string[]>(automation.symbols);
@@ -83,6 +89,7 @@ export function AutomationEditDialog({
   const posSize = Number(posSizeText) || 0;
   const positionCap = Number(positionCapText) || 0;
   const lotStopLoss = Number(lotStopLossText) || 0;
+  const lotTakeProfit = Number(lotTakeProfitText) || 0;
   const customDays = Number(customDaysText) || 0;
 
   const { data: strategy } = useQuery({
@@ -187,6 +194,7 @@ export function AutomationEditDialog({
           max_position_pct: posSize,
           max_position_pct_of_capital: positionCap,
           lot_stop_loss_pct: lotStopLoss,
+          lot_take_profit_pct: lotTakeProfit,
         },
         universe_mode: symbolScoped ? poolChoice : "all",
         symbols: symbolScoped && poolChoice === "custom" ? customSymbols : undefined,
@@ -397,6 +405,24 @@ export function AutomationEditDialog({
               <p className="mt-1 text-xs text-muted-foreground">
                 Force-closes any single held position at this loss, checked every tick regardless
                 of the strategy's own exit rule. Set to 0 to disable.
+              </p>
+            </div>
+            <div>
+              <Label>Per-trade take-profit (% gain on any single position)</Label>
+              <Input
+                type="number"
+                step="0.5"
+                min={0}
+                max={500}
+                placeholder="Off"
+                value={lotTakeProfitText}
+                onChange={(e) => setLotTakeProfitText(e.target.value)}
+                className="mt-1.5"
+              />
+              <p className="mt-1 text-xs text-muted-foreground">
+                The profit-side mirror of the stop-loss above: force-closes any single held position
+                at this gain, locking it in instead of leaving it to the strategy's own exit rule.
+                Leave blank to let winners run uncapped.
               </p>
             </div>
           </div>

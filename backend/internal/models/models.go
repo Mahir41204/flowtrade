@@ -644,10 +644,10 @@ type Automation struct {
 	// gated behind featureflags.FlagSingleStockFutures. Empty reads as
 	// "equity" everywhere it's checked, so no backfill is behaviourally
 	// required.
-	InstrumentType string `gorm:"type:text;default:'equity';not null" json:"instrument_type"`
-	StartedAt           time.Time  `gorm:"default:now();not null" json:"started_at"`
-	LastTickAt          *time.Time `json:"last_tick_at"`
-	LastRebalanceAt     *time.Time `json:"last_rebalance_at"`
+	InstrumentType  string     `gorm:"type:text;default:'equity';not null" json:"instrument_type"`
+	StartedAt       time.Time  `gorm:"default:now();not null" json:"started_at"`
+	LastTickAt      *time.Time `json:"last_tick_at"`
+	LastRebalanceAt *time.Time `json:"last_rebalance_at"`
 
 	// EntriesHaltedAt/EntriesHaltedReason record that the engine has stopped
 	// opening NEW positions for this automation while leaving exits enabled
@@ -715,10 +715,10 @@ type Order struct {
 	ID           uuid.UUID  `gorm:"type:uuid;primaryKey;default:gen_random_uuid()" json:"id"`
 	UserID       uuid.UUID  `gorm:"type:uuid;not null" json:"user_id"`
 	AutomationID *uuid.UUID `gorm:"type:uuid" json:"automation_id"`
-	Mode      string  `gorm:"type:text;default:'paper';not null" json:"mode"`
-	Symbol    string  `gorm:"type:text;not null" json:"symbol"`
-	Side      string  `gorm:"type:text;not null" json:"side"`
-	OrderType string  `gorm:"type:text;default:'market';not null" json:"order_type"`
+	Mode         string     `gorm:"type:text;default:'paper';not null" json:"mode"`
+	Symbol       string     `gorm:"type:text;not null" json:"symbol"`
+	Side         string     `gorm:"type:text;not null" json:"side"`
+	OrderType    string     `gorm:"type:text;default:'market';not null" json:"order_type"`
 	// Qty is in UNITS (lots x lot size for a future). InstrumentType is
 	// "equity" (default) or "futures"; LotSize is the future's board lot in
 	// units (1 for equity). Both default so no existing row needs a backfill.
@@ -726,10 +726,10 @@ type Order struct {
 	InstrumentType string   `gorm:"type:text;default:'equity';not null" json:"instrument_type"`
 	LotSize        float64  `gorm:"type:numeric;default:1;not null" json:"lot_size"`
 	LimitPrice     *float64 `gorm:"type:numeric" json:"limit_price"`
-	StopPrice    *float64   `gorm:"type:numeric" json:"stop_price"`
-	AlgoID       string     `gorm:"type:text" json:"algo_id"`
-	Status       string     `gorm:"type:text;default:'pending';not null" json:"status"`
-	Reason       string     `gorm:"type:text" json:"reason"`
+	StopPrice      *float64 `gorm:"type:numeric" json:"stop_price"`
+	AlgoID         string   `gorm:"type:text" json:"algo_id"`
+	Status         string   `gorm:"type:text;default:'pending';not null" json:"status"`
+	Reason         string   `gorm:"type:text" json:"reason"`
 	// Purpose distinguishes an order's INTENT from OrderType's mechanism --
 	// "entry" (the default) for a normal order a strategy or user placed on
 	// purpose; "protective_stop" for a broker-side STOPLOSS order
@@ -783,9 +783,9 @@ type Trade struct {
 	UserID       uuid.UUID  `gorm:"type:uuid;not null;index:idx_trade_user_mode_time" json:"user_id"`
 	OrderID      *uuid.UUID `gorm:"type:uuid" json:"order_id"`
 	AutomationID *uuid.UUID `gorm:"type:uuid;index:idx_trade_automation_time" json:"automation_id"`
-	Mode   string `gorm:"type:text;default:'paper';not null;index:idx_trade_user_mode_time" json:"mode"`
-	Symbol string `gorm:"type:text;not null" json:"symbol"`
-	Side   string `gorm:"type:text;not null" json:"side"`
+	Mode         string     `gorm:"type:text;default:'paper';not null;index:idx_trade_user_mode_time" json:"mode"`
+	Symbol       string     `gorm:"type:text;not null" json:"symbol"`
+	Side         string     `gorm:"type:text;not null" json:"side"`
 	// Qty is in UNITS (lots x lot size for a future). InstrumentType/LotSize
 	// mirror Order; both default so no existing trade row needs a backfill.
 	Qty            float64 `gorm:"type:numeric;not null" json:"qty"`
@@ -1316,8 +1316,19 @@ type RiskSetting struct {
 	// mentions that symbol. 0 (default) means disabled. Opt-in,
 	// per-automation only (see profiles.go) as of 2026-09-12; not yet
 	// exposed as an account-wide default. See risk.ForcedLotStopLossExits.
-	LotStopLossPct float64   `gorm:"type:numeric;default:0;not null" json:"lot_stop_loss_pct"`
-	UpdatedAt      time.Time `gorm:"default:now();not null" json:"updated_at"`
+	LotStopLossPct float64 `gorm:"type:numeric;default:0;not null" json:"lot_stop_loss_pct"`
+	// LotTakeProfitPct, when > 0, forces an immediate exit of a SPECIFIC held
+	// lot once its unrealized GAIN from its own average cost reaches this
+	// percentage -- the profit-side mirror of LotStopLossPct above, same
+	// semantics (independent of the strategy's own exit rule, checked every
+	// tick, per-automation opt-in only). 0 (default) means disabled. Added
+	// 2026-09-21 at the user's explicit request for a symmetric "how much
+	// profit" barrier to go with the existing "how much loss" one -- until
+	// now a user could cap downside per-lot but had no equivalent way to lock
+	// in a gain; every position rode the strategy's own exit rule uncapped on
+	// the upside. See risk.ForcedLotTakeProfitExits.
+	LotTakeProfitPct float64   `gorm:"type:numeric;default:0;not null" json:"lot_take_profit_pct"`
+	UpdatedAt        time.Time `gorm:"default:now();not null" json:"updated_at"`
 }
 
 type PortfolioHistory struct {
@@ -1382,11 +1393,11 @@ type FutureContractBar struct {
 	// midnight UTC. Part of a contract's identity: three months trade at once.
 	Expiry time.Time `gorm:"not null;uniqueIndex:idx_fcb_und_exp_ts" json:"expiry"`
 	// TS is the session date (bar open), stored UTC.
-	TS     time.Time `gorm:"not null;uniqueIndex:idx_fcb_und_exp_ts;index:idx_fcb_ts" json:"ts"`
-	Open   float64   `gorm:"type:numeric;not null" json:"open"`
-	High   float64   `gorm:"type:numeric;not null" json:"high"`
-	Low    float64   `gorm:"type:numeric;not null" json:"low"`
-	Close  float64   `gorm:"type:numeric;not null" json:"close"`
+	TS    time.Time `gorm:"not null;uniqueIndex:idx_fcb_und_exp_ts;index:idx_fcb_ts" json:"ts"`
+	Open  float64   `gorm:"type:numeric;not null" json:"open"`
+	High  float64   `gorm:"type:numeric;not null" json:"high"`
+	Low   float64   `gorm:"type:numeric;not null" json:"low"`
+	Close float64   `gorm:"type:numeric;not null" json:"close"`
 	// Settle is the exchange settlement price -- the canonical EOD mark, and
 	// what the continuous series and its roll ratios are built from.
 	Settle       float64   `gorm:"type:numeric;not null" json:"settle"`
