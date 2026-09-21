@@ -87,7 +87,11 @@ function Trades() {
   const grossProfit = filtered.reduce((s, t) => (Number(t.pnl) > 0 ? s + Number(t.pnl) : s), 0);
   const grossLoss = filtered.reduce((s, t) => (Number(t.pnl) < 0 ? s + Number(t.pnl) : s), 0);
   const netPnl = grossProfit + grossLoss;
-  const closingTrades = filtered.filter((t) => Number(t.pnl) !== 0).length;
+  // A closing trade IS a sell -- checking pnl !== 0 instead used to both
+  // miscount (excluding a sell that closed at an exact breakeven, which is
+  // rare but real) and rely on an incidental fact (every opening buy's pnl
+  // happens to be exactly 0) rather than the actual side. Found 2026-09-21.
+  const closingTrades = filtered.filter((t) => t.side === "sell").length;
 
   // Counted off the UNFILTERED list on purpose: this answers "how much did
   // the engine do today", which a side or mode filter would quietly
@@ -248,7 +252,10 @@ function Trades() {
                       <span className="num text-xs text-muted-foreground">
                         {Number(t.qty)} @ {price(Number(t.price))}
                       </span>
-                      <PnL value={Number(t.pnl)} zeroDash className="text-xs" />
+                      {/* Dash only an opening buy's placeholder 0, not a
+                          sell that genuinely closed at exact breakeven --
+                          see zeroDash's own doc comment. Found 2026-09-21. */}
+                      <PnL value={Number(t.pnl)} zeroDash={t.side === "buy"} className="text-xs" />
                     </div>
                     <span className="text-[10px] uppercase text-muted-foreground">
                       {t.mode.replace("_", "-")}
@@ -312,7 +319,7 @@ function Trades() {
                       {inr(Number(t.qty) * Number(t.price))}
                     </TableCell>
                     <TableCell className="px-5 py-3 text-right">
-                      <PnL value={Number(t.pnl)} zeroDash />
+                      <PnL value={Number(t.pnl)} zeroDash={t.side === "buy"} />
                     </TableCell>
                     <TableCell className="px-5 py-3 text-xs uppercase text-muted-foreground">
                       {t.mode.replace("_", "-")}
@@ -389,7 +396,7 @@ function Trades() {
                   <span
                     className={`num ${Number(selectedTrade.pnl) >= 0 ? "text-success" : "text-destructive"}`}
                   >
-                    {Number(selectedTrade.pnl) === 0
+                    {selectedTrade.side === "buy"
                       ? "— (opening trade, P/L realizes on exit)"
                       : inr(Number(selectedTrade.pnl), { sign: true })}
                   </span>

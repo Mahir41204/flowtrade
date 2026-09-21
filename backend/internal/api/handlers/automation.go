@@ -18,6 +18,7 @@ import (
 	"flowtrade/internal/notify"
 	"flowtrade/internal/risk"
 	"fmt"
+	"math"
 	"net/http"
 	"sort"
 	"strings"
@@ -1721,7 +1722,10 @@ func (h *AutomationHandler) Sell(c *gin.Context) {
 	})
 	notify.Create(userID, "trade_executed",
 		fmt.Sprintf("Sold %.0f %s @ Rs.%.2f", req.Qty, req.Symbol, marketPrice),
-		fmt.Sprintf("%s -- %s Rs.%.2f", auto.Strategy.Name, sellPnlPhrase(pnl), pnl), "")
+		// sellPnlPhrase's own "a loss of"/"a profit of" already carries the
+		// sign -- pnl itself must be its magnitude here, or a loss reads as
+		// the double negative "a loss of Rs.-500.00". Found 2026-09-21.
+		fmt.Sprintf("%s -- %s Rs.%.2f", auto.Strategy.Name, sellPnlPhrase(pnl), math.Abs(pnl)), "")
 
 	c.JSON(http.StatusCreated, gin.H{
 		"order": order, "trade": trade, "portfolio": fill.Portfolio, "realized_pnl": pnl,
