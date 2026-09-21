@@ -36,7 +36,14 @@ func (h *WatchlistHandler) GetAll(c *gin.Context) {
 	out := make([]enriched, len(items))
 	for i, it := range items {
 		e := enriched{WatchlistItem: it}
+		// A "-FUT" symbol lives in FUTSymbolMap, never SymbolMap (see
+		// marketdata.FUTUnderlyings' own doc comment on why the two are kept
+		// deliberately separate) -- check both so a futures watchlist entry
+		// gets its name/sector instead of silently rendering blank.
 		if sym, ok := marketdata.SymbolMap[it.Symbol]; ok {
+			e.Name = sym.Name
+			e.Sector = sym.Sector
+		} else if sym, ok := marketdata.FUTSymbolMap[it.Symbol]; ok {
 			e.Name = sym.Name
 			e.Sector = sym.Sector
 		}
@@ -60,7 +67,13 @@ func (h *WatchlistHandler) Add(c *gin.Context) {
 	}
 
 	symbol := strings.ToUpper(strings.TrimSpace(req.Symbol))
-	if _, ok := marketdata.SymbolMap[symbol]; !ok {
+	// Same acceptance rule as every other symbol-accepting endpoint (see
+	// validSymbols in market.go): a "-FUT" ticker is only valid once the
+	// caller can actually see futures (admin, or the feature flag is on) --
+	// this used to check SymbolMap alone, which never contains "-FUT"
+	// tickers by design, so a futures symbol was rejected outright and never
+	// reached the "Add a symbol" list on the frontend either.
+	if valid, _ := validSymbols([]string{symbol}, futuresVisibleTo(c)); len(valid) == 0 {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "unknown symbol"})
 		return
 	}

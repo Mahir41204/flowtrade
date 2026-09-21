@@ -5,6 +5,8 @@ import (
 	"testing"
 
 	"flowtrade/test/testutil"
+
+	"github.com/google/uuid"
 )
 
 func TestWatchlistAddListRemove(t *testing.T) {
@@ -56,6 +58,42 @@ func TestWatchlistAddListRemove(t *testing.T) {
 	testutil.DoJSON(t, r, http.MethodGet, "/api/watchlist", nil, token, &listAfter)
 	if len(listAfter) != 0 {
 		t.Errorf("expected an empty watchlist after removal, got %d items", len(listAfter))
+	}
+}
+
+// TestWatchlistAcceptsFuturesSymbolForAdmin is the regression for a real bug:
+// Add used to check the symbol against marketdata.SymbolMap alone, which
+// never contains a "-FUT" ticker by design (see FUTUnderlyings' own doc
+// comment) -- so a futures symbol was rejected outright and never reached
+// the frontend's "Add a symbol" list either. An admin always passes the
+// visibility gate (see futuresVisibleTo), so this doesn't depend on the
+// phase2.single_stock_futures flag's current state.
+func TestWatchlistAcceptsFuturesSymbolForAdmin(t *testing.T) {
+	testutil.RequireDB(t)
+	r := testutil.NewRouter()
+	token, _ := adminTokenFor(t, r, "watchlist-futures-"+uuid.NewString()[:8]+"@example.com")
+
+	var added struct {
+		Symbol string `json:"symbol"`
+	}
+	w := testutil.DoJSON(t, r, http.MethodPost, "/api/watchlist", map[string]string{
+		"symbol": "reliance-fut", // lowercase on purpose -- handler should normalize
+	}, token, &added)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("add RELIANCE-FUT as admin: status = %d, want 201, body: %s", w.Code, w.Body.String())
+	}
+	if added.Symbol != "RELIANCE-FUT" {
+		t.Errorf("stored symbol = %q, want normalized \"RELIANCE-FUT\"", added.Symbol)
+	}
+
+	var list []struct {
+		Symbol string `json:"symbol"`
+		Name   string `json:"name"`
+		Sector string `json:"sector"`
+	}
+	testutil.DoJSON(t, r, http.MethodGet, "/api/watchlist", nil, token, &list)
+	if len(list) != 1 || list[0].Name == "" || list[0].Sector == "" {
+		t.Errorf("expected the futures entry enriched with name/sector from FUTSymbolMap, got: %+v", list)
 	}
 }
 

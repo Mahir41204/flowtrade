@@ -3,8 +3,9 @@ import { useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { watchlistApi, marketApi, positionsApi } from "@/lib/api/resources";
 import { ApiError } from "@/lib/api/http";
-import { useAuthUser } from "@/lib/use-auth";
+import { useAuthUser, useFeatureFlag } from "@/lib/use-auth";
 import { useMarketOpen } from "@/lib/use-market-status";
+import { FLAG_SINGLE_STOCK_FUTURES } from "@/lib/feature-flags";
 import { PageBody, PageHeader, Section, Empty } from "@/components/rf/primitives";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
@@ -80,20 +81,32 @@ function Watchlist() {
     enabled: !!user,
     staleTime: 60 * 60_000,
   });
+  // Single-stock futures are watchlistable too (they're a real, separately
+  // tradeable series -- see marketdata.FUTUnderlyings) but live in their own
+  // catalog endpoint, gated the same way the deploy page already gates them:
+  // admins always see it, everyone else once the flag is on.
+  const canUseFutures = useFeatureFlag(FLAG_SINGLE_STOCK_FUTURES);
+  const { data: futuresSymbols } = useQuery({
+    queryKey: ["market-futures-symbols"],
+    queryFn: () => marketApi.futuresSymbols(),
+    enabled: !!user && canUseFutures,
+    staleTime: 60 * 60_000,
+  });
 
-  // The full 50-stock browsable list, minus whatever's already tracked --
-  // shown in full (scrollable) so a user can browse rather than needing to
-  // already know a ticker to type. Search narrows it, it doesn't gate it.
+  // The full browsable list, minus whatever's already tracked -- shown in
+  // full (scrollable) so a user can browse rather than needing to already
+  // know a ticker to type. Search narrows it, it doesn't gate it.
   const results = useMemo(() => {
     if (!allSymbols) return [];
     const already = new Set(symbols);
     const q = search.trim().toLowerCase();
-    return allSymbols.filter(
+    const combined = futuresSymbols ? [...allSymbols, ...futuresSymbols] : allSymbols;
+    return combined.filter(
       (s) =>
         !already.has(s.ticker) &&
         (!q || s.ticker.toLowerCase().includes(q) || s.name.toLowerCase().includes(q)),
     );
-  }, [search, symbols, allSymbols]);
+  }, [search, symbols, allSymbols, futuresSymbols]);
 
   async function add(symbol: string) {
     setAdding(symbol);
@@ -287,7 +300,9 @@ function Watchlist() {
             <Section
               title="Add a symbol"
               subtitle={
-                allSymbols ? `Browse all ${allSymbols.length} tracked NSE symbols` : undefined
+                allSymbols
+                  ? `Browse all ${allSymbols.length + (futuresSymbols?.length ?? 0)} tracked NSE symbols${futuresSymbols?.length ? " (incl. futures)" : ""}`
+                  : undefined
               }
             >
               <div className="p-4">
