@@ -42,7 +42,15 @@ func (h *AdminHandler) GetDashboard(c *gin.Context) {
 	var totalTrades int64
 
 	database.DB.Model(&models.Profile{}).Count(&totalUsers)
-	database.DB.Model(&models.Automation{}).Where("status = ?", "running").Count(&activeAutomations)
+	// "Active" means still evaluated by the engine -- running OR suspended
+	// (see models.Automation.IsEvaluated's own doc comment: a suspended
+	// automation is halted from new entries but still ticked so it can
+	// exit). Counting "running" alone understated this whenever any
+	// automation was Risk-Engine-suspended, which is exactly the state an
+	// admin dashboard should not be blind to. Found 2026-09-21.
+	database.DB.Model(&models.Automation{}).
+		Where("status IN ?", []string{models.AutomationRunning, models.AutomationSuspended}).
+		Count(&activeAutomations)
 	database.DB.Model(&models.Trade{}).Count(&totalTrades)
 
 	c.JSON(http.StatusOK, gin.H{
@@ -199,7 +207,14 @@ func (h *AdminHandler) GetStrategyPnL(c *gin.Context) {
 		for _, a := range autos {
 			userSet[a.UserID] = true
 			totalCapital += a.Capital
-			if a.Status == models.AutomationRunning {
+			// "Active" (still evaluated by the engine) is running OR
+			// suspended -- see models.Automation.IsEvaluated's own doc
+			// comment. Counting "running" alone understated how many of a
+			// strategy's deployments were actually live whenever any were
+			// Risk-Engine-suspended (still ticking, exit-only). Found
+			// 2026-09-21; NumRunning kept as the JSON field name (frontend
+			// already reads it), but the value now matches IsEvaluated.
+			if a.IsEvaluated() {
 				numRunning++
 			}
 			realized += realizedByAutomation[a.ID]

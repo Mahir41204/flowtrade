@@ -493,7 +493,11 @@ export function CustomersTab({
 
             <div className="rounded-xl border border-border bg-card">
               <p className="border-b border-border p-4 text-sm font-medium">
-                Risk events ({(customerRiskEvents ?? []).length})
+                {/* GetRiskEvents caps a scoped (one-user) request at 100 rows
+                    -- "Recent" matches the sibling "Recent trades" header
+                    above instead of reading as this user's true lifetime
+                    count. Found 2026-09-21. */}
+                Recent risk events ({(customerRiskEvents ?? []).length})
               </p>
               {(customerRiskEvents ?? []).length > 0 ? (
                 <ul className="max-h-64 divide-y divide-border overflow-y-auto">

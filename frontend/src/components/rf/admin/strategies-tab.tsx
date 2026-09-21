@@ -46,7 +46,12 @@ export function StrategiesTab({
               <th className="p-4 text-left">Strategy</th>
               <th className="p-4 text-right">Users</th>
               <th className="p-4 text-right">Automations</th>
-              <th className="p-4 text-right">Running</th>
+              {/* Backend counts running + suspended (see
+                  models.Automation.IsEvaluated) -- "Active" rather than
+                  "Running" so the header doesn't undersell a
+                  Risk-Engine-suspended automation as not counted here.
+                  Found 2026-09-21. */}
+              <th className="p-4 text-right">Active</th>
               <th className="p-4 text-right">Capital allocated</th>
               <th className="p-4 text-right">Deployed</th>
               <th className="p-4 text-right">Realized P/L</th>

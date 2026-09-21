@@ -51,6 +51,17 @@ function Admin() {
     queryFn: () => adminApi.automations(),
     enabled: isAdmin,
   });
+  // GetDashboard's own COUNT() query, not a client-side count over
+  // `automations` above -- that list is capped at 100 rows ordered by
+  // started_at desc, so once the platform has more than 100 automations
+  // the "Active automations" tile would silently undercount (and older,
+  // long-running automations are exactly the ones most likely to fall off
+  // that cap). Found 2026-09-21.
+  const { data: dashboard } = useQuery({
+    queryKey: ["adm-dashboard"],
+    queryFn: () => adminApi.dashboard(),
+    enabled: isAdmin,
+  });
   const { data: trades } = useQuery({
     queryKey: ["adm-trades"],
     queryFn: () => adminApi.trades(),
@@ -152,12 +163,17 @@ function Admin() {
       <main className="mx-auto max-w-7xl space-y-6 px-6 py-8">
         <div className="grid gap-4 md:grid-cols-4">
           {[
-            {
-              k: "Active automations",
-              v: (automations ?? []).filter((a) => a.status === "running").length,
-            },
+            // Backend's own full-table COUNT (running + suspended -- see
+            // models.Automation.IsEvaluated), not a client-side filter over
+            // a capped, recency-ordered page. See the `dashboard` query's
+            // own comment above.
+            { k: "Active automations", v: dashboard?.automations ?? 0 },
             { k: "Total trades (recent)", v: trades?.length ?? 0 },
-            { k: "Broker connections", v: brokers?.length ?? 0 },
+            // Undisclosed cap fixed to match its siblings: GetBrokerConnections
+            // caps an unscoped request at 200 rows, so this can silently
+            // undercount past that -- labeled "(recent)" like the other
+            // capped tiles instead of reading as a true total. Found 2026-09-21.
+            { k: "Broker connections (recent)", v: brokers?.length ?? 0 },
             { k: "Risk events (recent)", v: risk?.length ?? 0 },
           ].map((s) => (
             <div key={s.k} className="rounded-xl border border-border bg-card p-5">
