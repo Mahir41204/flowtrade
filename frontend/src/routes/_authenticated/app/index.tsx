@@ -606,7 +606,13 @@ function Dashboard() {
             loading={todaysTrades.isLoading}
             value={inr(pnlToday, { sign: true })}
             delta={
-              todaysTrades.data?.some((t) => new Date(t.executed_at).toDateString() === todayStr)
+              // dateOnly() (IST-anchored) matches how pnlToday itself is
+              // filtered above -- toDateString() compares in the browser's
+              // local time and formats differently ("Sun Sep 21 2026" vs.
+              // "21 Sep 2026"), so it could never equal todayStr and this
+              // caption said "No fills today" even when pnlToday, right
+              // above it, showed real non-zero P/L. Found 2026-09-21.
+              todaysTrades.data?.some((t) => dateOnly(t.executed_at) === todayStr)
                 ? "Realized, today's fills"
                 : "No fills today"
             }
@@ -615,7 +621,12 @@ function Dashboard() {
           <StatCard
             label="Active strategies"
             loading={automations.isLoading}
-            value={runningAutomations.length}
+            // Scoped to the selected book, like every other stat on this
+            // page (capitalCommitted, totalValue, unrealized) -- this used
+            // to count running automations across BOTH modes regardless of
+            // the Paper/Live toggle, so it never changed when switching
+            // books, unlike its neighbors. Found 2026-09-21.
+            value={runningAutomations.filter((a) => a.mode === mode).length}
             delta={`${trades.data?.length ?? 0} trades recent`}
             deltaTone="muted"
           />
@@ -923,7 +934,10 @@ function Dashboard() {
                   <div className="num text-xs text-muted-foreground">
                     {Number(t.qty)} @ {inr(Number(t.price))}
                   </div>
-                  <PnL value={Number(t.pnl)} zeroDash className="text-xs" />
+                  {/* Dash only an opening buy's placeholder 0, not a sell
+                      that genuinely closed at exact breakeven -- see
+                      zeroDash's own doc comment. Found 2026-09-21. */}
+                  <PnL value={Number(t.pnl)} zeroDash={t.side === "buy"} className="text-xs" />
                   <div className="hidden md:block">
                     <LivePriceSpark symbol={t.symbol} height={30} points={20} />
                   </div>
