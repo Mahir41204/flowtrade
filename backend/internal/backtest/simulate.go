@@ -340,7 +340,14 @@ func summarize(start, end time.Time, startingEquity float64, equity []float64, t
 			wins++
 		}
 	}
-	r.TotalTrades = len(trades)
+	// TotalTrades counts completed round trips (closing sells) -- the same
+	// set WinRatePct and AvgHoldDays are computed over. It used to be
+	// len(trades), every individual fill (opening buys AND closing sells),
+	// so it could read e.g. "Trades: 16" next to "Win rate: 62.5%" for what
+	// was actually 8 round trips with 5 winners -- two numbers in the same
+	// table row describing different, mismatched trade sets. Found
+	// 2026-09-21.
+	r.TotalTrades = closed
 	if closed > 0 {
 		r.WinRatePct = float64(wins) / float64(closed) * 100
 		r.AvgHoldDays = float64(holdDaysSum) / float64(closed)

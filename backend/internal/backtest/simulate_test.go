@@ -67,8 +67,11 @@ func TestSimulateOpensAndTracksAPosition(t *testing.T) {
 
 	result := simulate(strat, nil, nil, fullCandles, days, 0, 3, 10000, tradingDaysPerYear, nil)
 
-	if result.TotalTrades != 1 {
-		t.Fatalf("TotalTrades = %d, want 1 (a single opening buy)", result.TotalTrades)
+	// TotalTrades counts completed round trips (closing sells), not raw
+	// fills -- see summarize()'s own comment. This position is never closed,
+	// so it contributes 0.
+	if result.TotalTrades != 0 {
+		t.Fatalf("TotalTrades = %d, want 0 (a single opening buy, never closed)", result.TotalTrades)
 	}
 	// A 100%-of-capital target plus a 0.1% transaction cost can't be fully
 	// afforded at face value -- simulate() must scale down to what cash
@@ -104,9 +107,10 @@ func TestSimulateSellsBeforeBuysInTheSameTick(t *testing.T) {
 
 	result := simulate(strat, nil, nil, fullCandles, days, 0, 2, 10000, tradingDaysPerYear, nil)
 
-	// Two trades on day 0 (the opening buy) + two on day 1 (sell A, buy B).
-	if result.TotalTrades != 3 {
-		t.Fatalf("TotalTrades = %d, want 3 (open A, close A, open B)", result.TotalTrades)
+	// Three fills happen (open A, close A, open B), but TotalTrades counts
+	// completed round trips only -- just the one closing sell (close A).
+	if result.TotalTrades != 1 {
+		t.Fatalf("TotalTrades = %d, want 1 (one closing sell: close A)", result.TotalTrades)
 	}
 	// B's buy must have used the cash A's sale freed up THAT SAME TICK --
 	// ending equity should be close to what was there before the switch
@@ -130,8 +134,10 @@ func TestSimulateClosesAPositionAndRecordsPnL(t *testing.T) {
 
 	result := simulate(strat, nil, nil, fullCandles, days, 0, 2, 10000, tradingDaysPerYear, nil)
 
-	if result.TotalTrades != 2 {
-		t.Fatalf("TotalTrades = %d, want 2 (open, close)", result.TotalTrades)
+	// Two fills happen (open, close), but TotalTrades counts completed round
+	// trips only -- just the one closing sell.
+	if result.TotalTrades != 1 {
+		t.Fatalf("TotalTrades = %d, want 1 (one closing sell)", result.TotalTrades)
 	}
 	if result.WinRatePct != 100 {
 		t.Errorf("WinRatePct = %v, want 100 -- the position was closed at a higher price than it was opened", result.WinRatePct)
@@ -239,8 +245,11 @@ func TestSummarizeComputesWinRateAndTotalTrades(t *testing.T) {
 
 	r := summarize(start, end, 10000, equity, trades, tradingDaysPerYear)
 
-	if r.TotalTrades != 4 {
-		t.Errorf("TotalTrades = %d, want 4", r.TotalTrades)
+	// TotalTrades counts completed round trips (the 2 closing sells), the
+	// same set WinRatePct and AvgHoldDays are computed over -- not all 4
+	// fills (2 opening buys + 2 closing sells).
+	if r.TotalTrades != 2 {
+		t.Errorf("TotalTrades = %d, want 2 (the 2 closing sells, not all 4 fills)", r.TotalTrades)
 	}
 	// 2 sells (the only trades WinRate/AvgHoldDays count), 1 win.
 	if !almostEqual(r.WinRatePct, 50) {
