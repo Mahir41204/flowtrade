@@ -187,7 +187,17 @@ func buildContinuousFromStore(nseSymbol string, lookbackBars int, rule RollRule)
 		return nil, nil
 	}
 
-	// Group rows by session date.
+	// Group rows by session date. Every row of the same session shares the
+	// EXACT same TS (storeRawFORows stamps them all from one istDay(date)
+	// call for that fetch), so the key needs no further truncation -- an
+	// earlier version did `.Truncate(24 * time.Hour)` here, which (combined
+	// with BuildContinuous's own istDay(v.date) on the way out) silently
+	// shifted every stored candle two calendar days earlier than its real
+	// session: istDay() stores "IST midnight" as an 18:30-UTC-the-day-before
+	// value, so truncating that to a UTC day floor and then re-deriving IST
+	// midnight from it lands on the PREVIOUS day, not the original one.
+	// Found 2026-09-22 -- every futures bar had been mislabeled since this
+	// feature shipped, silently eating into the freshness gate's buffer.
 	type sess struct {
 		date time.Time
 		rows []models.FutureContractBar
@@ -195,7 +205,7 @@ func buildContinuousFromStore(nseSymbol string, lookbackBars int, rule RollRule)
 	order := make([]time.Time, 0)
 	bySess := make(map[time.Time]*sess)
 	for _, r := range raw {
-		key := r.TS.UTC().Truncate(24 * time.Hour)
+		key := r.TS.UTC()
 		s, ok := bySess[key]
 		if !ok {
 			s = &sess{date: key}
@@ -205,6 +215,30 @@ func buildContinuousFromStore(nseSymbol string, lookbackBars int, rule RollRule)
 		s.rows = append(s.rows, r)
 	}
 	sort.Slice(order, func(i, j int) bool { return order[i].Before(order[j]) })
+
+	// A stock that cycled off NSE's F&O-eligible list and back on leaves a
+	// multi-year hole in its bhavcopy history with no trading days in
+	// between -- there is no valid overlap day to back-adjust across a gap
+	// like that, so splicing the two sides together produces one
+	// nonsensical "session-to-session" return spanning years, not a day.
+	// That single point dwarfs every real return in a volatility calc: found
+	// 2026-09-22 via ADANIPOWER-FUT (a 2020->2026 gap producing a raw ~330%
+	// "one-day" jump) and confirmed on two more symbols, all resuming on the
+	// same date -- a real NSE F&O eligibility-list revision, not a data bug
+	// on this app's side. maxSessionGapDays is generous enough to span any
+	// real NSE holiday cluster (the longest is a handful of days) while
+	// being far short of an eligibility gap (the observed gaps were
+	// 3.6-6.8 YEARS): only the most recent contiguous run is kept, so a
+	// reinstated stock earns a fresh, honest volatility history instead of
+	// inheriting a comparison against trading that happened years earlier.
+	const maxSessionGapDays = 15
+	cut := 0
+	for i := 1; i < len(order); i++ {
+		if order[i].Sub(order[i-1]) > maxSessionGapDays*24*time.Hour {
+			cut = i
+		}
+	}
+	order = order[cut:]
 
 	days := make([]ContinuousDay, 0, len(order))
 	for _, key := range order {
