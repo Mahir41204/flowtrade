@@ -1,7 +1,8 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import { portfoliosApi, positionsApi, ordersApi, marketApi } from "@/lib/api/resources";
-import { useAuthUser } from "@/lib/use-auth";
+import { useAuthUser, useFeatureFlag } from "@/lib/use-auth";
+import { FLAG_SINGLE_STOCK_FUTURES } from "@/lib/feature-flags";
 import { useMarketOpen } from "@/lib/use-market-status";
 import { PageBody, PageHeader, Section, Empty } from "@/components/rf/primitives";
 import { Side, PnL } from "@/components/rf/badges";
@@ -47,6 +48,19 @@ function PaperTrading() {
     enabled: !!user,
     staleTime: 60 * 60_000,
   });
+  // A held futures position's name/sector never resolved against the
+  // equity-only symbolMeta list above. Same gate as the deploy page/
+  // watchlist/manual trade.
+  const canUseFutures = useFeatureFlag(FLAG_SINGLE_STOCK_FUTURES);
+  const { data: futuresSymbolMeta } = useQuery({
+    queryKey: ["market-futures-symbols"],
+    queryFn: () => marketApi.futuresSymbols(),
+    enabled: !!user && canUseFutures,
+    staleTime: 60 * 60_000,
+  });
+  const allSymbolMeta = futuresSymbolMeta
+    ? [...(symbolMeta ?? []), ...futuresSymbolMeta]
+    : symbolMeta;
 
   function ltpFor(symbol: string, fallback: number): number {
     return quoteMap?.[symbol]?.price ?? fallback;
@@ -121,7 +135,7 @@ function PaperTrading() {
                 const value = Number(p.qty) * ltp;
                 const pl = value - Number(p.qty) * Number(p.avg_cost);
                 const plPct = ((ltp - Number(p.avg_cost)) / Number(p.avg_cost)) * 100;
-                const meta = symbolMeta?.find((s) => s.ticker === p.symbol);
+                const meta = allSymbolMeta?.find((s) => s.ticker === p.symbol);
                 return (
                   <div key={p.id} className="p-4">
                     <div className="flex items-start justify-between gap-2">
@@ -180,7 +194,7 @@ function PaperTrading() {
                     const value = Number(p.qty) * ltp;
                     const pl = value - Number(p.qty) * Number(p.avg_cost);
                     const plPct = ((ltp - Number(p.avg_cost)) / Number(p.avg_cost)) * 100;
-                    const meta = symbolMeta?.find((s) => s.ticker === p.symbol);
+                    const meta = allSymbolMeta?.find((s) => s.ticker === p.symbol);
                     return (
                       <tr key={p.id}>
                         <td className="px-5 py-3">

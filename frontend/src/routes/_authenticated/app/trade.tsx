@@ -4,7 +4,8 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { tradesApi, brokersApi, marketApi, ordersApi } from "@/lib/api/resources";
 import type { Order } from "@/lib/api/types";
 import { ApiError } from "@/lib/api/http";
-import { useAuthUser, useIsAdmin } from "@/lib/use-auth";
+import { useAuthUser, useIsAdmin, useFeatureFlag } from "@/lib/use-auth";
+import { FLAG_SINGLE_STOCK_FUTURES } from "@/lib/feature-flags";
 import { useMarketOpen } from "@/lib/use-market-status";
 import { PageBody, PageHeader, Section } from "@/components/rf/primitives";
 import { Side } from "@/components/rf/badges";
@@ -227,8 +228,25 @@ function ManualTrade() {
     enabled: !!user,
     staleTime: 60 * 60_000,
   });
-  const allSymbols = apiSymbols ?? [];
+  // Single-stock futures are manually tradeable too -- risk.ValidateManual
+  // already enforces whole-lot quantities for them (see lotSizeForManual on
+  // the backend), this page just never offered them as a symbol to pick.
+  // Gated the same way the deploy page and watchlist already gate them.
+  const canUseFutures = useFeatureFlag(FLAG_SINGLE_STOCK_FUTURES);
+  const { data: futuresSymbols } = useQuery({
+    queryKey: ["market-futures-symbols"],
+    queryFn: () => marketApi.futuresSymbols(),
+    enabled: !!user && canUseFutures,
+    staleTime: 60 * 60_000,
+  });
+  const allSymbols = futuresSymbols ? [...(apiSymbols ?? []), ...futuresSymbols] : (apiSymbols ?? []);
   const symbolName = allSymbols.find((s) => s.ticker === symbol)?.name;
+  // Lot size for whatever's currently selected -- 1 for cash equity (the
+  // FuturesSymbolMeta list simply won't have an entry for it), the real
+  // board lot for a futures ticker. Drives the Quantity input's step/min so
+  // the UI naturally guides a whole-lot order instead of only rejecting one
+  // after the fact.
+  const selectedLotSize = futuresSymbols?.find((s) => s.ticker === symbol)?.lot_size ?? 1;
 
   const results = allSymbols.filter((s) => {
     const q = search.trim().toLowerCase();
@@ -563,17 +581,21 @@ function ManualTrade() {
                   ))}
                 </div>
                 <div>
-                  <label className="text-xs text-muted-foreground">Quantity</label>
+                  <label className="text-xs text-muted-foreground">
+                    {selectedLotSize > 1 ? `Quantity (lot size ${selectedLotSize})` : "Quantity"}
+                  </label>
                   <Input
                     type="number"
-                    min={1}
-                    step={1}
+                    min={selectedLotSize}
+                    step={selectedLotSize}
                     value={qtyText}
                     onChange={(e) => setQtyText(e.target.value)}
                     className="mt-1"
                   />
                   <p className="mt-1 text-[11px] text-muted-foreground">
-                    Whole shares only — NSE cash equity has no fractional quantity.
+                    {selectedLotSize > 1
+                      ? `Whole lots only — must be a multiple of ${selectedLotSize} units (${(qty / selectedLotSize).toFixed(2)} lot${qty === selectedLotSize ? "" : "s"} at the current quantity).`
+                      : "Whole shares only — NSE cash equity has no fractional quantity."}
                   </p>
                 </div>
                 {type === "limit" && (

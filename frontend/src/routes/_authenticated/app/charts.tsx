@@ -3,7 +3,8 @@ import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { marketApi } from "@/lib/api/resources";
 import { ApiError } from "@/lib/api/http";
-import { useAuthUser } from "@/lib/use-auth";
+import { useAuthUser, useFeatureFlag } from "@/lib/use-auth";
+import { FLAG_SINGLE_STOCK_FUTURES } from "@/lib/feature-flags";
 import { PageBody, PageHeader, Section } from "@/components/rf/primitives";
 import { Input } from "@/components/ui/input";
 import { TradingChart } from "@/components/rf/trading-chart";
@@ -49,7 +50,18 @@ function Charts() {
     enabled: !!user,
     staleTime: 60 * 60_000,
   });
-  const allSymbols = apiSymbols ?? [];
+  // Single-stock futures are a real, chartable series (see
+  // marketdata.FUTUnderlyings) but live in their own catalog endpoint --
+  // gated the same way the deploy page and watchlist already gate them:
+  // admins always see it, everyone else once the flag is on.
+  const canUseFutures = useFeatureFlag(FLAG_SINGLE_STOCK_FUTURES);
+  const { data: futuresSymbols } = useQuery({
+    queryKey: ["market-futures-symbols"],
+    queryFn: () => marketApi.futuresSymbols(),
+    enabled: !!user && canUseFutures,
+    staleTime: 60 * 60_000,
+  });
+  const allSymbols = futuresSymbols ? [...(apiSymbols ?? []), ...futuresSymbols] : (apiSymbols ?? []);
   const symbolName = allSymbols.find((s) => s.ticker === symbol)?.name;
   const results = allSymbols.filter((s) => {
     const q = search.trim().toLowerCase();

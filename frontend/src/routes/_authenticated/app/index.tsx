@@ -13,7 +13,8 @@ import {
   authApi,
 } from "@/lib/api/resources";
 import { ApiError } from "@/lib/api/http";
-import { useAuthUser } from "@/lib/use-auth";
+import { useAuthUser, useFeatureFlag } from "@/lib/use-auth";
+import { FLAG_SINGLE_STOCK_FUTURES } from "@/lib/feature-flags";
 import { useMarketOpen } from "@/lib/use-market-status";
 import { PageHeader, PageBody, StatCard, Section, Empty } from "@/components/rf/primitives";
 import { Side, PnL } from "@/components/rf/badges";
@@ -289,6 +290,19 @@ function Dashboard() {
     enabled: !!user,
     staleTime: 60 * 60_000, // static metadata, no need to refetch often
   });
+  // A held futures position's sector never resolved against the equity-only
+  // symbolMeta list above, so it fell through to "Other" regardless of its
+  // real sector. Same gate as the deploy page/watchlist/manual trade.
+  const canUseFutures = useFeatureFlag(FLAG_SINGLE_STOCK_FUTURES);
+  const futuresSymbolMeta = useQuery({
+    queryKey: ["market-futures-symbols"],
+    queryFn: () => marketApi.futuresSymbols(),
+    enabled: !!user && canUseFutures,
+    staleTime: 60 * 60_000,
+  });
+  const allSymbolMeta = futuresSymbolMeta.data
+    ? [...(symbolMeta.data ?? []), ...futuresSymbolMeta.data]
+    : symbolMeta.data;
   // Not needed for "live" -- portfoliosApi.live() already returns each
   // position's LTP straight from the broker, no separate quote call needed.
   const positionSymbols = [...new Set((positions.data ?? []).map((p) => p.symbol))];
@@ -389,7 +403,7 @@ function Dashboard() {
 
   // allocation by sector, using the same live prices as totalValue above
   const positionsBySector = bookPositions.reduce<Record<string, number>>((acc, p) => {
-    const sector = symbolMeta.data?.find((s) => s.ticker === p.symbol)?.sector ?? "Other";
+    const sector = allSymbolMeta?.find((s) => s.ticker === p.symbol)?.sector ?? "Other";
     acc[sector] = (acc[sector] ?? 0) + p.qty * livePriceFor(p.symbol, p.avgCost);
     return acc;
   }, {});
