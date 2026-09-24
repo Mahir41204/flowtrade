@@ -817,7 +817,7 @@ export interface FlattenResult {
   }>;
 }
 
-/** A quote from GET /api/market/quote(s) -- `source` tells you honestly whether this is real or synthetic. */
+/** A quote from GET /api/market/quote(s) -- `source` tells you honestly whether this is real-time, real-but-EOD-only (single-stock futures), or synthetic. */
 export interface LiveQuote {
   symbol: string;
   price: number;
@@ -829,7 +829,7 @@ export interface LiveQuote {
   previous_close: number;
   volume: number;
   timestamp: string;
-  source: "live" | "synthetic";
+  source: "live" | "eod" | "synthetic";
 }
 
 export interface LiveCandle {

@@ -97,12 +97,66 @@ func (h *MarketHandler) GetFuturesSymbols(c *gin.Context) {
 	c.JSON(http.StatusOK, out)
 }
 
+// futuresQuoteFromStore builds a Quote for a catalogued "-FUT" ticker from its
+// own continuous series in market_bars -- the same real data
+// engine.futuresPriceOf trades against and GetCandles already charts.
+// livemarket.Svc has no path to this at all: its live provider doesn't quote
+// NSE F&O, and synthesizeQuote's fallback seeds a random walk from
+// marketdata.SymbolMap, which deliberately excludes every "-FUT" key (see
+// CLAUDE.md's "Reference series are inputs, never holdings" / futures
+// exclusion rule) -- so every futures quote came back all-zero,
+// "source":"synthetic", regardless of how much real data was on file. Found
+// 2026-09-24 via a paper-trading futures position stuck at ₹0 value.
+//
+// Futures data is EOD-only by design (NSE bhavcopy publishes once a day, see
+// marketfeed.SyncFuturesDay) so this reports "eod" rather than "live" --
+// real, but not intraday-fresh, and the frontend labels it accordingly.
+func futuresQuoteFromStore(ticker string) (livemarket.Quote, bool) {
+	bars, err := marketfeed.LoadBars(ticker, "1day", 2)
+	if err != nil || len(bars) == 0 {
+		return livemarket.Quote{}, false
+	}
+	latest := bars[len(bars)-1]
+	prevClose := latest.Close
+	if len(bars) > 1 {
+		prevClose = bars[0].Close
+	}
+	change := latest.Close - prevClose
+	changePct := 0.0
+	if prevClose > 0 {
+		changePct = change / prevClose * 100
+	}
+	return livemarket.Quote{
+		Symbol:        ticker,
+		Price:         latest.Close,
+		Change:        change,
+		ChangePercent: changePct,
+		Open:          latest.Open,
+		High:          latest.High,
+		Low:           latest.Low,
+		PreviousClose: prevClose,
+		Volume:        latest.Volume,
+		Timestamp:     latest.TS,
+		Source:        "eod",
+	}, true
+}
+
 // GetQuote handles GET /api/market/quote?symbol=RELIANCE
 func (h *MarketHandler) GetQuote(c *gin.Context) {
 	symbol := c.Query("symbol")
 	valid, invalid := validSymbols([]string{symbol}, futuresVisibleTo(c))
 	if len(valid) == 0 {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "unknown symbol", "symbol": invalid})
+		return
+	}
+
+	// Futures never reach livemarket.Svc -- see futuresQuoteFromStore.
+	if marketdata.IsFuturesSymbol(valid[0]) {
+		if quote, ok := futuresQuoteFromStore(valid[0]); ok {
+			c.JSON(http.StatusOK, quote)
+			return
+		}
+		c.JSON(http.StatusOK, livemarket.Quote{Symbol: valid[0], Source: "synthetic"})
 		return
 	}
 
@@ -132,22 +186,42 @@ func (h *MarketHandler) GetQuotes(c *gin.Context) {
 		valid = valid[:30]
 	}
 
-	// Same FeedSymbol resolution as GetQuote above, batched: ask upstream by
-	// real ticker, key the response back by the symbol each caller asked for.
-	feedSymbols := make([]string, len(valid))
-	for i, s := range valid {
-		feedSymbols[i] = marketdata.ResolveFeedSymbol(s)
-	}
-	fetched, err := livemarket.Svc.Quotes(c.Request.Context(), feedSymbols)
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to fetch quotes"})
-		return
-	}
+	// Futures are priced from their own stored series, never livemarket.Svc
+	// (see futuresQuoteFromStore); everything else batches through the feed
+	// as before. Splitting here keeps one bad/missing futures symbol from
+	// affecting the Svc.Quotes batch call for the rest.
+	var equitySymbols []string
 	quotes := make(map[string]livemarket.Quote, len(valid))
-	for i, s := range valid {
-		q := fetched[feedSymbols[i]]
-		q.Symbol = s
-		quotes[s] = q
+	for _, s := range valid {
+		if !marketdata.IsFuturesSymbol(s) {
+			equitySymbols = append(equitySymbols, s)
+			continue
+		}
+		if quote, ok := futuresQuoteFromStore(s); ok {
+			quotes[s] = quote
+		} else {
+			quotes[s] = livemarket.Quote{Symbol: s, Source: "synthetic"}
+		}
+	}
+
+	if len(equitySymbols) > 0 {
+		// Same FeedSymbol resolution as GetQuote above, batched: ask upstream
+		// by real ticker, key the response back by the symbol each caller
+		// asked for.
+		feedSymbols := make([]string, len(equitySymbols))
+		for i, s := range equitySymbols {
+			feedSymbols[i] = marketdata.ResolveFeedSymbol(s)
+		}
+		fetched, err := livemarket.Svc.Quotes(c.Request.Context(), feedSymbols)
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to fetch quotes"})
+			return
+		}
+		for i, s := range equitySymbols {
+			q := fetched[feedSymbols[i]]
+			q.Symbol = s
+			quotes[s] = q
+		}
 	}
 	c.JSON(http.StatusOK, quotes)
 }

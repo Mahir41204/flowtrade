@@ -471,11 +471,17 @@ function ManualTrade() {
                       "flex items-center gap-1.5 rounded-full px-3 py-1 text-xs",
                       quote?.source === "live"
                         ? "bg-success/10 text-success"
-                        : "bg-muted text-muted-foreground",
+                        : quote?.source === "eod"
+                          ? "bg-amber-500/10 text-amber-600"
+                          : "bg-muted text-muted-foreground",
                     )}
                   >
                     <Radio className="h-3 w-3" />
-                    {quote?.source === "live" ? "Live · NSE" : "Simulated"}
+                    {quote?.source === "live"
+                      ? "Live · NSE"
+                      : quote?.source === "eod"
+                        ? "EOD · NSE"
+                        : "Simulated"}
                   </span>
                 )}
               </div>

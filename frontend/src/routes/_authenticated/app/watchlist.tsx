@@ -257,10 +257,16 @@ function Watchlist() {
                                       "rounded-full px-2 py-0.5",
                                       q.source === "live"
                                         ? "bg-success/10 text-success"
-                                        : "bg-muted text-muted-foreground",
+                                        : q.source === "eod"
+                                          ? "bg-amber-500/10 text-amber-600"
+                                          : "bg-muted text-muted-foreground",
                                     )}
                                   >
-                                    {q.source === "live" ? "Live" : "Simulated"}
+                                    {q.source === "live"
+                                      ? "Live"
+                                      : q.source === "eod"
+                                        ? "EOD"
+                                        : "Simulated"}
                                   </span>
                                 </>
                               )}

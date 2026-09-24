@@ -28,10 +28,13 @@ type Quote struct {
 	PreviousClose float64   `json:"previous_close"`
 	Volume        int64     `json:"volume"`
 	Timestamp     time.Time `json:"timestamp"`
-	// Source is "live" for a real upstream quote or "synthetic" when
-	// served from the fallback engine (no API key, rate-limited, or the
-	// upstream call failed) -- always shown in the API response so the
-	// frontend can label it honestly rather than imply everything is real.
+	// Source is "live" for a real upstream quote, "eod" for a real but
+	// end-of-day-only series (single-stock futures -- see
+	// handlers.futuresQuoteFromStore, NSE bhavcopy is published once daily,
+	// there is no intraday tick to serve), or "synthetic" when served from
+	// the fallback engine (no API key, rate-limited, or the upstream call
+	// failed) -- always shown in the API response so the frontend can label
+	// it honestly rather than imply everything is real or everything is live.
 	Source string `json:"source"`
 }
 

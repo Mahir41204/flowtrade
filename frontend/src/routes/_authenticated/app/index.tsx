@@ -820,10 +820,12 @@ function Dashboard() {
                             "rounded-full px-1.5 py-0.5 text-[10px]",
                             q.source === "live"
                               ? "bg-success/10 text-success"
-                              : "bg-muted text-muted-foreground",
+                              : q.source === "eod"
+                                ? "bg-amber-500/10 text-amber-600"
+                                : "bg-muted text-muted-foreground",
                           )}
                         >
-                          {q.source === "live" ? "Live" : "Sim"}
+                          {q.source === "live" ? "Live" : q.source === "eod" ? "EOD" : "Sim"}
                         </span>
                       )}
                     </div>

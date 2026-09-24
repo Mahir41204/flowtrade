@@ -198,14 +198,7 @@ function PaperTrading() {
                     return (
                       <tr key={p.id}>
                         <td className="px-5 py-3">
-                          <p className="font-medium">
-                            {p.symbol}
-                            {p.instrument_type === "futures" && (
-                              <span className="ml-1.5 rounded bg-amber-500/15 px-1 py-0.5 text-[10px] font-semibold text-amber-600">
-                                FUT
-                              </span>
-                            )}
-                          </p>
+                          <p className="font-medium">{p.symbol}</p>
                           {meta && (
                             <p className="text-xs text-muted-foreground">
                               {meta.name} · {meta.sector}
