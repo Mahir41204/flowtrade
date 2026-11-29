@@ -48,3 +48,35 @@ func TestCreateLiveOrderIntentIsIdempotent(t *testing.T) {
 		t.Fatalf("unresolvedLiveOrder after terminal status = blocked %v, err %v; want unblocked", blocked, err)
 	}
 }
+
+func TestUnresolvedProtectiveStopSubmissionBlocksNewAction(t *testing.T) {
+	db := requireEngineTestDB(t)
+	userID, autoID := uuid.New(), uuid.New()
+	conn := models.BrokerConnection{ID: uuid.New(), UserID: userID, Broker: "test"}
+	if err := db.Create(&conn).Error; err != nil {
+		t.Fatalf("seed broker connection: %v", err)
+	}
+	stop := models.Order{
+		ID: uuid.New(), UserID: userID, AutomationID: &autoID, BrokerConnectionID: &conn.ID,
+		Mode: "live", Symbol: "RELIANCE", Side: "sell", Qty: 3,
+		Purpose: "protective_stop", Status: "protection_submission_unknown",
+		IdempotencyKey: "protective-stop-gate-" + uuid.NewString(),
+	}
+	if err := db.Create(&stop).Error; err != nil {
+		t.Fatalf("seed unresolved protective stop: %v", err)
+	}
+	blocked, err := unresolvedLiveOrder(autoID, "RELIANCE")
+	if err != nil || !blocked {
+		t.Fatalf("unresolvedLiveOrder with unknown stop = (%v, %v), want blocked", blocked, err)
+	}
+
+	if err := db.Model(&stop).Updates(map[string]any{
+		"status": "submitted", "broker_order_id": "BO-STOP-RECONCILED",
+	}).Error; err != nil {
+		t.Fatalf("mark stop submission reconciled: %v", err)
+	}
+	blocked, err = unresolvedLiveOrder(autoID, "RELIANCE")
+	if err != nil || blocked {
+		t.Fatalf("unresolvedLiveOrder with confirmed resting stop = (%v, %v), want allowed", blocked, err)
+	}
+}

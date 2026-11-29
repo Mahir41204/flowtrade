@@ -20,6 +20,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"go.uber.org/zap"
+	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
 
@@ -250,9 +251,15 @@ func placePaper(c *gin.Context, userID uuid.UUID, req PlaceManualTradeRequest, i
 
 	// Every manual order through the Risk Engine, same gates the automated
 	// path clears -- see this file's type doc comment.
+	riskSettings, err := loadRiskSettingsFor(userID)
+	if err != nil {
+		zap.L().Error("manual trade: risk settings unavailable; rejecting order", zap.String("user_id", userID.String()), zap.Error(err))
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "Risk settings are temporarily unavailable; the order was not submitted"})
+		return
+	}
 	decision := risk.ValidateManual(risk.ManualRequest{
 		UserID: userID, Mode: mode,
-		RiskSettings:     loadRiskSettingsFor(userID),
+		RiskSettings:     riskSettings,
 		Portfolio:        portfolio,
 		CurrentPositions: positions,
 		UniverseCandles:  candlesForRiskCheck(req.Symbol, positions),
@@ -407,13 +414,24 @@ func loadPositions(portfolioID uuid.UUID) map[string]models.Position {
 	return out
 }
 
-// loadRiskSettingsFor mirrors engine.loadRiskSettings for the handler layer.
-func loadRiskSettingsFor(userID uuid.UUID) models.RiskSetting {
-	var rs models.RiskSetting
-	if err := database.DB.Where("user_id = ?", userID).First(&rs).Error; err != nil {
-		return risk.DefaultRiskSetting(userID, risk.ProfileBalanced)
+// loadRiskSettingsFor applies defaults only for a user who has no settings
+// row yet. All other read failures propagate so order handlers fail closed.
+func loadRiskSettingsFor(userID uuid.UUID) (models.RiskSetting, error) {
+	return loadRiskSettingsFrom(database.DB, userID)
+}
+
+func loadRiskSettingsFrom(db *gorm.DB, userID uuid.UUID) (models.RiskSetting, error) {
+	if db == nil {
+		return models.RiskSetting{}, fmt.Errorf("database unavailable while loading risk settings")
 	}
-	return rs
+	var rs models.RiskSetting
+	if err := db.Model(&models.RiskSetting{}).Where("user_id = ?", userID).First(&rs).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return risk.DefaultRiskSetting(userID, risk.ProfileBalanced), nil
+		}
+		return models.RiskSetting{}, fmt.Errorf("load risk settings for user %s: %w", userID, err)
+	}
+	return rs, nil
 }
 
 // candlesForRiskCheck loads the daily bars the Risk Engine's exposure and
@@ -554,9 +572,15 @@ func placeViaBroker(c *gin.Context, userID uuid.UUID, req PlaceManualTradeReques
 		return
 	}
 
+	riskSettings, err := loadRiskSettingsFor(userID)
+	if err != nil {
+		zap.L().Error("manual broker order: risk settings unavailable; rejecting order", zap.String("user_id", userID.String()), zap.Error(err))
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "Risk settings are temporarily unavailable; the order was not submitted"})
+		return
+	}
 	decision := risk.ValidateManual(risk.ManualRequest{
 		UserID: userID, Mode: "live",
-		RiskSettings:     loadRiskSettingsFor(userID),
+		RiskSettings:     riskSettings,
 		Portfolio:        livePortfolio,
 		CurrentPositions: livePositions,
 		UniverseCandles:  candlesForRiskCheck(req.Symbol, livePositions),

@@ -670,7 +670,10 @@ func (h *AutomationHandler) UpdateStatus(c *gin.Context) {
 		// liquidation, not the status change itself: pausing/stopping an
 		// automation without touching its positions is not a market action
 		// and stays allowed even with the kill switch on.
-		if blocked, reason := risk.CheckKillSwitch(loadRiskSettingsFor(userID)); blocked {
+		rs, riskErr := loadRiskSettingsFor(userID)
+		if riskErr != nil {
+			closeErr = fmt.Errorf("automation stopped, but positions were left open because risk settings could not be verified: %w", riskErr)
+		} else if blocked, reason := risk.CheckKillSwitch(rs); blocked {
 			closeErr = fmt.Errorf("automation stopped, but positions were left open: %s", reason)
 		} else {
 			closed, closeErr = closeAutomationPositions(c, auto)
@@ -872,7 +875,13 @@ func (h *AutomationHandler) StopSellAll(c *gin.Context) {
 		})
 		return
 	}
-	if blocked, reason := risk.CheckKillSwitch(loadRiskSettingsFor(userID)); blocked {
+	rs, riskErr := loadRiskSettingsFor(userID)
+	if riskErr != nil {
+		zap.L().Error("stop sell all: risk settings unavailable; refusing liquidation", zap.String("user_id", userID.String()), zap.Error(riskErr))
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "Risk settings are temporarily unavailable; no positions were closed"})
+		return
+	}
+	if blocked, reason := risk.CheckKillSwitch(rs); blocked {
 		c.JSON(http.StatusForbidden, gin.H{"error": reason})
 		return
 	}
@@ -1590,7 +1599,13 @@ func (h *AutomationHandler) Sell(c *gin.Context) {
 		return
 	}
 
-	if blocked, reason := risk.CheckKillSwitch(loadRiskSettingsFor(userID)); blocked {
+	rs, riskErr := loadRiskSettingsFor(userID)
+	if riskErr != nil {
+		zap.L().Error("automation sell: risk settings unavailable; rejecting order", zap.String("user_id", userID.String()), zap.Error(riskErr))
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "Risk settings are temporarily unavailable; the order was not submitted"})
+		return
+	}
+	if blocked, reason := risk.CheckKillSwitch(rs); blocked {
 		// Recorded even though nothing else about this request is validated
 		// yet -- CLAUDE.md's explainability rule ("every rejected order...
 		// should have a queryable reason attached") makes no exception for a

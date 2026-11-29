@@ -25,6 +25,7 @@ package reconcile
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flowtrade/internal/broker"
 	"flowtrade/internal/brokersession"
 	"flowtrade/internal/database"
@@ -117,7 +118,11 @@ func Run(ctx context.Context, conn models.BrokerConnection) models.Reconciliatio
 		run.Status = "error"
 		run.ErrorMessage = err.Error()
 		run.Discrepancies = "[]"
-		database.DB.Create(&run)
+		if database.DB == nil {
+			zap.L().Error("reconcile: unable to persist failed run because database is unavailable", zap.Error(err))
+		} else if saveErr := database.DB.Create(&run).Error; saveErr != nil {
+			zap.L().Error("reconcile: failed to persist failed run", zap.Error(saveErr), zap.NamedError("cause", err))
+		}
 		return run
 	}
 
@@ -140,12 +145,24 @@ func Run(ctx context.Context, conn models.BrokerConnection) models.Reconciliatio
 		brokerByID[o.BrokerOrderID] = o
 	}
 
-	var localOrders []models.Order
-	database.DB.Where("broker_connection_id = ? AND broker_order_id <> ''", conn.ID).Find(&localOrders)
+	localOrders, err := loadLocalOrders(conn.ID)
+	if err != nil {
+		return fail(fmt.Errorf("loading local orders: %w", err))
+	}
 
 	var found []discrepancy
 	updated := 0
 	for _, lo := range localOrders {
+		if strings.TrimSpace(lo.BrokerOrderID) == "" {
+			typ := "submission_outcome_unknown"
+			detail := "local broker submission intent has no broker order ID; automatic matching is ambiguous, check the broker order book and resolve manually"
+			if lo.Purpose == "protective_stop" {
+				typ = "protective_stop_submission_unknown"
+				detail = "protective stop submission has no broker order ID; position protection must be checked manually"
+			}
+			found = append(found, discrepancy{Type: typ, OrderID: lo.ID.String(), Symbol: lo.Symbol, Detail: detail})
+			continue
+		}
 		bo, ok := brokerByID[lo.BrokerOrderID]
 		if !ok {
 			found = append(found, discrepancy{
@@ -201,7 +218,10 @@ func Run(ctx context.Context, conn models.BrokerConnection) models.Reconciliatio
 	// actually holds ("GILT5YBEES"). Translate before comparing, or every
 	// asset-class sleeve position reads as untracked forever -- see
 	// marketdata.KeyForFeedSymbol's doc comment.
-	tracked := trackedSymbols(conn.ID)
+	tracked, err := trackedSymbols(conn.ID)
+	if err != nil {
+		return fail(fmt.Errorf("loading tracked symbols: %w", err))
+	}
 	if positions, err := b.Positions(ctx, session); err == nil {
 		for _, p := range positions {
 			symbol := marketdata.KeyForFeedSymbol(p.Symbol)
@@ -212,6 +232,9 @@ func Run(ctx context.Context, conn models.BrokerConnection) models.Reconciliatio
 				})
 			}
 		}
+	} else {
+		found = append(found, unavailableSnapshotDiscrepancy("positions", err))
+		zap.L().Warn("reconcile: position snapshot unavailable", zap.String("connection_id", conn.ID.String()), zap.Error(err))
 	}
 	if holdings, err := b.Holdings(ctx, session); err == nil {
 		for _, h := range holdings {
@@ -223,6 +246,9 @@ func Run(ctx context.Context, conn models.BrokerConnection) models.Reconciliatio
 				})
 			}
 		}
+	} else {
+		found = append(found, unavailableSnapshotDiscrepancy("holdings", err))
+		zap.L().Warn("reconcile: holdings snapshot unavailable", zap.String("connection_id", conn.ID.String()), zap.Error(err))
 	}
 
 	discJSON, _ := json.Marshal(found)
@@ -235,6 +261,8 @@ func Run(ctx context.Context, conn models.BrokerConnection) models.Reconciliatio
 
 	if err := database.DB.Create(&run).Error; err != nil {
 		zap.L().Error("reconcile: failed to save run", zap.String("connection_id", conn.ID.String()), zap.Error(err))
+		run.Status = "error"
+		run.ErrorMessage = fmt.Sprintf("persist reconciliation result: %v", err)
 	}
 
 	if len(found) > 0 {
@@ -248,6 +276,21 @@ func Run(ctx context.Context, conn models.BrokerConnection) models.Reconciliatio
 	return run
 }
 
+func loadLocalOrders(connectionID uuid.UUID) ([]models.Order, error) {
+	if database.DB == nil {
+		return nil, fmt.Errorf("database unavailable")
+	}
+	var orders []models.Order
+	unresolved := []string{"submitting", "submission_unknown", "protection_submitting", "protection_submission_unknown"}
+	err := database.DB.Where("broker_connection_id = ?", connectionID).
+		Where("broker_order_id <> '' OR LOWER(status) IN ?", unresolved).
+		Find(&orders).Error
+	if err != nil {
+		return nil, fmt.Errorf("query broker orders: %w", err)
+	}
+	return orders, nil
+}
+
 func isFillReportedStatus(status string) bool {
 	switch strings.ToLower(strings.TrimSpace(status)) {
 	case "confirm", "partial", "traded", "filled", "complete", "completed", "executed", "cancel", "cancelled", "canceled":
@@ -255,6 +298,14 @@ func isFillReportedStatus(status string) bool {
 	default:
 		return false
 	}
+}
+
+func unavailableSnapshotDiscrepancy(snapshot string, err error) discrepancy {
+	detail := "broker " + snapshot + " snapshot is unavailable; untracked " + snapshot + " could not be checked: " + err.Error()
+	if errors.Is(err, broker.ErrNotImplemented) {
+		detail = "broker adapter does not implement " + snapshot + "; untracked " + snapshot + " could not be checked"
+	}
+	return discrepancy{Type: snapshot + "_unavailable", Detail: detail}
 }
 
 // alertOnReconciliationDrift mirrors the customer-facing notify.Create
@@ -365,6 +416,9 @@ func reconcileTrade(tx *gorm.DB, local models.Order, brokerOrder broker.OrderRes
 	var trade models.Trade
 	err := tx.Where("order_id = ?", local.ID).Order("executed_at asc").First(&trade).Error
 	if err != nil {
+		if !errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, fmt.Errorf("loading trade for order %s: %w", local.ID, err)
+		}
 		if local.Purpose == "protective_stop" && filledStatuses[strings.ToLower(brokerOrder.Status)] {
 			return bookProtectiveStopFill(tx, local, brokerOrder)
 		}
@@ -647,15 +701,20 @@ func bookProtectiveStopFill(tx *gorm.DB, local models.Order, brokerOrder broker.
 // trackedSymbols returns every symbol this app has ever placed a filled/
 // submitted order for through this connection -- the baseline
 // "untracked_position" compares broker-reported holdings against.
-func trackedSymbols(connectionID uuid.UUID) map[string]bool {
+func trackedSymbols(connectionID uuid.UUID) (map[string]bool, error) {
+	if database.DB == nil {
+		return nil, fmt.Errorf("database unavailable")
+	}
 	var symbols []string
-	database.DB.Model(&models.Order{}).
+	if err := database.DB.Model(&models.Order{}).
 		Where("broker_connection_id = ?", connectionID).
-		Distinct().Pluck("symbol", &symbols)
+		Distinct().Pluck("symbol", &symbols).Error; err != nil {
+		return nil, err
+	}
 
 	out := make(map[string]bool, len(symbols))
 	for _, s := range symbols {
 		out[s] = true
 	}
-	return out
+	return out, nil
 }

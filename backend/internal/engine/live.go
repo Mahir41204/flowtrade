@@ -359,7 +359,12 @@ func (s *LiveRuntime) evaluate(auto models.Automation, universeCandles map[strin
 		return
 	}
 
-	riskSettings := loadRiskSettings(auto.UserID)
+	riskSettings, err := loadRiskSettings(auto.UserID)
+	if err != nil {
+		s.logger.Error("live: failed to load risk settings; skipping automation to fail closed",
+			zap.String("automation_id", auto.ID.String()), zap.Error(err))
+		return
+	}
 	risk.ApplyRiskConfigOverrides(&riskSettings, auto.RiskConfig)
 	suspended, suspendReason := risk.CheckAndUpdateSuspension(auto, riskSettings, priceOf)
 
@@ -667,9 +672,15 @@ func unresolvedLiveOrder(automationID uuid.UUID, symbol string) (bool, error) {
 	}
 	terminal := []string{"rejected", "cancel", "cancelled", "canceled", "expired", "error", "traded", "filled", "complete", "completed", "executed"}
 	var order models.Order
-	err := database.DB.Where("automation_id = ? AND symbol = ? AND mode = ? AND purpose <> ?", automationID, symbol, "live", "protective_stop").
-		Where("(broker_order_id <> '' AND LOWER(status) NOT IN ?) OR LOWER(status) IN ?", terminal,
-			[]string{"submitting", "submission_unknown"}).
+	// A normal resting protective stop is not an unresolved strategy order: it
+	// must coexist with the position it protects. But an intent whose stop
+	// submission may still be in flight (or whose outcome is unknown) must
+	// block another action. Otherwise a new buy can increase exposure while
+	// the prior entry has no confirmed protective coverage.
+	err := database.DB.Where("automation_id = ? AND symbol = ? AND mode = ?", automationID, symbol, "live").
+		Where("(purpose <> ? AND ((broker_order_id <> '' AND LOWER(status) NOT IN ?) OR LOWER(status) IN ?)) OR (purpose = ? AND LOWER(status) IN ?)",
+			"protective_stop", terminal, []string{"submitting", "submission_unknown"}, "protective_stop",
+			[]string{"protection_submitting", "protection_submission_unknown"}).
 		Order("created_at desc").First(&order).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return false, nil

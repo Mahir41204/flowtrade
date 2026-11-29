@@ -1,6 +1,8 @@
 package reconcile
 
 import (
+	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -24,6 +26,72 @@ func requireTestDB(t *testing.T) *gorm.DB {
 	db := testdb.RequireDB(t, "reconcile")
 	database.DB = db
 	return db
+}
+
+func TestLoadLocalOrdersIncludesUnresolvedSubmissionIntents(t *testing.T) {
+	db := requireTestDB(t)
+	userID := uuid.New()
+	conn := models.BrokerConnection{ID: uuid.New(), UserID: userID, Broker: "test"}
+	if err := db.Create(&conn).Error; err != nil {
+		t.Fatalf("seed broker connection: %v", err)
+	}
+	for _, tc := range []struct {
+		status  string
+		purpose string
+	}{
+		{status: "submitting", purpose: "entry"},
+		{status: "submission_unknown", purpose: "entry"},
+		{status: "protection_submission_unknown", purpose: "protective_stop"},
+	} {
+		order := models.Order{
+			ID: uuid.New(), UserID: userID, Mode: "live", Symbol: "RELIANCE", Side: "buy", Qty: 1,
+			Status: tc.status, Purpose: tc.purpose, BrokerConnectionID: &conn.ID,
+			IdempotencyKey: uuid.NewString(),
+		}
+		if err := db.Create(&order).Error; err != nil {
+			t.Fatalf("seed %s intent: %v", tc.status, err)
+		}
+	}
+
+	orders, err := loadLocalOrders(conn.ID)
+	if err != nil {
+		t.Fatalf("loadLocalOrders: %v", err)
+	}
+	if len(orders) != 3 {
+		t.Fatalf("loaded %d orders, want all 3 unresolved intents", len(orders))
+	}
+}
+
+func TestLoadLocalOrdersFailsClosedWithoutDatabase(t *testing.T) {
+	previous := database.DB
+	database.DB = nil
+	t.Cleanup(func() { database.DB = previous })
+	if _, err := loadLocalOrders(uuid.New()); err == nil {
+		t.Fatal("loadLocalOrders should report a missing database")
+	}
+}
+
+func TestUnavailableBrokerSnapshotsAreExplicitDiscrepancies(t *testing.T) {
+	unsupported := unavailableSnapshotDiscrepancy("positions", broker.ErrNotImplemented)
+	if unsupported.Type != "positions_unavailable" || unsupported.Detail == "" {
+		t.Fatalf("unsupported positions snapshot discrepancy = %+v", unsupported)
+	}
+
+	failed := unavailableSnapshotDiscrepancy("holdings", errors.New("timeout"))
+	if failed.Type != "holdings_unavailable" || !strings.Contains(failed.Detail, "timeout") {
+		t.Fatalf("failed holdings snapshot discrepancy = %+v", failed)
+	}
+}
+
+func TestReconcileTradePropagatesDatabaseReadErrors(t *testing.T) {
+	db := requireTestDB(t)
+	local := models.Order{ID: uuid.New(), UserID: uuid.New(), Mode: "live", Symbol: "RELIANCE", Side: "buy", Qty: 1}
+	_, err := reconcileTrade(db.Table("missing_reconcile_trade_table"), local, broker.OrderResult{
+		BrokerOrderID: "MO-1", Status: "Traded", FilledQty: 1, AvgPrice: 100,
+	})
+	if err == nil {
+		t.Fatal("reconcileTrade treated a database query failure as a missing trade")
+	}
 }
 
 // seedProvisionalOrderAndTrade creates the (Order, Trade) pair

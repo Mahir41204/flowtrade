@@ -199,9 +199,16 @@ func (h *FlattenHandler) FlattenAll(c *gin.Context) {
 				currentPositions = map[string]models.Position{symbol: {Symbol: symbol, Qty: p.Qty, AvgCost: p.AvgPrice}}
 			}
 
+			riskSettings, settingsErr := loadRiskSettingsFor(targetUserID)
+			if settingsErr != nil {
+				zap.L().Error("flatten: risk settings unavailable; rejecting position close", zap.String("user_id", targetUserID.String()), zap.String("symbol", symbol), zap.Error(settingsErr))
+				res.CloseErrors = append(res.CloseErrors, fmt.Sprintf("%s: risk settings are temporarily unavailable; skipped", symbol))
+				totalErrors++
+				continue
+			}
 			decision := risk.ValidateManual(risk.ManualRequest{
 				UserID: targetUserID, Mode: "live",
-				RiskSettings:     loadRiskSettingsFor(targetUserID),
+				RiskSettings:     riskSettings,
 				Portfolio:        portfolio,
 				CurrentPositions: currentPositions,
 				UniverseCandles:  candlesForRiskCheck(symbol, currentPositions),

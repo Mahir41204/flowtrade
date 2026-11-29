@@ -33,6 +33,12 @@ protective-stop intent linked to the entry before submitting it. Repeated
 reconciliation sees that intent and does not blindly resubmit an uncertain
 request.
 
+The automated runtime blocks new actions for a symbol while a protective-stop
+submission is in `protection_submitting` or
+`protection_submission_unknown`. A stop with a broker ID and a reconciled
+broker status such as `submitted` is treated as a normal resting guard and does
+not by itself block the position's next strategy evaluation.
+
 An uncertain stop submission, missing broker ID, or quantity mismatch is
 reported as a reconciliation discrepancy. The system does not automatically
 retry or resize it. In particular, a later partial fill that increases the

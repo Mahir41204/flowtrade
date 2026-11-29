@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"errors"
 	"flowtrade/internal/audit"
 	"flowtrade/internal/database"
 	"flowtrade/internal/models"
@@ -9,6 +10,8 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
+	"go.uber.org/zap"
+	"gorm.io/gorm"
 )
 
 type RiskHandler struct{}
@@ -18,11 +21,15 @@ func (h *RiskHandler) GetSettings(c *gin.Context) {
 
 	var settings models.RiskSetting
 	err := database.DB.Where("user_id = ?", userID).First(&settings).Error
-	if err != nil {
+	if errors.Is(err, gorm.ErrRecordNotFound) {
 		// No settings row yet -- return the Balanced profile's defaults
 		// (Section 13) rather than a partially zero-valued struct. Not
 		// persisted here; UpdateSettings/first trade creates the real row.
 		settings = risk.DefaultRiskSetting(userID.(uuid.UUID), risk.ProfileBalanced)
+	} else if err != nil {
+		zap.L().Error("risk settings: failed to load", zap.Error(err))
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to load risk settings"})
+		return
 	}
 
 	c.JSON(http.StatusOK, settings)

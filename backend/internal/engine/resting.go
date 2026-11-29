@@ -76,6 +76,7 @@ func (s *SimulationRuntime) workRestingOrders(priceOf func(string) float64, now 
 	// order gets between placement and fill (see the kill-switch note
 	// below), so it's worth not re-querying it per order.
 	riskCache := make(map[uuid.UUID]models.RiskSetting)
+	riskErrCache := make(map[uuid.UUID]error)
 
 	for _, order := range resting {
 		if order.ExpiresAt != nil && now.After(*order.ExpiresAt) {
@@ -96,7 +97,20 @@ func (s *SimulationRuntime) workRestingOrders(priceOf func(string) float64, now 
 		// same one control every other order path re-verifies.
 		rs, ok := riskCache[order.UserID]
 		if !ok {
-			rs = loadRiskSettings(order.UserID)
+			if loadErr, seen := riskErrCache[order.UserID]; seen {
+				if loadErr != nil {
+					continue
+				}
+			} else {
+				var loadErr error
+				rs, loadErr = loadRiskSettings(order.UserID)
+				riskErrCache[order.UserID] = loadErr
+				if loadErr != nil {
+					s.logger.Error("failed to load risk settings; leaving resting order unfilled to fail closed",
+						zap.String("order_id", order.ID.String()), zap.Error(loadErr))
+					continue
+				}
+			}
 			riskCache[order.UserID] = rs
 		}
 		if blocked, _ := risk.CheckKillSwitch(rs); blocked {

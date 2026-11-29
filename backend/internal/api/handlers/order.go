@@ -230,9 +230,15 @@ func (h *OrderHandler) ModifyOrder(c *gin.Context) {
 		return
 	}
 
+	riskSettings, err := loadRiskSettingsFor(userID)
+	if err != nil {
+		zap.L().Error("order: risk settings unavailable; rejecting modify", zap.String("user_id", userID.String()), zap.Error(err))
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "Risk settings are temporarily unavailable; the order was not modified"})
+		return
+	}
 	decision := risk.ValidateManual(risk.ManualRequest{
 		UserID: userID, Mode: "live",
-		RiskSettings:     loadRiskSettingsFor(userID),
+		RiskSettings:     riskSettings,
 		Portfolio:        livePortfolio,
 		CurrentPositions: livePositions,
 		UniverseCandles:  candlesForRiskCheck(order.Symbol, livePositions),

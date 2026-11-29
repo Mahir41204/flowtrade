@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flowtrade/internal/database"
 	"flowtrade/internal/ledger"
 	"flowtrade/internal/marketdata"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/google/uuid"
 	"go.uber.org/zap"
+	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
 
@@ -614,12 +616,22 @@ func alertOnTickPanic(runtimeName string, r any) {
 	}
 }
 
-func loadRiskSettings(userID uuid.UUID) models.RiskSetting {
-	var rs models.RiskSetting
-	if err := database.DB.Where("user_id = ?", userID).First(&rs).Error; err != nil {
-		return risk.DefaultRiskSetting(userID, risk.ProfileBalanced)
+func loadRiskSettings(userID uuid.UUID) (models.RiskSetting, error) {
+	return loadRiskSettingsFrom(database.DB, userID)
+}
+
+func loadRiskSettingsFrom(db *gorm.DB, userID uuid.UUID) (models.RiskSetting, error) {
+	if db == nil {
+		return models.RiskSetting{}, fmt.Errorf("database unavailable while loading risk settings")
 	}
-	return rs
+	var rs models.RiskSetting
+	if err := db.Model(&models.RiskSetting{}).Where("user_id = ?", userID).First(&rs).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return risk.DefaultRiskSetting(userID, risk.ProfileBalanced), nil
+		}
+		return models.RiskSetting{}, fmt.Errorf("load risk settings for user %s: %w", userID, err)
+	}
+	return rs, nil
 }
 
 func loadOrCreatePortfolio(auto models.Automation) (models.Portfolio, error) {
@@ -817,7 +829,11 @@ func (s *SimulationRuntime) tick() {
 			continue
 		}
 
-		riskSettings := loadRiskSettings(auto.UserID)
+		riskSettings, err := loadRiskSettings(auto.UserID)
+		if err != nil {
+			s.logger.Error("failed to load risk settings; skipping automation to fail closed", zap.String("automation_id", auto.ID.String()), zap.Error(err))
+			continue
+		}
 		risk.ApplyRiskConfigOverrides(&riskSettings, auto.RiskConfig)
 
 		// Section 12.2 Step 5's trigger, computed ONCE per automation per

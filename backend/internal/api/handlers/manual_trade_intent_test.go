@@ -41,3 +41,21 @@ func TestCreateBrokerOrderIntentIsDurableAndIdempotent(t *testing.T) {
 		t.Fatalf("duplicate resolved to %s, want original intent %s", resolved.ID, created.ID)
 	}
 }
+
+func TestLoadRiskSettingsForDefaultsOnlyForMissingRow(t *testing.T) {
+	database.DB = testdb.RequireDB(t, "handlers_risk_settings")
+	userID := uuid.New()
+
+	settings, err := loadRiskSettingsFor(userID)
+	if err != nil {
+		t.Fatalf("loadRiskSettingsFor missing row: %v", err)
+	}
+	if settings.UserID != userID || settings.RiskProfile == "" {
+		t.Fatalf("missing row returned incomplete defaults: %+v", settings)
+	}
+
+	_, err = loadRiskSettingsFrom(database.DB.Table("missing_risk_settings_for_test"), uuid.New())
+	if err == nil {
+		t.Fatal("loadRiskSettingsFrom returned defaults after a database query failure")
+	}
+}
