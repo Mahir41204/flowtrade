@@ -20,6 +20,19 @@ If acknowledgement persistence fails after the broker accepts an order, the
 local intent remains unresolved and the handler/runtime reports that the
 broker order book must be checked.
 
+Exposure-increasing manual live orders use the same stored-bar freshness gate
+as automated live orders before risk sizing. A stale or missing bar is
+rejected before broker submission; a user-supplied limit price does not waive
+the need for a current market reference. Reducing sells remain available
+without a fresh price because risk validation uses the broker-reported held
+quantity and applies only the kill switch. The broker remains authoritative
+for execution price.
+
+The administrator's live flatten-all path also closes broker-reported long
+positions without requiring a stored market bar. It still requires a usable
+broker session, a successful position snapshot, available risk settings, and
+the kill switch to permit trading; the broker determines the market fill.
+
 ## Protective stops
 
 The automated entry row stores its intended `StopPrice`. FlowTrade checks the

@@ -63,9 +63,18 @@ func findOrderByIdemKey(userID uuid.UUID, key string) (models.Order, bool) {
 // Never falls back to marketdata.PriceAtAny. That helper is the synthetic
 // GBM generator; a fill booked against it has an invented price and
 // therefore an invented P&L, and on the broker path an invented order size.
-// No real price means no order -- see engine.tradeablePrice for the same
-// rule on the automated path.
+// No real price means no paper fill. Exposure-increasing broker orders also
+// use engine.TradeablePrice before risk sizing; reducing broker sells remain
+// available because their safety check is held quantity, not price.
 func executionPrice(symbol string) (price float64, ok bool) {
+	price, _, ok = executionPriceDetails(symbol)
+	return price, ok
+}
+
+// executionPriceDetails returns the freshest real stored reference price and
+// its bar timestamp. Callers that submit real orders must apply the engine's
+// tradeability/freshness rule before using it for risk sizing.
+func executionPriceDetails(symbol string) (price float64, timestamp *time.Time, ok bool) {
 	// Stored bars are keyed by the real ticker, never an asset-class Key
 	// ("GILT") -- see marketdata.ResolveFeedSymbol's doc comment. A no-op
 	// for every ordinary stock symbol.
@@ -83,7 +92,10 @@ func executionPrice(symbol string) (price float64, ok bool) {
 			best, bestTS = bar.Close, bar.TS
 		}
 	}
-	return best, best > 0
+	if best <= 0 {
+		return 0, nil, false
+	}
+	return best, &bestTS, true
 }
 
 // ManualTradeHandler handles user-initiated (not automation-driven) orders
@@ -562,14 +574,18 @@ func placeViaBroker(c *gin.Context, userID uuid.UUID, req PlaceManualTradeReques
 		return
 	}
 
-	refPrice, hasPrice := executionPrice(req.Symbol)
-	if req.OrderType == "limit" && req.LimitPrice != nil {
-		refPrice, hasPrice = *req.LimitPrice, true
-	}
-	if !hasPrice {
+	refPrice, barTS, hasPrice := executionPriceDetails(req.Symbol)
+	if req.Side == "buy" && (!hasPrice || !engine.TradeablePrice(refPrice, engine.PriceSourceStoredBar, barTS, time.Now(), req.Symbol)) {
 		reject(http.StatusServiceUnavailable,
-			"No real market price for "+req.Symbol+" right now, so this order can't be risk-checked", &conn.ID, nil)
+			"No fresh real market price for "+req.Symbol+" right now, so this exposure-increasing live order can't be risk-checked or submitted", &conn.ID, nil)
 		return
+	}
+	if req.OrderType == "limit" && req.LimitPrice != nil {
+		refPrice = *req.LimitPrice
+	} else if !hasPrice {
+		// A sell is validated only against the broker-reported held quantity;
+		// it reduces risk and must remain available during a data outage.
+		refPrice = 0
 	}
 
 	riskSettings, err := loadRiskSettingsFor(userID)

@@ -400,6 +400,13 @@ func tradeablePrice(price float64, source string, barTS *time.Time, now time.Tim
 	return barIsFresh(*barTS, now)
 }
 
+// TradeablePrice exposes the same freshness rule used by automated live
+// execution to other broker-order entry points. Exposure-increasing manual
+// live orders must not make risk decisions from a stale stored close either.
+func TradeablePrice(price float64, source string, barTS *time.Time, now time.Time, symbol string) bool {
+	return tradeablePrice(price, source, barTS, now, symbol)
+}
+
 // priceLookup builds the symbol->price function the ledger and the risk
 // engine's mark-to-market paths need, backed by the candles already loaded
 // for this tick so it costs no extra queries.

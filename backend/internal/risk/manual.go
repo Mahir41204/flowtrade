@@ -68,11 +68,6 @@ type ManualRequest struct {
 func ValidateManual(req ManualRequest, universe []marketdata.Symbol) Decision {
 	var stages []StageResult
 
-	if req.Price <= 0 {
-		return manualAudit(req, Decision{Approved: false,
-			Reason: "No market price available for " + req.Symbol,
-			Stages: []StageResult{{Stage: "price_check", Status: "reject", Reason: "No price available"}}})
-	}
 	if req.Qty <= 0 {
 		return manualAudit(req, Decision{Approved: false,
 			Reason: "Quantity must be at least one share",
@@ -121,6 +116,11 @@ func ValidateManual(req ManualRequest, universe []marketdata.Symbol) Decision {
 			SizingReason: "Manual order: quantity as submitted. Reductions are not subject to exposure/correlation/volatility/budget gates",
 			Stages:       stages,
 		})
+	}
+	if req.Price <= 0 {
+		return manualAudit(req, Decision{Approved: false,
+			Reason: "No market price available for " + req.Symbol,
+			Stages: []StageResult{{Stage: "price_check", Status: "reject", Reason: "No price available"}}})
 	}
 
 	// ---- Buys: the full account-level gauntlet. ----

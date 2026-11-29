@@ -181,13 +181,6 @@ func (h *FlattenHandler) FlattenAll(c *gin.Context) {
 				qty = -qty
 			}
 
-			price, hasPrice := executionPrice(symbol)
-			if !hasPrice {
-				res.CloseErrors = append(res.CloseErrors, fmt.Sprintf("%s: no real market price available, skipped", symbol))
-				totalErrors++
-				continue
-			}
-
 			portfolio := livePortfolio
 			currentPositions := livePositions
 			if riskStateErr != nil {
@@ -212,7 +205,12 @@ func (h *FlattenHandler) FlattenAll(c *gin.Context) {
 				Portfolio:        portfolio,
 				CurrentPositions: currentPositions,
 				UniverseCandles:  candlesForRiskCheck(symbol, currentPositions),
-				Symbol:           symbol, Side: side, Qty: qty, Price: price,
+				// This is an emergency reduction using the exact quantity from
+				// the broker's position snapshot. Manual sell risk validation
+				// checks held quantity and the kill switch; it does not size from
+				// a stored market price. Keep flatten available if the market-data
+				// feed is the failed component.
+				Symbol: symbol, Side: side, Qty: qty, Price: 0,
 			}, marketdata.NSESymbols)
 
 			if !decision.Approved {
