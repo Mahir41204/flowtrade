@@ -253,7 +253,7 @@ func Run(cfg Config) (Result, error) {
 		roundingAssumption = "Quantities are floored to whole exchange lots (per-stock, using the lot size in force on each replay day)."
 	}
 	assumptions := []string{
-		fmt.Sprintf("Fills at same-%s close, %.2f%% transaction cost per trade, no slippage model beyond that.", barWord(cfg.Timeframe), transactionCostBps/100),
+		fmt.Sprintf("Signals use completed %s bars and fill at the next available bar open; %.2f%% transaction cost per trade, no slippage model beyond that.", barWord(cfg.Timeframe), transactionCostBps/100),
 		"Position sizing is TargetWeight × capital directly -- the Risk Engine (position limits, correlation, drawdown caps) is not applied.",
 		roundingAssumption,
 		fmt.Sprintf("Sharpe is excess return over a %.1f%% assumed annual risk-free rate.", engine.DefaultRiskFreeAnnualPct),

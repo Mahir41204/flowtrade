@@ -81,12 +81,52 @@ func TestSimulateOpensAndTracksAPosition(t *testing.T) {
 		t.Errorf("EndingEquity (%v) did not grow above StartingEquity (%v) despite the price rising 100->121",
 			result.EndingEquity, result.StartingEquity)
 	}
-	// With price rising from 100 to 121 (+21%) and ~99.9% of capital
-	// deployed, ending equity should track close to a 21% gain, not near
-	// zero (which is what "the buy silently failed" would look like).
-	if result.EndingEquity < result.StartingEquity*1.15 {
-		t.Errorf("EndingEquity = %v, want roughly a 21%% gain on %v (~%v) -- the position doesn't look fully opened",
-			result.EndingEquity, result.StartingEquity, result.StartingEquity*1.21)
+	// The day 0 close signal fills at day 1's open (110), so the gain through
+	// day 2's close (121) is about 10%, with nearly all capital deployed.
+	if result.EndingEquity < result.StartingEquity*1.08 {
+		t.Errorf("EndingEquity = %v, want roughly a 10%% gain on %v -- the position doesn't look fully opened",
+			result.EndingEquity, result.StartingEquity)
+	}
+}
+
+func TestSimulateFillsCompletedBarSignalAtNextOpen(t *testing.T) {
+	days := []time.Time{day(0), day(1), day(2)}
+	fullCandles := map[string][]marketdata.Candle{
+		"TESTCO": {
+			candle(0, 100),
+			{Ts: day(1).UnixMilli(), Open: 120, High: 135, Low: 115, Close: 130},
+			{Ts: day(2).UnixMilli(), Open: 130, High: 145, Low: 125, Close: 140},
+		},
+	}
+	strat := fakeStrategy(days, map[int][]engine.TargetPosition{
+		0: {{Symbol: "TESTCO", TargetWeight: 1}},
+	})
+
+	result := simulate(strat, nil, nil, fullCandles, days, 0, len(days), 10000, tradingDaysPerYear, nil)
+	if len(result.Trades) == 0 {
+		t.Fatal("expected the day 0 signal to fill at the next bar open")
+	}
+	fill := result.Trades[0]
+	if !fill.Date.Equal(day(1)) || !almostEqual(fill.Price, 120) {
+		t.Fatalf("first fill = date %v price %.2f, want next bar day 1 open at 120 (not signal bar close 100)", fill.Date, fill.Price)
+	}
+}
+
+func TestSimulateDoesNotFillWhenNextBarOpenIsInvalid(t *testing.T) {
+	days := []time.Time{day(0), day(1)}
+	fullCandles := map[string][]marketdata.Candle{
+		"TESTCO": {
+			candle(0, 100),
+			{Ts: day(1).UnixMilli(), Open: 0, High: 120, Low: 95, Close: 110},
+		},
+	}
+	strat := fakeStrategy(days, map[int][]engine.TargetPosition{
+		0: {{Symbol: "TESTCO", TargetWeight: 1}},
+	})
+
+	result := simulate(strat, nil, nil, fullCandles, days, 0, len(days), 10000, tradingDaysPerYear, nil)
+	if len(result.Trades) != 0 {
+		t.Fatalf("trades = %d, want no fill when the next bar's open is invalid", len(result.Trades))
 	}
 }
 
@@ -95,17 +135,17 @@ func TestSimulateSellsBeforeBuysInTheSameTick(t *testing.T) {
 	// SAME tick (both a sell A and a buy B target). If buys were processed
 	// before the sell freed up cash, B's buy would be capped to near-zero
 	// leftover cash -- see simulate()'s own comment on why sells go first.
-	days := []time.Time{day(0), day(1)}
+	days := []time.Time{day(0), day(1), day(2)}
 	fullCandles := map[string][]marketdata.Candle{
-		"A": {candle(0, 100), candle(1, 100)},
-		"B": {candle(0, 50), candle(1, 50)},
+		"A": {candle(0, 100), candle(1, 100), candle(2, 100)},
+		"B": {candle(0, 50), candle(1, 50), candle(2, 50)},
 	}
 	strat := fakeStrategy(days, map[int][]engine.TargetPosition{
 		0: {{Symbol: "A", TargetWeight: 1.0}},
 		1: {{Symbol: "A", TargetWeight: 0}, {Symbol: "B", TargetWeight: 1.0}},
 	})
 
-	result := simulate(strat, nil, nil, fullCandles, days, 0, 2, 10000, tradingDaysPerYear, nil)
+	result := simulate(strat, nil, nil, fullCandles, days, 0, len(days), 10000, tradingDaysPerYear, nil)
 
 	// Three fills happen (open A, close A, open B), but TotalTrades counts
 	// completed round trips only -- just the one closing sell (close A).
@@ -123,16 +163,20 @@ func TestSimulateSellsBeforeBuysInTheSameTick(t *testing.T) {
 }
 
 func TestSimulateClosesAPositionAndRecordsPnL(t *testing.T) {
-	days := []time.Time{day(0), day(1)}
+	days := []time.Time{day(0), day(1), day(2)}
 	fullCandles := map[string][]marketdata.Candle{
-		"TESTCO": {candle(0, 100), candle(1, 150)}, // +50% before exit
+		"TESTCO": {
+			candle(0, 100),
+			{Ts: day(1).UnixMilli(), Open: 120, High: 150, Low: 115, Close: 150},
+			{Ts: day(2).UnixMilli(), Open: 160, High: 165, Low: 155, Close: 160},
+		},
 	}
 	strat := fakeStrategy(days, map[int][]engine.TargetPosition{
 		0: {{Symbol: "TESTCO", TargetWeight: 1.0}},
 		1: {{Symbol: "TESTCO", TargetWeight: 0}}, // sell everything
 	})
 
-	result := simulate(strat, nil, nil, fullCandles, days, 0, 2, 10000, tradingDaysPerYear, nil)
+	result := simulate(strat, nil, nil, fullCandles, days, 0, len(days), 10000, tradingDaysPerYear, nil)
 
 	// Two fills happen (open, close), but TotalTrades counts completed round
 	// trips only -- just the one closing sell.
@@ -186,9 +230,9 @@ func TestSimulateSkipsARebalanceBelowMinNotional(t *testing.T) {
 // the transaction cost roughly 7x as often as the strategy actually would
 // live.
 func TestSimulateGatesOnRebalanceInterval(t *testing.T) {
-	days := make([]time.Time, 9)
-	fullCandles := map[string][]marketdata.Candle{"A": make([]marketdata.Candle, 9), "B": make([]marketdata.Candle, 9)}
-	for i := 0; i < 9; i++ {
+	days := make([]time.Time, 10)
+	fullCandles := map[string][]marketdata.Candle{"A": make([]marketdata.Candle, 10), "B": make([]marketdata.Candle, 10)}
+	for i := 0; i < 10; i++ {
 		days[i] = day(i)
 		fullCandles["A"][i] = candle(i, 100)
 		fullCandles["B"][i] = candle(i, 50)
@@ -215,7 +259,7 @@ func TestSimulateGatesOnRebalanceInterval(t *testing.T) {
 		}
 	}
 
-	result := simulate(strat, nil, nil, fullCandles, days, 0, 9, 10000, tradingDaysPerYear, nil)
+	result := simulate(strat, nil, nil, fullCandles, days, 0, len(days), 10000, tradingDaysPerYear, nil)
 
 	var switchDay time.Time
 	for _, tr := range result.Trades {
@@ -226,9 +270,8 @@ func TestSimulateGatesOnRebalanceInterval(t *testing.T) {
 	if switchDay.IsZero() {
 		t.Fatal("never switched into B at all")
 	}
-	if switchDay.Before(day(7)) {
-		t.Errorf("switched into B on %v, before day 7 -- a weekly-rebalance strategy must not act on new targets until "+
-			"7 days after its last real trade (day 0), not every single day", switchDay)
+	if switchDay.Before(day(9)) {
+		t.Errorf("switched into B on %v, before day 9 -- the day 0 decision fills day 1, then the weekly interval elapses before the next decision and its following-open fill", switchDay)
 	}
 }
 

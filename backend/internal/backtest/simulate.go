@@ -31,6 +31,19 @@ func lastClose(candles []marketdata.Candle) float64 {
 	return 0
 }
 
+// openOnDay returns the next bar's opening price only when that bar exists
+// for the requested replay day. Signals are formed after a bar is complete,
+// so using its close for a fill would give the strategy information that was
+// not available when the order could have been submitted.
+func openOnDay(candles []marketdata.Candle, day time.Time) float64 {
+	dayMs := day.UnixMilli()
+	i := sort.Search(len(candles), func(i int) bool { return candles[i].Ts >= dayMs })
+	if i == len(candles) || candles[i].Ts != dayMs || candles[i].Open <= 0 || math.IsNaN(candles[i].Open) || math.IsInf(candles[i].Open, 0) {
+		return 0
+	}
+	return candles[i].Open
+}
+
 // simulate runs one independent P&L period over days[startIdx:endIdx], using
 // full-history signal generation at every step regardless of where this
 // period starts -- a window starting on day 200 still sees days 1-200 of
@@ -99,6 +112,7 @@ func simulate(
 	// thousands of extra times. Zero value (time.Time{}) means "never
 	// rebalanced yet" -- matches auto.LastRebalanceAt == nil, always due.
 	var lastRebalanceAt time.Time
+	var pendingTargets []engine.TargetPosition
 
 	// cursor[symbol] is how many of that symbol's bars (from the start) are
 	// "as of" the current day -- candles[symbol] == fullCandles[symbol][:cursor[symbol]],
@@ -134,27 +148,9 @@ func simulate(
 			}
 		}
 
-		ctx := engine.StrategyContext{
-			Universe:         universe,
-			Candles:          candles,
-			CurrentPositions: positions,
-			Config:           strategyCfg,
-			Capital:          capital,
-			Now:              day,
-		}
-		res := stratFn(ctx)
-
-		if res.RebalanceIntervalMinutes > 0 && !lastRebalanceAt.IsZero() &&
-			day.Sub(lastRebalanceAt) < time.Duration(res.RebalanceIntervalMinutes)*time.Minute {
-			// Not due yet -- hold existing positions unchanged and mark
-			// today's equity, but don't touch res.Targets at all this tick.
-			equity := cash
-			for symbol, pos := range positions {
-				equity += pos.Qty * lastClose(candles[symbol])
-			}
-			equityCurve = append(equityCurve, equity)
-			continue
-		}
+		// Apply only targets formed after the prior completed bar. The current
+		// day's open is the earliest executable price represented by this bar.
+		// A missing/invalid bar consumes no order and cannot create a fill.
 		actedThisTick := false
 
 		// Sells before buys, in two passes over the SAME tick's targets --
@@ -169,8 +165,8 @@ func simulate(
 		// catch up a day late -- or never, if the regime kept flipping
 		// before it could. Processing every sell in the tick first means
 		// the freed cash is always there for that same tick's buys.
-		for _, target := range res.Targets {
-			price := lastClose(candles[target.Symbol])
+		for _, target := range pendingTargets {
+			price := openOnDay(fullCandles[target.Symbol], day)
 			if price <= 0 {
 				continue
 			}
@@ -209,8 +205,8 @@ func simulate(
 			actedThisTick = true
 		}
 
-		for _, target := range res.Targets {
-			price := lastClose(candles[target.Symbol])
+		for _, target := range pendingTargets {
+			price := openOnDay(fullCandles[target.Symbol], day)
 			if price <= 0 {
 				continue
 			}
@@ -267,6 +263,23 @@ func simulate(
 
 		if actedThisTick {
 			lastRebalanceAt = day
+		}
+		pendingTargets = nil
+
+		// Decide after the current bar is complete. Any new target is queued
+		// for the next bar; it cannot fill at information from this close.
+		ctx := engine.StrategyContext{
+			Universe:         universe,
+			Candles:          candles,
+			CurrentPositions: positions,
+			Config:           strategyCfg,
+			Capital:          capital,
+			Now:              day,
+		}
+		res := stratFn(ctx)
+		if res.RebalanceIntervalMinutes <= 0 || lastRebalanceAt.IsZero() ||
+			day.Sub(lastRebalanceAt) >= time.Duration(res.RebalanceIntervalMinutes)*time.Minute {
+			pendingTargets = res.Targets
 		}
 
 		equity := cash
