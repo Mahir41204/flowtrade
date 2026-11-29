@@ -18,7 +18,7 @@ import (
 )
 
 const scripMasterFixture = `{"status":"SUCCESS","message":"","errorcode":"","data":[
-{"exchange":0,"exchangename":"NSE","scripcode":2885,"scripname":"RELIANCE EQ","scripshortname":"RELIANCE","optiontype":"EQ"},
+{"exchange":0,"exchangename":"NSE","scripcode":2885,"scripname":"RELIANCE EQ","scripshortname":"RELIANCE","optiontype":"EQ","ticksize":0.01},
 {"exchange":0,"exchangename":"NSE","scripcode":13188,"scripname":"RCOM BE","scripshortname":"RCOM","optiontype":"BE"},
 {"exchange":0,"exchangename":"NSE","scripcode":9999,"scripname":"DUAL BE","scripshortname":"DUAL","optiontype":"BE"},
 {"exchange":0,"exchangename":"NSE","scripcode":1111,"scripname":"DUAL EQ","scripshortname":"DUAL","optiontype":"EQ"},
@@ -73,6 +73,9 @@ func TestResolveScrip(t *testing.T) {
 			}
 			if entry.Exchange != tc.wantExchange {
 				t.Errorf("exchange = %q, want %q", entry.Exchange, tc.wantExchange)
+			}
+			if tc.symbol == "RELIANCE" && entry.TickSize != 0.01 {
+				t.Errorf("tick size = %v, want broker-provided 0.01", entry.TickSize)
 			}
 		})
 	}

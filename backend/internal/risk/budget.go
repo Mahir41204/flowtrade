@@ -51,7 +51,10 @@ func CheckRiskBudget(req EvalRequest) (approved bool, remainingBudget float64, r
 		return false, 0, "This automation has no capital allocated"
 	}
 
-	deployed := DeployedCapital(auto.ID)
+	deployed, err := DeployedCapitalChecked(auto.ID)
+	if err != nil {
+		return false, 0, "Unable to verify this automation's deployed capital; new positions are blocked until the risk budget is available"
+	}
 
 	remaining := auto.Capital - deployed
 	if remaining <= 0 {
@@ -101,9 +104,20 @@ func (h HeldLot) CostBasis() float64 { return h.Qty * h.AvgBuyPrice }
 // comment. DeployedCapital runs its own separate, intentionally-different
 // aggregate query rather than calling this.
 func HeldLots(automationID uuid.UUID) map[string]HeldLot {
+	lots, err := HeldLotsChecked(automationID)
+	if err != nil {
+		return map[string]HeldLot{}
+	}
+	return lots
+}
+
+// HeldLotsChecked reconstructs the automation's open lots and preserves
+// database errors for risk gates. An empty book and an unreadable book must
+// not be treated as the same state when deciding whether an order is safe.
+func HeldLotsChecked(automationID uuid.UUID) (map[string]HeldLot, error) {
 	out := map[string]HeldLot{}
 	if database.DB == nil {
-		return out
+		return nil, fmt.Errorf("risk: database unavailable while loading held lots")
 	}
 
 	var trades []models.Trade
@@ -113,7 +127,7 @@ func HeldLots(automationID uuid.UUID) map[string]HeldLot {
 		Order("executed_at asc, id asc").
 		Find(&trades).Error
 	if err != nil {
-		return out
+		return nil, fmt.Errorf("risk: load held lots for automation %s: %w", automationID, err)
 	}
 
 	type lot struct {
@@ -149,7 +163,7 @@ func HeldLots(automationID uuid.UUID) map[string]HeldLot {
 		}
 		out[symbol] = HeldLot{Qty: l.qty, AvgBuyPrice: l.avgCost}
 	}
-	return out
+	return out, nil
 }
 
 // DeployedCapital is the cost basis of the positions this automation
@@ -157,8 +171,16 @@ func HeldLots(automationID uuid.UUID) map[string]HeldLot {
 // engine's funding gate and the live runtime both need the same figure
 // without re-running the whole budget check.
 func DeployedCapital(automationID uuid.UUID) float64 {
+	deployed, _ := DeployedCapitalChecked(automationID)
+	return deployed
+}
+
+// DeployedCapitalChecked returns an error instead of reporting zero when
+// the trade history cannot be read. Risk gates must not grant a full capital
+// allocation based on an unknown book.
+func DeployedCapitalChecked(automationID uuid.UUID) (float64, error) {
 	if database.DB == nil {
-		return 0
+		return 0, fmt.Errorf("risk: database unavailable while loading deployed capital")
 	}
 
 	var rows []deployedRow
@@ -171,13 +193,7 @@ func DeployedCapital(automationID uuid.UUID) float64 {
 		Group("symbol").
 		Scan(&rows).Error
 	if err != nil {
-		// Fail closed on the permissive side: reporting zero deployed would
-		// hand the automation its full allocation again on a transient
-		// database error, which is the one direction that can overspend. The
-		// caller's other gates (CheckExposure against real portfolio cash)
-		// still bound it, so this can't overdraft -- it just means one
-		// evaluation sizes optimistically.
-		return 0
+		return 0, fmt.Errorf("risk: load deployed capital for automation %s: %w", automationID, err)
 	}
 
 	var deployed float64
@@ -188,7 +204,7 @@ func DeployedCapital(automationID uuid.UUID) float64 {
 		avgBuyPrice := r.BuyNotional / r.BuyQty
 		deployed += r.NetQty * avgBuyPrice
 	}
-	return deployed
+	return deployed, nil
 }
 
 // CreditAutomationCapital moves an automation's own realized P&L into its

@@ -79,6 +79,63 @@ func (f *fakeStopBroker) OrderBook(ctx context.Context, session broker.Session) 
 	return out, nil
 }
 
+func TestConfirmedOrderFillQtyUsesOnlyBrokerConfirmedQuantity(t *testing.T) {
+	orders := []broker.OrderResult{
+		{BrokerOrderID: "other", Status: "Traded", FilledQty: 10},
+		{BrokerOrderID: "entry", Status: "Partial", FilledQty: 3},
+	}
+	got, err := confirmedOrderFillQty(orders, "entry", 10)
+	if err != nil {
+		t.Fatalf("confirmedOrderFillQty returned error: %v", err)
+	}
+	if got != 3 {
+		t.Fatalf("confirmedOrderFillQty = %v, want filled quantity 3", got)
+	}
+}
+
+func TestConfirmedOrderFillQtyRejectsUnfilledOrUnsafeState(t *testing.T) {
+	tests := []struct {
+		name   string
+		orders []broker.OrderResult
+	}{
+		{name: "accepted but not filled", orders: []broker.OrderResult{{BrokerOrderID: "entry", Status: "Sent"}}},
+		{name: "no quantity", orders: []broker.OrderResult{{BrokerOrderID: "entry", Status: "Traded"}}},
+		{name: "fill exceeds submission", orders: []broker.OrderResult{{BrokerOrderID: "entry", Status: "Traded", FilledQty: 11}}},
+		{name: "missing order", orders: []broker.OrderResult{{BrokerOrderID: "other", Status: "Traded", FilledQty: 2}}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got, err := confirmedOrderFillQty(tt.orders, "entry", 10); err == nil {
+				t.Fatalf("confirmedOrderFillQty = %v, want an error", got)
+			}
+		})
+	}
+}
+
+func TestUnresolvedLiveOrderBlocksUntilTerminalReconciliationStatus(t *testing.T) {
+	db := requireEngineTestDB(t)
+	automationID := uuid.New()
+	order := models.Order{
+		ID: uuid.New(), UserID: uuid.New(), AutomationID: &automationID, Mode: "live",
+		Symbol: "RELIANCE", Side: "buy", OrderType: "market", Qty: 10,
+		Status: "submitted", BrokerOrderID: "BO-PENDING-1", IdempotencyKey: uuid.NewString(),
+	}
+	if err := db.Create(&order).Error; err != nil {
+		t.Fatalf("seed pending order: %v", err)
+	}
+	blocked, err := unresolvedLiveOrder(automationID, "RELIANCE")
+	if err != nil || !blocked {
+		t.Fatalf("unresolvedLiveOrder = (%v, %v), want block while submitted", blocked, err)
+	}
+	if err := db.Model(&order).Update("status", "Traded").Error; err != nil {
+		t.Fatalf("mark order terminal: %v", err)
+	}
+	blocked, err = unresolvedLiveOrder(automationID, "RELIANCE")
+	if err != nil || blocked {
+		t.Fatalf("unresolvedLiveOrder = (%v, %v), want allow after terminal reconciliation", blocked, err)
+	}
+}
+
 func TestCancelProtectiveStopIsANoOpWhenNoneExists(t *testing.T) {
 	requireEngineTestDB(t)
 	fake := &fakeStopBroker{code: "test_stop_broker_" + uuid.NewString()[:8]}

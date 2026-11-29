@@ -254,6 +254,7 @@ func Run(cfg Config) (Result, error) {
 	}
 	assumptions := []string{
 		fmt.Sprintf("Signals use completed %s bars and fill at the next available bar open; %.2f%% transaction cost per trade, no slippage model beyond that.", barWord(cfg.Timeframe), transactionCostBps/100),
+		"StopLossPrice exits use daily OHLC bars: a gap through the stop fills at the bar open; otherwise a low touching the stop fills at the stop price. Invalid OHLC bars do not trigger stops. This is a daily-bar approximation and does not model intraday order sequence or stop-limit non-fills.",
 		"Position sizing is TargetWeight × capital directly -- the Risk Engine (position limits, correlation, drawdown caps) is not applied.",
 		roundingAssumption,
 		fmt.Sprintf("Sharpe is excess return over a %.1f%% assumed annual risk-free rate.", engine.DefaultRiskFreeAnnualPct),

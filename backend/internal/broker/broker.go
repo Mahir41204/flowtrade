@@ -118,24 +118,24 @@ type OrderRequest struct {
 	Price        float64 `json:"price"`
 	TriggerPrice float64 `json:"trigger_price"`
 	Product      string  `json:"product"`
-	// AlgoID identifies which automated strategy generated this order (see
-	// risk.GenerateAlgoID) -- empty for a manually-placed order, which has
-	// no strategy behind it. Locally generated, not an exchange-issued ID
-	// (see GenerateAlgoID's own doc comment); adapters that accept a
-	// dedicated algo-order field (Motilal Oswal's `algoid`, per its Place
-	// Order docs) pass it through as the best identifier this app has,
-	// pending real exchange empanelment.
+	// AlgoID is FlowTrade's local audit identifier (see risk.GenerateAlgoID),
+	// not an exchange-issued algorithm identifier. Adapters must not pass it
+	// to a broker's exchange algo-id field. It is retained here for adapter-
+	// independent order auditing only.
 	AlgoID string `json:"algo_id"`
 }
 
 // OrderResult's Status is the broker's own vocabulary (not this platform's
 // canonical order-status enum) -- callers map it, they don't assume it.
 type OrderResult struct {
-	BrokerOrderID string  `json:"broker_order_id"`
-	Status        string  `json:"status"`
-	FilledQty     float64 `json:"filled_qty"`
-	AvgPrice      float64 `json:"avg_price"`
-	Reason        string  `json:"reason"`
+	BrokerOrderID    string  `json:"broker_order_id"`
+	Status           string  `json:"status"`
+	FilledQty        float64 `json:"filled_qty"`
+	AvgPrice         float64 `json:"avg_price"`
+	Reason           string  `json:"reason"`
+	LastModifiedTime string  `json:"last_modified_time,omitempty"`
+	TradedToday      float64 `json:"traded_today,omitempty"`
+	HasTradedToday   bool    `json:"-"`
 }
 
 // Broker is the platform's single broker adapter contract. Every method

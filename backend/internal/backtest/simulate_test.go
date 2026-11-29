@@ -130,6 +130,64 @@ func TestSimulateDoesNotFillWhenNextBarOpenIsInvalid(t *testing.T) {
 	}
 }
 
+func TestSimulateMarksPositionAtLastValidCloseWhenCurrentCloseIsInvalid(t *testing.T) {
+	days := []time.Time{day(0), day(1), day(2)}
+	fullCandles := map[string][]marketdata.Candle{
+		"TESTCO": {
+			candle(0, 100),
+			{Ts: day(1).UnixMilli(), Open: 100, High: 105, Low: 95, Close: 100},
+			{Ts: day(2).UnixMilli(), Open: 0, High: 0, Low: 0, Close: 0},
+		},
+	}
+	strat := fakeStrategy(days, map[int][]engine.TargetPosition{
+		0: {{Symbol: "TESTCO", TargetWeight: 1}},
+	})
+	result := simulate(strat, nil, nil, fullCandles, days, 0, len(days), 10000, tradingDaysPerYear, nil)
+	if math.IsNaN(result.EndingEquity) || math.IsInf(result.EndingEquity, 0) || result.EndingEquity < 9000 {
+		t.Fatalf("ending equity = %v, want finite value near capital using last valid close instead of invalid zero", result.EndingEquity)
+	}
+}
+
+func TestSimulateStopsFillAtTriggerOnIntradayTouchAndAtOpenOnGap(t *testing.T) {
+	stop := 95.0
+	for _, tt := range []struct {
+		name     string
+		day2     marketdata.Candle
+		wantFill float64
+	}{
+		{name: "intraday touch", day2: marketdata.Candle{Ts: day(2).UnixMilli(), Open: 100, High: 105, Low: 90, Close: 98}, wantFill: 95},
+		{name: "overnight gap", day2: marketdata.Candle{Ts: day(2).UnixMilli(), Open: 90, High: 96, Low: 85, Close: 92}, wantFill: 90},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			days := []time.Time{day(0), day(1), day(2)}
+			fullCandles := map[string][]marketdata.Candle{
+				"TESTCO": {
+					candle(0, 100),
+					{Ts: day(1).UnixMilli(), Open: 100, High: 105, Low: 96, Close: 101},
+					tt.day2,
+				},
+			}
+			strat := fakeStrategy(days, map[int][]engine.TargetPosition{
+				0: {{Symbol: "TESTCO", TargetWeight: 1, StopLossPrice: &stop}},
+			})
+			result := simulate(strat, nil, nil, fullCandles, days, 0, len(days), 10000, tradingDaysPerYear, nil)
+			if len(result.Trades) != 2 || result.Trades[1].Side != "sell" {
+				t.Fatalf("trades = %#v, want buy followed by stop-loss sell", result.Trades)
+			}
+			if !almostEqual(result.Trades[1].Price, tt.wantFill) {
+				t.Errorf("stop fill = %.2f, want %.2f", result.Trades[1].Price, tt.wantFill)
+			}
+		})
+	}
+}
+
+func TestStopFillPriceRejectsInvalidOHLC(t *testing.T) {
+	bar := marketdata.Candle{Open: 100, High: 95, Low: 90, Close: 92}
+	if price, triggered := stopFillPrice(bar, 95); triggered {
+		t.Fatalf("stopFillPrice = (%v, true), want invalid OHLC to produce no fill", price)
+	}
+}
+
 func TestSimulateSellsBeforeBuysInTheSameTick(t *testing.T) {
 	// Day 0: buy 100% into A. Day 1: switch entirely from A to B in the
 	// SAME tick (both a sell A and a buy B target). If buys were processed

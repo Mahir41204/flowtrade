@@ -1,14 +1,17 @@
 package risk
 
 import (
+	"errors"
 	"flowtrade/internal/database"
 	"flowtrade/internal/models"
 	"fmt"
 	"math"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
 	"go.uber.org/zap"
+	"gorm.io/gorm"
 )
 
 // ---------------------------------------------------------------------------
@@ -92,12 +95,28 @@ func ComputeMonthlyPnlPct(userID uuid.UUID, mode string, portfolioValue float64)
 // unconditionally -- strictly worse, but better than reporting 0% and
 // disarming the breaker entirely.
 func pnlSincePct(userID uuid.UUID, mode string, portfolioValue float64, since time.Time) float64 {
-	if portfolioValue <= 0 {
+	pct, err := pnlSincePctChecked(userID, mode, portfolioValue, since)
+	if err != nil {
+		zap.L().Error("risk: portfolio drawdown query failed", zap.Error(err))
 		return 0
 	}
+	return pct
+}
 
-	if start := equityAtPeriodStart(userID, mode, since); start > 0 {
-		return ((portfolioValue - start) / start) * 100
+func pnlSincePctChecked(userID uuid.UUID, mode string, portfolioValue float64, since time.Time) (float64, error) {
+	if portfolioValue <= 0 {
+		return 0, nil
+	}
+	if database.DB == nil {
+		return 0, fmt.Errorf("risk: database unavailable while calculating account drawdown")
+	}
+
+	start, err := equityAtPeriodStart(userID, mode, since)
+	if err != nil {
+		return 0, err
+	}
+	if start > 0 {
+		return ((portfolioValue - start) / start) * 100, nil
 	}
 
 	var totalPnl float64
@@ -115,25 +134,28 @@ func pnlSincePct(userID uuid.UUID, mode string, portfolioValue float64, since ti
 		Where("user_id = ? AND mode = ? AND executed_at >= ?", userID, mode, since).
 		Select("COALESCE(SUM(pn_l), 0)").Scan(&totalPnl)
 	if res.Error != nil {
-		zap.L().Error("risk: pnlSincePct fallback query failed, reporting 0% drawdown for this portfolio",
-			zap.String("user_id", userID.String()), zap.String("mode", mode), zap.Error(res.Error))
+		return 0, fmt.Errorf("risk: load realized P&L for user %s mode %s: %w", userID, mode, res.Error)
 	}
-	return (totalPnl / portfolioValue) * 100
+	return (totalPnl / portfolioValue) * 100, nil
 }
 
 // equityAtPeriodStart returns the most recent equity snapshot at or before
 // `since`, or 0 when none exists.
-func equityAtPeriodStart(userID uuid.UUID, mode string, since time.Time) float64 {
+func equityAtPeriodStart(userID uuid.UUID, mode string, since time.Time) (float64, error) {
 	if database.DB == nil {
-		return 0
+		return 0, fmt.Errorf("risk: database unavailable while loading portfolio snapshot")
 	}
 	var h models.PortfolioHistory
-	if err := database.DB.
+	err := database.DB.
 		Where("user_id = ? AND mode = ? AND ts <= ?", userID, mode, since).
-		Order("ts desc").First(&h).Error; err != nil {
-		return 0
+		Order("ts desc").First(&h).Error
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return 0, nil
+		}
+		return 0, fmt.Errorf("risk: load portfolio snapshot for user %s mode %s: %w", userID, mode, err)
 	}
-	return h.Equity
+	return h.Equity, nil
 }
 
 // CheckAccountCircuitBreaker implements Section 4.6: an account-level
@@ -144,16 +166,35 @@ func equityAtPeriodStart(userID uuid.UUID, mode string, since time.Time) float64
 // Freeze" framing, the milder response this implements rather than a full
 // emergency stop).
 func CheckAccountCircuitBreaker(userID uuid.UUID, mode string, portfolioValue float64, rs models.RiskSetting) (halt bool, reason string) {
-	if dailyPct := ComputeDailyPnlPct(userID, mode, portfolioValue); dailyPct < 0 && -dailyPct >= rs.MaxDailyLossPct {
-		return true, fmt.Sprintf("Daily loss of %.1f%% has reached the %.1f%% circuit breaker -- no new positions for the rest of the session", -dailyPct, rs.MaxDailyLossPct)
+	periods := []struct {
+		name      string
+		start     time.Time
+		threshold float64
+		message   string
+	}{
+		{"daily", startOfISTDay(time.Now()), rs.MaxDailyLossPct, "session"},
+		{"weekly", startOfISTWeek(time.Now()), rs.MaxWeeklyLossPct, "week"},
+		{"monthly", startOfISTMonth(time.Now()), rs.MaxMonthlyLossPct, "month"},
 	}
-	if weeklyPct := ComputeWeeklyPnlPct(userID, mode, portfolioValue); weeklyPct < 0 && -weeklyPct >= rs.MaxWeeklyLossPct {
-		return true, fmt.Sprintf("Weekly loss of %.1f%% has reached the %.1f%% circuit breaker -- no new positions for the rest of the week", -weeklyPct, rs.MaxWeeklyLossPct)
-	}
-	if monthlyPct := ComputeMonthlyPnlPct(userID, mode, portfolioValue); monthlyPct < 0 && -monthlyPct >= rs.MaxMonthlyLossPct {
-		return true, fmt.Sprintf("Monthly loss of %.1f%% has reached the %.1f%% circuit breaker -- no new positions for the rest of the month", -monthlyPct, rs.MaxMonthlyLossPct)
+	for _, period := range periods {
+		pct, err := pnlSincePctChecked(userID, mode, portfolioValue, period.start)
+		if err != nil {
+			zap.L().Error("risk: account circuit breaker could not verify drawdown; blocking new exposure",
+				zap.String("period", period.name), zap.String("user_id", userID.String()), zap.Error(err))
+			return true, "Unable to verify account drawdown limits because portfolio history is unavailable; new positions are blocked until risk checks recover"
+		}
+		if pct < 0 && -pct >= period.threshold {
+			return true, fmt.Sprintf("%s loss of %.1f%% has reached the %.1f%% circuit breaker -- no new positions for the rest of the %s", titleCase(period.name), -pct, period.threshold, period.message)
+		}
 	}
 	return false, ""
+}
+
+func titleCase(s string) string {
+	if len(s) == 0 {
+		return s
+	}
+	return strings.ToUpper(s[:1]) + s[1:]
 }
 
 // ---------------------------------------------------------------------------

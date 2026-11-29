@@ -47,6 +47,10 @@ type EvalRequest struct {
 	// state doesn't vary per-symbol, so it isn't recomputed per signal.
 	Suspended     bool
 	SuspendReason string
+	// heldLots is loaded once by Validate so ownership and sizing decisions
+	// use the same verified trade-history snapshot throughout one evaluation.
+	heldLots       map[string]HeldLot
+	heldLotsLoaded bool
 	// LotSizeOverride is for TESTS ONLY -- it lets a unit test drive the
 	// futures lot-rounding path without a catalogued symbol. Production code
 	// leaves it 0 and lotSizeFor resolves the real lot from

@@ -6,6 +6,7 @@ import (
 	"flowtrade/internal/models"
 	"flowtrade/internal/notify"
 	"fmt"
+	"go.uber.org/zap"
 
 	"github.com/google/uuid"
 )
@@ -41,9 +42,12 @@ func CheckKillSwitch(rs models.RiskSetting) (blocked bool, reason string) {
 // The peak is still walked over realized P&L only, because there is no stored
 // history of what the unrealized leg was worth at each past point; the CURRENT
 // equity carries the full picture, which is what the threshold compares.
-func automationDrawdownPct(automationID uuid.UUID, capital float64, priceOf func(string) float64) (drawdownPct float64, currentEquity float64) {
+func automationDrawdownPct(automationID uuid.UUID, capital float64, priceOf func(string) float64) (drawdownPct float64, currentEquity float64, err error) {
 	if capital <= 0 {
-		return 0, 0
+		return 0, 0, nil
+	}
+	if database.DB == nil {
+		return 0, 0, fmt.Errorf("risk: database unavailable while calculating automation drawdown")
 	}
 
 	// Column is "pn_l", not "pnl": GORM's default namer splits models.Trade's
@@ -55,9 +59,15 @@ func automationDrawdownPct(automationID uuid.UUID, capital float64, priceOf func
 	// with no automation ever auto-suspending regardless of real losses.
 	// Confirmed against the actual schema: `\d trades` shows `pn_l`.
 	var trades []models.Trade
-	database.DB.Select("pn_l", "executed_at").
+	if err := database.DB.Select("pn_l", "executed_at").
 		Where("automation_id = ?", automationID).
-		Order("executed_at asc").Find(&trades)
+		Order("executed_at asc").Find(&trades).Error; err != nil {
+		return 0, 0, fmt.Errorf("risk: load trades for automation drawdown %s: %w", automationID, err)
+	}
+	lots, err := HeldLotsChecked(automationID)
+	if err != nil {
+		return 0, 0, err
+	}
 
 	peak := capital
 	equity := capital
@@ -70,7 +80,7 @@ func automationDrawdownPct(automationID uuid.UUID, capital float64, priceOf func
 
 	// Mark the still-open book to market and fold the difference in.
 	if priceOf != nil {
-		for symbol, lot := range HeldLots(automationID) {
+		for symbol, lot := range lots {
 			price := priceOf(symbol)
 			if price <= 0 {
 				continue // no usable price: hold at cost rather than guess
@@ -80,13 +90,13 @@ func automationDrawdownPct(automationID uuid.UUID, capital float64, priceOf func
 	}
 
 	if peak <= 0 {
-		return 0, equity
+		return 0, equity, nil
 	}
 	dd := (peak - equity) / peak * 100
 	if dd < 0 {
 		dd = 0
 	}
-	return dd, equity
+	return dd, equity, nil
 }
 
 // CheckAndUpdateSuspension implements Section 12.2 Step 5 (Strategy-Level
@@ -116,7 +126,12 @@ func CheckAndUpdateSuspension(auto models.Automation, rs models.RiskSetting, pri
 		threshold = 15 // Balanced-profile default (Section 13.2) if settings are somehow uninitialized
 	}
 
-	dd, _ := automationDrawdownPct(auto.ID, auto.Capital, priceOf)
+	dd, _, err := automationDrawdownPct(auto.ID, auto.Capital, priceOf)
+	if err != nil {
+		zap.L().Error("risk: automation suspension could not verify drawdown; blocking new exposure",
+			zap.String("automation_id", auto.ID.String()), zap.Error(err))
+		return true, "Unable to verify this automation's drawdown because trade history is unavailable; new positions are blocked until risk checks recover"
+	}
 	if dd < threshold {
 		return false, ""
 	}

@@ -200,6 +200,10 @@ func (c *Client) resolveOrder(ctx context.Context, session broker.Session, req b
 
 	switch orderType {
 	case "MARKET":
+		if scrip.TickSize <= 0 || math.IsNaN(scrip.TickSize) || math.IsInf(scrip.TickSize, 0) {
+			err = fmt.Errorf("motilaloswal: instrument %q has no valid tick size; refusing to guess a marketable limit price", req.Symbol)
+			return
+		}
 		// MO rejects ordertype=MARKET outright on this endpoint -- "Cannot
 		// place Market orders for Algo Orders" (M01108), verified live.
 		// There is no real market order on the API/algo channel, so a
@@ -214,7 +218,7 @@ func (c *Client) resolveOrder(ctx context.Context, session broker.Session, req b
 			return
 		}
 		orderType = "LIMIT"
-		price = marketableLimitPrice(ltp, req.Side)
+		price = marketableLimitPrice(ltp, req.Side, scrip.TickSize)
 	case "STOPLOSS":
 		// req.TriggerPrice is the level the caller wants this to arm at
 		// ("sell if it falls to 1030") -- MO's STOPLOSS type is a
@@ -227,7 +231,11 @@ func (c *Client) resolveOrder(ctx context.Context, session broker.Session, req b
 			err = fmt.Errorf("motilaloswal: a stop order needs a trigger price")
 			return
 		}
-		price = marketableLimitPrice(req.TriggerPrice, req.Side)
+		if scrip.TickSize <= 0 || math.IsNaN(scrip.TickSize) || math.IsInf(scrip.TickSize, 0) {
+			err = fmt.Errorf("motilaloswal: instrument %q has no valid tick size; refusing to guess a stop-limit price", req.Symbol)
+			return
+		}
+		price = marketableLimitPrice(req.TriggerPrice, req.Side, scrip.TickSize)
 	}
 	return
 }
@@ -264,15 +272,9 @@ func (c *Client) PlaceOrder(ctx context.Context, session broker.Session, req bro
 		// then 10 character" on a real placeorder call before this fix.
 		"tag": tag,
 	}
-	if req.AlgoID != "" {
-		// Documented Place Order field (see
-		// docs/motilal-oswal-openapi-reference.md), previously never sent --
-		// this app's own locally-generated algo ID (see broker.OrderRequest's
-		// doc comment on AlgoID), not an exchange-issued one. Unverified
-		// against MO's real validation for this field; if it starts
-		// rejecting automated orders, check here first.
-		body["algoid"] = req.AlgoID
-	}
+	// req.AlgoID is a FlowTrade audit identifier, not an ID issued by the
+	// exchange. The broker docs make algoid optional; do not send a local
+	// value in that exchange-assigned identifier field.
 	// doObject, not do(): a SUCCESS envelope on this endpoint has been
 	// observed live with uniqueorderid on the envelope itself and no
 	// `data` member at all -- the same shape doObject's doc comment
@@ -299,39 +301,54 @@ func (c *Client) PlaceOrder(ctx context.Context, session broker.Session, req bro
 	}, nil
 }
 
-// ModifyOrder changes a still-resting order's quantity and/or price. MO's
-// docs list a real Modify Order endpoint (/rest/trans/v5/modifyorder, see
-// docs/motilal-oswal-openapi-reference.md's Trading API table) but, like
-// several others in this file, don't specify its body beyond the endpoint
-// existing -- only Place Order's fields are documented. This mirrors
-// PlaceOrder's own body (the same identifying fields MO requires there)
-// plus uniqueorderid to target the existing order, the common shape for a
-// modify endpoint that mirrors its sibling place endpoint -- not verified
-// live (doing so would mean modifying a real resting order for real money).
-// If MO rejects this shape, check here first against a real response.
+// ModifyOrder uses MO's documented new* request fields and the order-book
+// concurrency values required by its Modify Order API. It refuses to guess
+// those values or modify an order in an unknown state.
 func (c *Client) ModifyOrder(ctx context.Context, session broker.Session, brokerOrderID string, req broker.OrderRequest) (broker.OrderResult, error) {
-	scrip, token, orderType, price, err := c.resolveOrder(ctx, session, req)
+	platformOrderType := strings.ToLower(strings.TrimSpace(req.OrderType))
+	if platformOrderType != "limit" && platformOrderType != "stop" {
+		return broker.OrderResult{}, fmt.Errorf("motilaloswal: modify supports only limit and stop orders")
+	}
+	req.OrderType = platformOrderType
+	_, _, orderType, price, err := c.resolveOrder(ctx, session, req)
 	if err != nil {
 		return broker.OrderResult{}, err
 	}
-
-	product := req.Product
-	if product == "" {
-		product = "DELIVERY"
+	orders, err := c.OrderBook(ctx, session)
+	if err != nil {
+		return broker.OrderResult{}, fmt.Errorf("motilaloswal: verify order %s before modifying: %w", brokerOrderID, err)
+	}
+	var current *broker.OrderResult
+	for i := range orders {
+		if orders[i].BrokerOrderID == brokerOrderID {
+			current = &orders[i]
+			break
+		}
+	}
+	if current == nil {
+		return broker.OrderResult{}, fmt.Errorf("motilaloswal: order %s was not found in the broker order book", brokerOrderID)
+	}
+	switch strings.ToLower(strings.TrimSpace(current.Status)) {
+	case "sent", "confirm", "partial":
+	default:
+		return broker.OrderResult{}, fmt.Errorf("motilaloswal: order %s has non-modifiable or unknown status %q", brokerOrderID, current.Status)
+	}
+	lastModifiedTime := strings.TrimSpace(current.LastModifiedTime)
+	if lastModifiedTime == "" || lastModifiedTime == "0" || !current.HasTradedToday {
+		return broker.OrderResult{}, fmt.Errorf("motilaloswal: order %s is missing required order-book fields for a safe modification", brokerOrderID)
 	}
 
 	body := map[string]any{
-		"uniqueorderid":     brokerOrderID,
-		"exchange":          scrip.Exchange,
-		"symboltoken":       token,
-		"buyorsell":         strings.ToUpper(req.Side),
-		"ordertype":         orderType,
-		"producttype":       product,
-		"orderduration":     "DAY",
-		"price":             price,
-		"triggerprice":      req.TriggerPrice,
-		"quantityinlot":     req.Qty,
-		"disclosedquantity": 0,
+		"uniqueorderid":        brokerOrderID,
+		"newordertype":         orderType,
+		"neworderduration":     "DAY",
+		"newprice":             price,
+		"newtriggerprice":      req.TriggerPrice,
+		"newquantityinlot":     req.Qty,
+		"newdisclosedquantity": 0,
+		"newgoodtilldate":      "",
+		"lastmodifiedtime":     lastModifiedTime,
+		"qtytradedtoday":       current.TradedToday,
 	}
 
 	obj, err := c.doObject(ctx, "/rest/trans/v5/modifyorder", body, &session)
@@ -380,11 +397,14 @@ func (c *Client) OrderBook(ctx context.Context, session broker.Session) ([]broke
 			continue
 		}
 		out = append(out, broker.OrderResult{
-			BrokerOrderID: id,
-			Status:        extractString(row, "orderstatus", "status"),
-			FilledQty:     extractFloat(row, "filledquantity", "tradedquantity"),
-			AvgPrice:      extractFloat(row, "averagetradedprice", "avgprice"),
-			Reason:        extractString(row, "rejectionreason", "reason"),
+			BrokerOrderID:    id,
+			Status:           extractString(row, "orderstatus", "status"),
+			FilledQty:        extractFloat(row, "totalqtytraded", "filledquantity", "tradedquantity"),
+			AvgPrice:         extractFloat(row, "averageprice", "averagetradedprice", "avgprice"),
+			Reason:           extractString(row, "error", "rejectionreason", "reason"),
+			LastModifiedTime: extractString(row, "lastmodifiedtime"),
+			TradedToday:      extractFloat(row, "qtytradedtoday"),
+			HasTradedToday:   hasField(row, "qtytradedtoday"),
 		})
 	}
 	return out, nil
@@ -429,16 +449,18 @@ func (c *Client) ltpFor(ctx context.Context, session broker.Session, scrip scrip
 	return ltp, nil
 }
 
-// marketableLimitPrice turns a reference price into a LIMIT price close
-// enough to fill immediately like a market order, without being a truly
-// unbounded market order: 0.5% through the current price, rounded to NSE's
-// 0.05 tick size. Buy rounds UP and sell rounds DOWN -- both away from ltp,
-// so rounding never undoes the buffer that makes the order marketable.
-func marketableLimitPrice(ltp float64, side string) float64 {
+// marketableLimitPrice turns a reference price into a LIMIT price 0.5%
+// through the reference, rounded away from it to the instrument tick size
+// supplied by the broker's scrip master.
+func marketableLimitPrice(ltp float64, side string, tick float64) float64 {
 	const buffer = 0.005
-	const tick = 0.05
-	if strings.EqualFold(side, "sell") {
-		return math.Floor(ltp*(1-buffer)/tick) * tick
+	if ltp <= 0 || tick <= 0 || math.IsNaN(ltp) || math.IsInf(ltp, 0) || math.IsNaN(tick) || math.IsInf(tick, 0) {
+		return 0
 	}
-	return math.Ceil(ltp*(1+buffer)/tick) * tick
+	if strings.EqualFold(side, "sell") {
+		price := math.Floor(ltp*(1-buffer)/tick+1e-10) * tick
+		return math.Round(price*1e8) / 1e8
+	}
+	price := math.Ceil(ltp*(1+buffer)/tick-1e-10) * tick
+	return math.Round(price*1e8) / 1e8
 }

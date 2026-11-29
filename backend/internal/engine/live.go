@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flowtrade/internal/broker"
 	"flowtrade/internal/brokersession"
 	"flowtrade/internal/database"
@@ -13,12 +14,14 @@ import (
 	"flowtrade/internal/risk"
 	"flowtrade/internal/singleton"
 	"fmt"
+	"math"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/google/uuid"
 	"go.uber.org/zap"
+	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
 
@@ -459,6 +462,29 @@ func (s *LiveRuntime) evaluate(auto models.Automation, universeCandles map[strin
 			}
 		}
 
+		symbolCandles := universeCandles[target.Symbol]
+		price, priceSource, barTS := referencePrice(symbolCandles, target.Symbol, now, syntheticCandles[target.Symbol])
+		journal := models.StrategyDecision{
+			ID: uuid.New(), UserID: auto.UserID, AutomationID: auto.ID,
+			EngineKey: auto.Strategy.EngineKey, Mode: auto.Mode, Symbol: target.Symbol,
+			TargetWeight: target.TargetWeight, TriggeredRule: target.TriggeredRule,
+			Reason: target.Reason, ReferencePrice: price, BarTS: barTS,
+			BarCount: len(symbolCandles), Features: featuresJSON(target.Features),
+		}
+		pending, pendingErr := unresolvedLiveOrder(auto.ID, target.Symbol)
+		if pendingErr != nil || pending {
+			journal.Outcome = "noop"
+			if pendingErr != nil {
+				journal.RiskReason = "unable to verify whether a previous live order is still pending; no new order was sent"
+				s.logger.Error("live: could not verify prior order state; skipping new order",
+					zap.String("automation_id", auto.ID.String()), zap.String("symbol", target.Symbol), zap.Error(pendingErr))
+			} else {
+				journal.RiskReason = "a previous broker order for this symbol is unresolved; waiting for reconciliation before sending another order"
+			}
+			recordDecision(journal)
+			continue
+		}
+
 		signal := risk.Signal{
 			Symbol: target.Symbol, PreliminaryWeight: target.TargetWeight,
 			StopLossPrice: target.StopLossPrice, Reason: target.Reason, TriggeredRule: target.TriggeredRule,
@@ -475,17 +501,6 @@ func (s *LiveRuntime) evaluate(auto models.Automation, universeCandles map[strin
 		// path. No code here calls broker.PlaceOrder except through the
 		// result of this call.
 		decision := risk.Validate(req, marketdata.NSESymbols)
-
-		symbolCandles := universeCandles[target.Symbol]
-		price, priceSource, barTS := referencePrice(symbolCandles, target.Symbol, now, syntheticCandles[target.Symbol])
-
-		journal := models.StrategyDecision{
-			ID: uuid.New(), UserID: auto.UserID, AutomationID: auto.ID,
-			EngineKey: auto.Strategy.EngineKey, Mode: auto.Mode, Symbol: target.Symbol,
-			TargetWeight: target.TargetWeight, TriggeredRule: target.TriggeredRule,
-			Reason: target.Reason, ReferencePrice: price, BarTS: barTS,
-			BarCount: len(symbolCandles), Features: featuresJSON(target.Features),
-		}
 
 		if !decision.Approved {
 			journal.Outcome = "rejected"
@@ -639,6 +654,28 @@ func liveTrackedSymbols(automationID uuid.UUID) map[string]bool {
 		out[sym] = true
 	}
 	return out
+}
+
+// unresolvedLiveOrder blocks a new action for a symbol while a prior broker
+// order still has a non-terminal or unknown local status. Reconciliation is
+// the authority that resolves accepted submissions; when the DB or state is
+// uncertain, the live engine must not infer that the order is finished.
+func unresolvedLiveOrder(automationID uuid.UUID, symbol string) (bool, error) {
+	if database.DB == nil {
+		return false, fmt.Errorf("database unavailable while checking pending live orders")
+	}
+	terminal := []string{"rejected", "cancel", "cancelled", "canceled", "expired", "error", "traded", "filled", "complete", "completed", "executed"}
+	var order models.Order
+	err := database.DB.Where("automation_id = ? AND symbol = ? AND mode = ? AND broker_order_id <> '' AND purpose <> ?", automationID, symbol, "live", "protective_stop").
+		Where("LOWER(status) NOT IN ?", terminal).
+		Order("created_at desc").First(&order).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("load pending live order for %s: %w", symbol, err)
+	}
+	return true, nil
 }
 
 // findOrderByIdemKey looks up a previously-created order carrying this
@@ -845,11 +882,11 @@ var protectiveStopDoneStatuses = map[string]bool{
 // disclosure of exactly that). This closes the gap for a NEW position only;
 // a position opened before this shipped has no retroactive protection.
 //
-// Sized at the ordered qty, not a confirmed fill qty: MO's placeorder only
-// confirms acceptance (see place's own comment above), so a partial fill on
-// the entry leaves this over-protecting until the next reconcile sweep
-// corrects it -- the same provisional-ness every other figure on this path
-// already has.
+// The stop quantity is read from the broker order book after submission and
+// is limited to the confirmed filled quantity. The submission response alone
+// is not evidence of a fill. If the broker cannot confirm a fill yet, do not
+// submit a sell stop for the still-unfilled quantity; alert so the accepted
+// entry can be checked and protected once it fills.
 //
 // Best-effort and non-blocking: a failed protective-stop placement does not
 // roll back or reject the entry that already happened -- the position is
@@ -860,19 +897,39 @@ var protectiveStopDoneStatuses = map[string]bool{
 //
 // The STOPLOSS branch of the adapter this calls (resolveOrder in
 // motilaloswal/trading.go) is NOT annotated "verified live" the way the
-// plain MARKET branch is, and the algoid field this order carries (via
-// decision.AlgoID) is separately flagged unverified against MO's real
-// validation -- see this session's Phase B readiness verdict. Do not trust
-// this in production before a real sandbox order confirms both.
+// plain MARKET branch is. FlowTrade's decision.AlgoID is a local audit ID
+// and is deliberately not sent as MO's exchange-issued algoid. Do not trust
+// this in production before a real sandbox order confirms stop-limit
+// semantics and reconciliation behavior.
 func (s *LiveRuntime) placeProtectiveStop(ctx context.Context, b broker.Broker, session broker.Session,
 	auto models.Automation, conn models.BrokerConnection, entryOrder models.Order, target TargetPosition,
 	decision risk.Decision, now time.Time) {
+	orders, err := b.OrderBook(ctx, session)
+	if err != nil {
+		s.logger.Error("live: entry was accepted but its fill could not be verified; protective stop was not submitted",
+			zap.String("automation_id", auto.ID.String()), zap.String("symbol", target.Symbol),
+			zap.String("entry_order_id", entryOrder.ID.String()), zap.Error(err))
+		notify.Create(auto.UserID, "trade_rejected",
+			fmt.Sprintf("Protective stop pending fill confirmation: %s", target.Symbol),
+			fmt.Sprintf("The broker accepted your %.0f-share %s entry, but FlowTrade could not verify its filled quantity. No protective stop was sent because the unfilled remainder must not be sold. Check the broker order and position before relying on this automation.", decision.FinalQty, target.Symbol), "")
+		return
+	}
+	filledQty, fillErr := confirmedOrderFillQty(orders, entryOrder.BrokerOrderID, entryOrder.Qty)
+	if fillErr != nil {
+		s.logger.Error("live: entry was accepted but its fill quantity was not confirmed; protective stop was not submitted",
+			zap.String("automation_id", auto.ID.String()), zap.String("symbol", target.Symbol),
+			zap.String("entry_order_id", entryOrder.ID.String()), zap.Error(fillErr))
+		notify.Create(auto.UserID, "trade_rejected",
+			fmt.Sprintf("Protective stop pending fill confirmation: %s", target.Symbol),
+			fmt.Sprintf("The broker accepted your %.0f-share %s entry, but FlowTrade could not verify a safe filled quantity (%s). No protective stop was sent. Check the broker order and position before relying on this automation.", decision.FinalQty, target.Symbol, fillErr.Error()), "")
+		return
+	}
 
 	stopPrice := *target.StopLossPrice
 	// Same Key -> real-ticker translation as place() above -- the broker
 	// needs the real symbol, the local stopOrder record below keeps the Key.
 	stopReq := broker.OrderRequest{
-		Symbol: marketdata.ResolveFeedSymbol(target.Symbol), Side: "sell", Qty: decision.FinalQty,
+		Symbol: marketdata.ResolveFeedSymbol(target.Symbol), Side: "sell", Qty: filledQty,
 		OrderType: "stop", TriggerPrice: stopPrice,
 		Product: "DELIVERY", AlgoID: decision.AlgoID,
 	}
@@ -894,13 +951,13 @@ func (s *LiveRuntime) placeProtectiveStop(ctx context.Context, b broker.Broker, 
 		notify.Create(auto.UserID, "trade_rejected",
 			fmt.Sprintf("Protective stop failed for %s -- position is unprotected", target.Symbol),
 			fmt.Sprintf("Your %.0f %s just bought filled, but FlowTrade could not place its protective stop at the broker: %s. This position currently has NO broker-side stop -- check it manually.",
-				decision.FinalQty, target.Symbol, err.Error()), "")
+				filledQty, target.Symbol, err.Error()), "")
 		return
 	}
 
 	stopOrder := models.Order{
 		ID: uuid.New(), UserID: auto.UserID, AutomationID: &auto.ID, Mode: "live",
-		Symbol: target.Symbol, Side: "sell", OrderType: "stop", Qty: decision.FinalQty,
+		Symbol: target.Symbol, Side: "sell", OrderType: "stop", Qty: filledQty,
 		StopPrice: &stopPrice, AlgoID: decision.AlgoID,
 		Status: result.Status, Reason: result.Reason,
 		BrokerConnectionID: &conn.ID, BrokerOrderID: result.BrokerOrderID, IdempotencyKey: idemKey,
@@ -911,6 +968,34 @@ func (s *LiveRuntime) placeProtectiveStop(ctx context.Context, b broker.Broker, 
 	notify.Create(auto.UserID, "trade_executed",
 		fmt.Sprintf("Protective stop placed: %s @ Rs.%.2f", target.Symbol, stopPrice),
 		fmt.Sprintf("%s -- broker order %s", auto.Strategy.Name, result.BrokerOrderID), "")
+}
+
+// confirmedOrderFillQty extracts a safe quantity for a protective sell stop.
+// A broker's synchronous place-order acknowledgement is not a fill; only a
+// positive, finite quantity reported for the exact entry order can be covered.
+func confirmedOrderFillQty(orders []broker.OrderResult, brokerOrderID string, submittedQty float64) (float64, error) {
+	if brokerOrderID == "" || submittedQty <= 0 || math.IsNaN(submittedQty) || math.IsInf(submittedQty, 0) {
+		return 0, fmt.Errorf("entry order identity or submitted quantity is invalid")
+	}
+	for _, order := range orders {
+		if order.BrokerOrderID != brokerOrderID {
+			continue
+		}
+		status := strings.ToLower(strings.TrimSpace(order.Status))
+		switch status {
+		case "confirm", "partial", "traded", "filled", "complete", "completed", "executed", "cancel", "cancelled", "canceled":
+		default:
+			return 0, fmt.Errorf("entry order status %q does not confirm an executable fill", order.Status)
+		}
+		if order.FilledQty <= 0 || math.IsNaN(order.FilledQty) || math.IsInf(order.FilledQty, 0) {
+			return 0, fmt.Errorf("broker reports no positive finite filled quantity")
+		}
+		if order.FilledQty > submittedQty {
+			return 0, fmt.Errorf("broker filled quantity %.4f exceeds submitted quantity %.4f", order.FilledQty, submittedQty)
+		}
+		return order.FilledQty, nil
+	}
+	return 0, fmt.Errorf("entry order %s was not found in the broker order book", brokerOrderID)
 }
 
 // cancelProtectiveStop cancels every resting broker-side stop guarding auto's

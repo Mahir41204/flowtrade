@@ -144,7 +144,11 @@ func currentNotional(req EvalRequest) float64 {
 // closing out shares a different automation is still holding. See
 // Validate's use of this vs currentNotional for exactly where each belongs.
 func automationNotional(req EvalRequest) float64 {
-	lot, ok := HeldLots(req.Automation.ID)[req.Signal.Symbol]
+	lots := req.heldLots
+	if !req.heldLotsLoaded {
+		lots = HeldLots(req.Automation.ID)
+	}
+	lot, ok := lots[req.Signal.Symbol]
 	if !ok {
 		return 0
 	}

@@ -89,6 +89,7 @@ type Client struct {
 type scripEntry struct {
 	Exchange    string
 	SymbolToken string
+	TickSize    float64
 }
 
 const scripMasterTTL = 12 * time.Hour
@@ -337,6 +338,11 @@ func extractField(obj map[string]any, candidates ...string) (any, bool) {
 		}
 	}
 	return nil, false
+}
+
+func hasField(obj map[string]any, name string) bool {
+	_, ok := extractField(obj, name)
+	return ok
 }
 
 func extractString(obj map[string]any, candidates ...string) string {

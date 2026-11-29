@@ -25,8 +25,11 @@ const tradingDaysPerYear = 252.0
 const riskFreeAnnualRate = engine.DefaultRiskFreeAnnualPct / 100.0
 
 func lastClose(candles []marketdata.Candle) float64 {
-	if n := len(candles); n > 0 {
-		return candles[n-1].Close
+	for i := len(candles) - 1; i >= 0; i-- {
+		close := candles[i].Close
+		if close > 0 && !math.IsNaN(close) && !math.IsInf(close, 0) {
+			return close
+		}
 	}
 	return 0
 }
@@ -36,12 +39,42 @@ func lastClose(candles []marketdata.Candle) float64 {
 // so using its close for a fill would give the strategy information that was
 // not available when the order could have been submitted.
 func openOnDay(candles []marketdata.Candle, day time.Time) float64 {
-	dayMs := day.UnixMilli()
-	i := sort.Search(len(candles), func(i int) bool { return candles[i].Ts >= dayMs })
-	if i == len(candles) || candles[i].Ts != dayMs || candles[i].Open <= 0 || math.IsNaN(candles[i].Open) || math.IsInf(candles[i].Open, 0) {
+	bar, ok := candleOnDay(candles, day)
+	if !ok || bar.Open <= 0 || math.IsNaN(bar.Open) || math.IsInf(bar.Open, 0) {
 		return 0
 	}
-	return candles[i].Open
+	return bar.Open
+}
+
+func candleOnDay(candles []marketdata.Candle, day time.Time) (marketdata.Candle, bool) {
+	dayMs := day.UnixMilli()
+	i := sort.Search(len(candles), func(i int) bool { return candles[i].Ts >= dayMs })
+	if i == len(candles) || candles[i].Ts != dayMs {
+		return marketdata.Candle{}, false
+	}
+	return candles[i], true
+}
+
+// stopFillPrice applies a conservative daily-bar stop-market assumption for
+// long positions: a gap through the stop fills at the open; otherwise an
+// intraday touch fills at the stop. Invalid OHLC bars cannot trigger a fill.
+func stopFillPrice(bar marketdata.Candle, stop float64) (float64, bool) {
+	values := []float64{bar.Open, bar.High, bar.Low, bar.Close, stop}
+	for _, value := range values {
+		if value <= 0 || math.IsNaN(value) || math.IsInf(value, 0) {
+			return 0, false
+		}
+	}
+	if bar.Low > bar.Open || bar.Open > bar.High || bar.Low > bar.Close || bar.Close > bar.High {
+		return 0, false
+	}
+	if bar.Open <= stop {
+		return bar.Open, true
+	}
+	if bar.Low <= stop {
+		return stop, true
+	}
+	return 0, false
 }
 
 // simulate runs one independent P&L period over days[startIdx:endIdx], using
@@ -93,6 +126,7 @@ func simulate(
 	cash := capital
 	positions := map[string]models.Position{}
 	openedAt := map[string]time.Time{}
+	stopPrices := map[string]float64{}
 	var trades []Trade
 	equityCurve := make([]float64, 0, endIdx-startIdx)
 
@@ -170,6 +204,9 @@ func simulate(
 			if price <= 0 {
 				continue
 			}
+			if target.StopLossPrice != nil && *target.StopLossPrice > 0 && !math.IsNaN(*target.StopLossPrice) && !math.IsInf(*target.StopLossPrice, 0) {
+				stopPrices[target.Symbol] = *target.StopLossPrice
+			}
 			targetQty := floorLot((target.TargetWeight*capital)/price, target.Symbol, day)
 			current := positions[target.Symbol]
 			delta := targetQty - current.Qty
@@ -194,6 +231,7 @@ func simulate(
 			if remaining <= 1e-6 {
 				delete(positions, target.Symbol)
 				delete(openedAt, target.Symbol)
+				delete(stopPrices, target.Symbol)
 			} else {
 				positions[target.Symbol] = models.Position{Symbol: target.Symbol, Qty: remaining, AvgCost: current.AvgCost}
 			}
@@ -261,6 +299,48 @@ func simulate(
 			actedThisTick = true
 		}
 
+		// Evaluate active long-position stops against the full daily OHLC bar.
+		// A stop uses the opening price after a gap, otherwise the stop level
+		// when the low touches it. Process symbols in a stable order so trade
+		// output is reproducible across runs.
+		stoppedSymbols := make([]string, 0, len(stopPrices))
+		for symbol := range stopPrices {
+			if positions[symbol].Qty > 0 {
+				stoppedSymbols = append(stoppedSymbols, symbol)
+			}
+		}
+		sort.Strings(stoppedSymbols)
+		for _, symbol := range stoppedSymbols {
+			bar, ok := candleOnDay(fullCandles[symbol], day)
+			if !ok {
+				continue
+			}
+			fillPrice, triggered := stopFillPrice(bar, stopPrices[symbol])
+			if !triggered {
+				continue
+			}
+			current := positions[symbol]
+			qtySold := current.Qty
+			proceeds := qtySold * fillPrice
+			cost := proceeds * transactionCostBps / 10000
+			pnl := (fillPrice-current.AvgCost)*qtySold - cost
+			cash += proceeds - cost
+			holdDays := 0
+			entryDate := time.Time{}
+			if opened, exists := openedAt[symbol]; exists {
+				holdDays = int(day.Sub(opened).Hours() / 24)
+				entryDate = opened
+			}
+			trades = append(trades, Trade{
+				Symbol: symbol, Side: "sell", Qty: qtySold, Price: fillPrice, Date: day,
+				PnL: pnl, HoldDays: holdDays, EntryDate: entryDate, EntryPrice: current.AvgCost,
+			})
+			delete(positions, symbol)
+			delete(openedAt, symbol)
+			delete(stopPrices, symbol)
+			actedThisTick = true
+		}
+
 		if actedThisTick {
 			lastRebalanceAt = day
 		}
@@ -284,7 +364,11 @@ func simulate(
 
 		equity := cash
 		for symbol, pos := range positions {
-			equity += pos.Qty * lastClose(candles[symbol])
+			mark := lastClose(candles[symbol])
+			if mark <= 0 {
+				mark = pos.AvgCost
+			}
+			equity += pos.Qty * mark
 		}
 		equityCurve = append(equityCurve, equity)
 	}

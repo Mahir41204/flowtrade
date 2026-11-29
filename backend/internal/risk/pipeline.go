@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"go.uber.org/zap"
 )
 
 // reduceEpsilonFraction is how close a proposed target weight must be to the
@@ -42,6 +43,14 @@ func Validate(req EvalRequest, universe []marketdata.Symbol) Decision {
 		return auditAndReturn(req, Decision{Approved: false, Reason: "No price available for " + req.Signal.Symbol,
 			Stages: []StageResult{{Stage: "price_check", Status: "reject", Reason: "No price available"}}})
 	}
+	lots, err := HeldLotsChecked(req.Automation.ID)
+	if err != nil {
+		reason := "Unable to verify this automation's current positions; new orders are blocked until risk checks recover"
+		return auditAndReturn(req, Decision{Approved: false, Reason: reason,
+			Stages: []StageResult{{Stage: "risk_state", Status: "reject", Reason: reason, RuleTriggered: "risk_state_unavailable"}}})
+	}
+	req.heldLots = lots
+	req.heldLotsLoaded = true
 
 	// The buy-vs-sell direction decision compares this automation's own
 	// target weight against what IT holds (automationNotional), not the
@@ -85,7 +94,7 @@ func validateReduce(req EvalRequest, price, currentHeld, proposedTotal float64) 
 
 	reduceNotional := currentHeld - proposedTotal
 	held := 0.0
-	if lot, ok := HeldLots(req.Automation.ID)[req.Signal.Symbol]; ok {
+	if lot, ok := req.heldLots[req.Signal.Symbol]; ok {
 		held = lot.Qty
 	}
 	// Whole shares (equity) or whole lots (futures), capped at the holding --
@@ -281,6 +290,11 @@ type riskEventInput struct {
 // rejections.
 func writeRiskEvent(in riskEventInput) {
 	d := in.Decision
+	if database.DB == nil {
+		zap.L().Error("risk: cannot persist risk decision because the database is unavailable",
+			zap.String("kind", in.Kind), zap.String("symbol", in.Symbol))
+		return
+	}
 	stagesJSON, _ := json.Marshal(d.Stages)
 
 	decisionStr := "approved"
@@ -307,7 +321,7 @@ func writeRiskEvent(in riskEventInput) {
 		alreadyReported = rejectionAlreadyNotifiedToday(*in.AutomationID, in.Symbol, ruleTriggered)
 	}
 
-	database.DB.Create(&models.RiskEvent{
+	if err := database.DB.Create(&models.RiskEvent{
 		ID:            uuid.New(),
 		UserID:        in.UserID,
 		AutomationID:  in.AutomationID,
@@ -319,7 +333,10 @@ func writeRiskEvent(in riskEventInput) {
 		Decision:      decisionStr,
 		Reason:        d.Reason,
 		Payload:       string(stagesJSON),
-	})
+	}).Error; err != nil {
+		zap.L().Error("risk: failed to persist risk decision", zap.String("kind", in.Kind), zap.String("symbol", in.Symbol), zap.Error(err))
+		return
+	}
 
 	if !d.Approved && !alreadyReported {
 		notify.Create(in.UserID, "trade_rejected",
@@ -333,6 +350,9 @@ func writeRiskEvent(in riskEventInput) {
 // drawdown.go). It previously used time.Now().Truncate(24h), which is UTC
 // midnight, i.e. 05:30 IST.
 func rejectionAlreadyNotifiedToday(automationID uuid.UUID, symbol, ruleTriggered string) bool {
+	if database.DB == nil {
+		return false
+	}
 	var count int64
 	err := database.DB.Model(&models.RiskEvent{}).
 		Where("automation_id = ? AND symbol = ? AND rule_triggered = ? AND decision = ? AND created_at >= ?",

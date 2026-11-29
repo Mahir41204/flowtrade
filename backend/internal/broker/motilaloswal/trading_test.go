@@ -1,6 +1,160 @@
 package motilaloswal
 
-import "testing"
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"flowtrade/internal/broker"
+)
+
+func newTradingFixtureClient(t *testing.T, handler http.HandlerFunc) *Client {
+	t.Helper()
+	srv := httptest.NewServer(handler)
+	t.Cleanup(srv.Close)
+	return &Client{
+		cfg:        Config{AppKey: "test-key", AppSecret: "test-secret"},
+		baseURL:    srv.URL,
+		httpClient: srv.Client(),
+		scripBy:    map[string]scripEntry{},
+	}
+}
+
+func TestModifyOrderUsesDocumentedRequestFieldsAndBrokerConcurrencyState(t *testing.T) {
+	var modifyBody map[string]any
+	client := newTradingFixtureClient(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/rest/report/v3/getscripsbyexchangename":
+			_, _ = io.WriteString(w, `{"status":"SUCCESS","data":[{"exchangename":"NSE","scripcode":2885,"scripshortname":"RELIANCE","optiontype":"EQ"}]}`)
+		case "/rest/book/v5/getorderbook":
+			_, _ = io.WriteString(w, `{"status":"SUCCESS","data":[{"uniqueorderid":"mo-order-1","orderstatus":"Confirm","qtytradedtoday":2,"lastmodifiedtime":"29-Nov-2026 10:00:00"}]}`)
+		case "/rest/trans/v5/modifyorder":
+			if err := json.NewDecoder(r.Body).Decode(&modifyBody); err != nil {
+				t.Errorf("decode modify request: %v", err)
+			}
+			_, _ = io.WriteString(w, `{"status":"SUCCESS","message":"Modify Order Request Sent Successfully","errorcode":""}`)
+		default:
+			t.Errorf("unexpected request path %s", r.URL.Path)
+			http.NotFound(w, r)
+		}
+	})
+
+	_, err := client.ModifyOrder(context.Background(), broker.Session{Token: "session", ExternalUserID: "U1"}, "mo-order-1", broker.OrderRequest{
+		Symbol: "RELIANCE", Side: "buy", Qty: 50, OrderType: "limit", Price: 125.5,
+	})
+	if err != nil {
+		t.Fatalf("ModifyOrder returned error: %v", err)
+	}
+	for key, want := range map[string]any{
+		"uniqueorderid": "mo-order-1", "newordertype": "LIMIT", "neworderduration": "DAY",
+		"newprice": 125.5, "newquantityinlot": float64(50), "newdisclosedquantity": float64(0),
+		"newgoodtilldate": "", "lastmodifiedtime": "29-Nov-2026 10:00:00", "qtytradedtoday": float64(2),
+	} {
+		if got := modifyBody[key]; got != want {
+			t.Errorf("modify request %s = %#v, want %#v", key, got, want)
+		}
+	}
+	for _, stale := range []string{"ordertype", "orderduration", "price", "triggerprice", "quantityinlot", "disclosedquantity"} {
+		if _, exists := modifyBody[stale]; exists {
+			t.Errorf("modify request includes stale place-order field %q", stale)
+		}
+	}
+}
+
+func TestModifyOrderRefusesUnknownOrderStatus(t *testing.T) {
+	var modifyCalled bool
+	client := newTradingFixtureClient(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/rest/report/v3/getscripsbyexchangename":
+			_, _ = io.WriteString(w, `{"status":"SUCCESS","data":[{"exchangename":"NSE","scripcode":2885,"scripshortname":"RELIANCE","optiontype":"EQ"}]}`)
+		case "/rest/book/v5/getorderbook":
+			_, _ = io.WriteString(w, `{"status":"SUCCESS","data":[{"uniqueorderid":"mo-order-1","orderstatus":"Rejected","qtytradedtoday":0,"lastmodifiedtime":"29-Nov-2026 10:00:00"}]}`)
+		case "/rest/trans/v5/modifyorder":
+			modifyCalled = true
+			_, _ = io.WriteString(w, `{"status":"SUCCESS"}`)
+		default:
+			t.Errorf("unexpected request path %s", r.URL.Path)
+			http.NotFound(w, r)
+		}
+	})
+	_, err := client.ModifyOrder(context.Background(), broker.Session{Token: "session", ExternalUserID: "U1"}, "mo-order-1", broker.OrderRequest{
+		Symbol: "RELIANCE", Side: "buy", Qty: 50, OrderType: "limit", Price: 125.5,
+	})
+	if err == nil || !strings.Contains(err.Error(), "non-modifiable") {
+		t.Fatalf("ModifyOrder error = %v, want non-modifiable status error", err)
+	}
+	if modifyCalled {
+		t.Fatal("ModifyOrder sent a request for an already rejected order")
+	}
+}
+
+func TestPlaceOrderDoesNotSendFlowTradeLocalIDAsExchangeAlgoID(t *testing.T) {
+	var placeBody map[string]any
+	client := newTradingFixtureClient(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/rest/report/v3/getscripsbyexchangename":
+			_, _ = io.WriteString(w, `{"status":"SUCCESS","data":[{"exchangename":"NSE","scripcode":2885,"scripshortname":"RELIANCE","optiontype":"EQ","ticksize":0.05}]}`)
+		case "/rest/trans/v2/placeorder":
+			if err := json.NewDecoder(r.Body).Decode(&placeBody); err != nil {
+				t.Errorf("decode place request: %v", err)
+			}
+			_, _ = io.WriteString(w, `{"status":"SUCCESS","uniqueorderid":"mo-order-2"}`)
+		default:
+			t.Errorf("unexpected request path %s", r.URL.Path)
+			http.NotFound(w, r)
+		}
+	})
+
+	_, err := client.PlaceOrder(context.Background(), broker.Session{Token: "session", ExternalUserID: "U1"}, broker.OrderRequest{
+		Symbol: "RELIANCE", Side: "buy", Qty: 10, OrderType: "limit", Price: 125.5, AlgoID: "LOCAL-123",
+	})
+	if err != nil {
+		t.Fatalf("PlaceOrder returned error: %v", err)
+	}
+	if _, exists := placeBody["algoid"]; exists {
+		t.Fatalf("place request sent local FlowTrade ID as exchange algoid: %#v", placeBody["algoid"])
+	}
+	if placeBody["tag"] != "rf-auto" {
+		t.Errorf("place request tag = %#v, want internal automation tag rf-auto", placeBody["tag"])
+	}
+}
+
+func TestMarketableLimitPriceUsesInstrumentTickSize(t *testing.T) {
+	if got := marketableLimitPrice(10.02, "buy", 0.01); got != 10.08 {
+		t.Errorf("buy limit = %.8f, want 10.08 for a 0.01 tick", got)
+	}
+	if got := marketableLimitPrice(10.02, "sell", 0.05); got != 9.95 {
+		t.Errorf("sell limit = %.8f, want 9.95 for a 0.05 tick", got)
+	}
+	if got := marketableLimitPrice(10.02, "buy", 0); got != 0 {
+		t.Errorf("limit with missing tick size = %v, want 0", got)
+	}
+}
+
+func TestMarketOrderFailsClosedWhenScripMasterOmitsTickSize(t *testing.T) {
+	client := newTradingFixtureClient(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path != "/rest/report/v3/getscripsbyexchangename" {
+			t.Errorf("unexpected request %s; missing tick size should fail before quote lookup", r.URL.Path)
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = io.WriteString(w, `{"status":"SUCCESS","data":[{"exchangename":"NSE","scripcode":2885,"scripshortname":"RELIANCE","optiontype":"EQ"}]}`)
+	})
+	_, err := client.PlaceOrder(context.Background(), broker.Session{Token: "session", ExternalUserID: "U1"}, broker.OrderRequest{
+		Symbol: "RELIANCE", Side: "buy", Qty: 10, OrderType: "market",
+	})
+	if err == nil || !strings.Contains(err.Error(), "no valid tick size") {
+		t.Fatalf("PlaceOrder error = %v, want missing tick-size error", err)
+	}
+}
 
 // TestMarginRowValueMatchesRealAccountLedger locks in the parsing against a
 // real getreportmarginsummary row captured from a live production account on

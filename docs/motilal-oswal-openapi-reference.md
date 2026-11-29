@@ -76,6 +76,10 @@ Auth token expires daily at 6 AM (exchange compliance) — build a daily re-auth
 
 **Place Order body:** `exchange`, `symboltoken`, `buyorsell` (BUY/SELL), `ordertype` (LIMIT/MARKET/STOPLOSS), `producttype` (NORMAL/DELIVERY/SELLFROMDP/VALUEPLUS/BTST/MTF), `orderduration` (DAY/GTC/GTD/IOC), `price`, `triggerprice`, `quantityinlot`, `disclosedquantity`, `amoorder` (Y/N), `goodtilldate`, `algoid`, `tag`, `participantcode`.
 
+**Modify Order body:** `uniqueorderid`, `newordertype`, `neworderduration`, `newprice`, `newtriggerprice`, `newquantityinlot`, `newdisclosedquantity`, `newgoodtilldate`, `lastmodifiedtime`, and `qtytradedtoday`. The last two values come from the current order-book row and are sent back to guard against modifying stale order state. Only attempt a change after confirming the broker order is in a modifiable status; the adapter currently permits `Sent`, `Confirm`, and `Partial`, and stops when the order-book state or concurrency fields are unavailable. A successful modify response means the request was accepted for processing, not that a fill occurred; reconcile from the order book afterward.
+
+MO's `algoid` is an exchange/API identifier, not FlowTrade's local audit ID. The adapter records its own automation tag (`rf-auto`) and does not send `OrderRequest.AlgoID` as the broker's `algoid` field.
+
 Response gives `uniqueorderid` — save this, it's what you use for modify/cancel/detail lookups.
 
 ---
@@ -125,6 +129,8 @@ Response gives `uniqueorderid` — save this, it's what you use for modify/cance
 | Scrip list by exchange (CSV) | GET | `/getscripmastercsv?name={exchangename}` |
 
 `exchangename` values: `NSE`, `BSE`, `NSEFO`, `NSECD`, `MCX`, `BSEFO`, `NCDEX`, `NSECO`, `BSECO`.
+
+The scrip-master response includes an instrument-level `ticksize`. Price rounding for marketable limits and stop-limit prices must use this per-instrument value; a missing or invalid tick size is not safe to replace with a global constant.
 
 This is how you resolve human-readable symbols → `symboltoken` for order placement. Worth caching/refreshing this daily in FlowTrade rather than hitting it per-request.
 

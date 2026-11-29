@@ -82,7 +82,10 @@ func (c *Client) refreshScripMaster(ctx context.Context, session broker.Session)
 		if _, exists := parsed[key]; exists && (seriesOf[key] == equitySeries || series != equitySeries) {
 			continue
 		}
-		parsed[key] = scripEntry{Exchange: exchange, SymbolToken: token}
+		parsed[key] = scripEntry{
+			Exchange: exchange, SymbolToken: token,
+			TickSize: extractFloat(row, "ticksize", "tick_size"),
+		}
 		seriesOf[key] = series
 	}
 	if len(parsed) == 0 {
