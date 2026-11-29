@@ -587,6 +587,23 @@ func placeViaBroker(c *gin.Context, userID uuid.UUID, req PlaceManualTradeReques
 		orderReq.TriggerPrice = *req.StopPrice
 	}
 
+	order := models.Order{
+		ID: uuid.New(), UserID: userID, Mode: "live", Symbol: req.Symbol, Side: req.Side,
+		OrderType: req.OrderType, Qty: req.Qty, LimitPrice: req.LimitPrice, StopPrice: req.StopPrice,
+		BrokerConnectionID: &conn.ID, Status: "submitting",
+		RiskEval: riskEvalJSON(&decision), IdempotencyKey: idemKey,
+	}
+	order, created, persistErr := createBrokerOrderIntent(order)
+	if persistErr != nil {
+		zap.L().Error("manual_trade: failed to persist broker order intent; order was not sent", zap.Error(persistErr))
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "could not persist order intent; no broker order was sent"})
+		return
+	}
+	if !created {
+		c.JSON(http.StatusOK, gin.H{"order": order, "duplicate": true})
+		return
+	}
+
 	result, err := b.PlaceOrder(c.Request.Context(), session, orderReq)
 	broker.RecordOrderPlaced(conn.Broker, err == nil)
 	if err != nil {
@@ -594,24 +611,62 @@ func placeViaBroker(c *gin.Context, userID uuid.UUID, req PlaceManualTradeReques
 		if errors.Is(err, broker.ErrTradingNotConfigured) || errors.Is(err, broker.ErrNotImplemented) || errors.Is(err, broker.ErrNotConfigured) {
 			status = http.StatusUnprocessableEntity
 		}
-		reject(status, brokerErrorMessage(conn, err), &conn.ID, &decision)
+		order.Status = "submission_unknown"
+		order.Reason = brokerErrorMessage(conn, err)
+		if saveErr := database.DB.Save(&order).Error; saveErr != nil {
+			zap.L().Error("manual_trade: broker error and unresolved intent could not be saved", zap.String("order_id", order.ID.String()), zap.Error(saveErr))
+		}
+		c.JSON(status, gin.H{
+			"error": "broker submission outcome may be uncertain; check the broker order book before retrying",
+			"order": order,
+		})
 		return
 	}
-
-	order := models.Order{
-		ID: uuid.New(), UserID: userID, Mode: "live", Symbol: req.Symbol, Side: req.Side,
-		OrderType: req.OrderType, Qty: req.Qty, LimitPrice: req.LimitPrice, StopPrice: req.StopPrice,
-		BrokerConnectionID: &conn.ID, BrokerOrderID: result.BrokerOrderID,
-		Status: result.Status, Reason: result.Reason,
-		RiskEval:       riskEvalJSON(&decision),
-		IdempotencyKey: idemKey,
+	if result.BrokerOrderID == "" {
+		order.Status = "submission_unknown"
+		order.Reason = "broker accepted order request without returning an order ID"
+		if saveErr := database.DB.Save(&order).Error; saveErr != nil {
+			zap.L().Error("manual_trade: broker omitted order ID and unresolved intent could not be saved", zap.String("order_id", order.ID.String()), zap.Error(saveErr))
+		}
+		c.JSON(http.StatusBadGateway, gin.H{"error": order.Reason + "; check the broker order book before retrying", "order": order})
+		return
 	}
-	database.DB.Clauses(clause.OnConflict{DoNothing: true}).Create(&order)
+	order.BrokerOrderID = result.BrokerOrderID
+	order.Status = result.Status
+	order.Reason = result.Reason
+	if order.Status == "" {
+		order.Status = "submitted"
+	}
+	if err := database.DB.Save(&order).Error; err != nil {
+		zap.L().Error("manual_trade: broker accepted order but acknowledgement could not be saved", zap.String("order_id", order.ID.String()), zap.Error(err))
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "broker accepted the order but FlowTrade could not save the acknowledgement; check the broker order book", "order": order})
+		return
+	}
 
 	notify.Create(userID, "trade_executed", "Order submitted to "+brokerDisplayNames[conn.Broker],
 		req.Side+" "+req.Symbol+" -- broker order "+result.BrokerOrderID, "")
 
 	c.JSON(http.StatusCreated, gin.H{"order": order, "broker_result": result})
+}
+
+// createBrokerOrderIntent records the request's idempotency key before an
+// external broker call. A database failure means no order may be sent.
+func createBrokerOrderIntent(order models.Order) (models.Order, bool, error) {
+	if database.DB == nil {
+		return models.Order{}, false, fmt.Errorf("database unavailable")
+	}
+	created := database.DB.Clauses(clause.OnConflict{DoNothing: true}).Create(&order)
+	if created.Error != nil {
+		return models.Order{}, false, created.Error
+	}
+	if created.RowsAffected > 0 {
+		return order, true, nil
+	}
+	var existing models.Order
+	if err := database.DB.Where("user_id = ? AND idempotency_key = ?", order.UserID, order.IdempotencyKey).First(&existing).Error; err != nil {
+		return models.Order{}, false, err
+	}
+	return existing, false, nil
 }
 
 // brokerRiskState builds the Portfolio/Positions the Risk Engine needs for a

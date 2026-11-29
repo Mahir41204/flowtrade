@@ -151,6 +151,9 @@ func (c *Client) PlaceOrder(ctx context.Context, session broker.Session, req bro
 	if orderType == "SL" && req.TriggerPrice <= 0 {
 		return broker.OrderResult{}, fmt.Errorf("upstox: a stop order needs a trigger price")
 	}
+	if orderType == "SL" && req.Price <= 0 {
+		return broker.OrderResult{}, fmt.Errorf("upstox: a stop-limit order needs both a positive limit price and trigger price")
+	}
 
 	tag := "flowtrade-manual"
 	if req.AlgoID != "" {
@@ -174,9 +177,11 @@ func (c *Client) PlaceOrder(ctx context.Context, session broker.Session, req bro
 		"disclosed_quantity": 0,
 		"trigger_price":      req.TriggerPrice,
 		"is_amo":             false,
+		"slice":              false,
+		"market_protection":  -1,
 	}
 
-	data, err := c.do(ctx, "POST", tradeBaseURL, "/v2/order/place", body, &session, nil)
+	data, err := c.do(ctx, "POST", tradeBaseURL, "/v3/order/place", body, &session, nil)
 	if err != nil {
 		return broker.OrderResult{}, fmt.Errorf("upstox: placing order: %w", err)
 	}
@@ -185,13 +190,22 @@ func (c *Client) PlaceOrder(ctx context.Context, session broker.Session, req bro
 	if err := json.Unmarshal(data, &obj); err != nil {
 		return broker.OrderResult{}, fmt.Errorf("upstox: decoding place-order response: %w", err)
 	}
-	orderID := extractString(obj, "order_id")
-	if orderID == "" {
-		return broker.OrderResult{}, fmt.Errorf("upstox: place-order response had no order_id")
+	var orderIDs []string
+	if rawIDs, ok := extractField(obj, "order_ids"); ok {
+		if values, ok := rawIDs.([]any); ok {
+			for _, value := range values {
+				if id := strings.TrimSpace(fmt.Sprint(value)); id != "" && id != "<nil>" {
+					orderIDs = append(orderIDs, id)
+				}
+			}
+		}
+	}
+	if len(orderIDs) != 1 {
+		return broker.OrderResult{}, fmt.Errorf("upstox: v3 place-order response returned %d order IDs; adapter requires exactly one", len(orderIDs))
 	}
 
 	return broker.OrderResult{
-		BrokerOrderID: orderID,
+		BrokerOrderID: orderIDs[0],
 		Status:        "submitted", // Upstox confirms acceptance here; fill status comes via OrderBook
 	}, nil
 }
@@ -231,7 +245,7 @@ func (c *Client) ModifyOrder(ctx context.Context, session broker.Session, broker
 }
 
 func (c *Client) CancelOrder(ctx context.Context, session broker.Session, brokerOrderID string) error {
-	path := "/v2/order/cancel?order_id=" + brokerOrderID
+	path := "/v3/order/cancel?order_id=" + brokerOrderID
 	if _, err := c.do(ctx, "DELETE", tradeBaseURL, path, nil, &session, nil); err != nil {
 		return fmt.Errorf("upstox: cancelling order %s: %w", brokerOrderID, err)
 	}

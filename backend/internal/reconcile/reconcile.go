@@ -31,6 +31,7 @@ import (
 	"flowtrade/internal/marketdata"
 	"flowtrade/internal/models"
 	"flowtrade/internal/notify"
+	"flowtrade/internal/protection"
 	"flowtrade/internal/ratelimit"
 	"fmt"
 	"math"
@@ -153,6 +154,21 @@ func Run(ctx context.Context, conn models.BrokerConnection) models.Reconciliatio
 			})
 			continue
 		}
+		// A live entry can fill after its initial PlaceOrder acknowledgement
+		// and after the runtime's first fill check. Recover a stop only from a
+		// broker-reported positive fill quantity; Ensure persists a single
+		// submission intent before any broker call and refuses ambiguous retries.
+		if lo.Mode == "live" && lo.Side == "buy" && lo.Purpose != "protective_stop" &&
+			lo.StopPrice != nil && bo.FilledQty > 0 && isFillReportedStatus(bo.Status) {
+			if _, _, protectErr := protection.Ensure(ctx, b, session, conn, lo, bo.FilledQty); protectErr != nil {
+				found = append(found, discrepancy{
+					Type: "protective_stop_unresolved", OrderID: lo.ID.String(), Symbol: lo.Symbol,
+					Detail: protectErr.Error(),
+				})
+				zap.L().Error("reconcile: protective stop recovery failed",
+					zap.String("order_id", lo.ID.String()), zap.Error(protectErr))
+			}
+		}
 		if bo.Status == "" || bo.Status == lo.Status {
 			continue
 		}
@@ -230,6 +246,15 @@ func Run(ctx context.Context, conn models.BrokerConnection) models.Reconciliatio
 	}
 
 	return run
+}
+
+func isFillReportedStatus(status string) bool {
+	switch strings.ToLower(strings.TrimSpace(status)) {
+	case "confirm", "partial", "traded", "filled", "complete", "completed", "executed", "cancel", "cancelled", "canceled":
+		return true
+	default:
+		return false
+	}
 }
 
 // alertOnReconciliationDrift mirrors the customer-facing notify.Create

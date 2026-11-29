@@ -10,6 +10,7 @@ import (
 	"flowtrade/internal/marketdata"
 	"flowtrade/internal/models"
 	"flowtrade/internal/notify"
+	"flowtrade/internal/protection"
 	"flowtrade/internal/ratelimit"
 	"flowtrade/internal/risk"
 	"flowtrade/internal/singleton"
@@ -666,8 +667,9 @@ func unresolvedLiveOrder(automationID uuid.UUID, symbol string) (bool, error) {
 	}
 	terminal := []string{"rejected", "cancel", "cancelled", "canceled", "expired", "error", "traded", "filled", "complete", "completed", "executed"}
 	var order models.Order
-	err := database.DB.Where("automation_id = ? AND symbol = ? AND mode = ? AND broker_order_id <> '' AND purpose <> ?", automationID, symbol, "live", "protective_stop").
-		Where("LOWER(status) NOT IN ?", terminal).
+	err := database.DB.Where("automation_id = ? AND symbol = ? AND mode = ? AND purpose <> ?", automationID, symbol, "live", "protective_stop").
+		Where("(broker_order_id <> '' AND LOWER(status) NOT IN ?) OR LOWER(status) IN ?", terminal,
+			[]string{"submitting", "submission_unknown"}).
 		Order("created_at desc").First(&order).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return false, nil
@@ -678,21 +680,25 @@ func unresolvedLiveOrder(automationID uuid.UUID, symbol string) (bool, error) {
 	return true, nil
 }
 
-// findOrderByIdemKey looks up a previously-created order carrying this
-// idempotency key. Mirrors handlers.findOrderByIdemKey's identical
-// HTTP-layer query -- this package cannot import api/handlers (the
-// dependency runs the other way), so the one-line query is duplicated
-// rather than the two packages sharing a helper.
-//
-// Scoped to the key alone, not (also) the automation/user: idempotencyKey
-// already embeds the automation ID, and every automation belongs to
-// exactly one user, so the key alone is already unique to the right scope.
-func findOrderByIdemKey(idemKey string) (models.Order, bool) {
-	var o models.Order
-	if err := database.DB.Where("idempotency_key = ?", idemKey).First(&o).Error; err != nil {
-		return models.Order{}, false
+// createLiveOrderIntent persists a durable idempotency record before any
+// external broker call. A collision means another attempt already owns this
+// decision; a database error prevents the order from being sent.
+func createLiveOrderIntent(order models.Order) (models.Order, bool, error) {
+	if database.DB == nil {
+		return models.Order{}, false, fmt.Errorf("database unavailable while persisting live order intent")
 	}
-	return o, true
+	created := database.DB.Clauses(clause.OnConflict{DoNothing: true}).Create(&order)
+	if created.Error != nil {
+		return models.Order{}, false, fmt.Errorf("persist live order intent: %w", created.Error)
+	}
+	if created.RowsAffected > 0 {
+		return order, true, nil
+	}
+	var existing models.Order
+	if err := database.DB.Where("idempotency_key = ?", order.IdempotencyKey).First(&existing).Error; err != nil {
+		return models.Order{}, false, fmt.Errorf("resolve duplicate live order intent: %w", err)
+	}
+	return existing, false, nil
 }
 
 // place submits one approved signal to the real broker and records the
@@ -716,25 +722,25 @@ func (s *LiveRuntime) place(ctx context.Context, b broker.Broker, session broker
 	idemKey := idempotencyKey("engine-live", auto.ID, target.Symbol, decision.FinalSide, now)
 	riskEvalJSON, _ := json.Marshal(decision)
 
-	// Checked BEFORE the broker call, not just via the ON CONFLICT DO
-	// NOTHING on the later insert -- this used to call b.PlaceOrder first
-	// and rely solely on that insert's conflict clause to catch a repeat,
-	// which protects the local Order row but not the broker: by the time
-	// the duplicate insert is detected, a second real order has already
-	// been placed. A retried tick (this process crashing mid-place and
-	// resuming) must never reach b.PlaceOrder a second time for the same
-	// decision -- tick()'s own singleton.TryAcquire guard above stops a
-	// SECOND REPLICA from reaching this same code path concurrently in the
-	// first place, but can't protect against this same replica retrying
-	// its own just-completed attempt after a crash. See
-	// handlers.placeViaBroker's identical pre-check on the manual-order
-	// path, which this now mirrors -- the ON CONFLICT clause on the
-	// Create() calls below remains as a defense-in-depth backstop for the
-	// race between this check and the insert, not the primary guard.
-	if existing, found := findOrderByIdemKey(idemKey); found {
+	order := models.Order{
+		ID: uuid.New(), UserID: auto.UserID, AutomationID: &auto.ID, Mode: "live",
+		Symbol: target.Symbol, Side: decision.FinalSide, OrderType: "market", Qty: decision.FinalQty,
+		StopPrice: target.StopLossPrice, AlgoID: decision.AlgoID, Status: "submitting", RiskEval: string(riskEvalJSON),
+		BrokerConnectionID: &conn.ID, IdempotencyKey: idemKey,
+	}
+	order, created, err := createLiveOrderIntent(order)
+	if err != nil {
+		s.logger.Error("live: could not persist order intent; broker order was not sent",
+			zap.String("automation_id", auto.ID.String()), zap.String("symbol", target.Symbol), zap.Error(err))
+		journal.Outcome = "rejected"
+		journal.RiskReason = "order intent could not be persisted; no broker order was sent"
+		recordDecision(*journal)
+		return
+	}
+	if !created {
 		journal.Outcome = "noop"
-		journal.RiskReason = "duplicate signal, already actioned (idempotency key already exists)"
-		journal.OrderID = &existing.ID
+		journal.RiskReason = "duplicate signal, durable order intent already exists"
+		journal.OrderID = &order.ID
 		recordDecision(*journal)
 		return
 	}
@@ -742,34 +748,52 @@ func (s *LiveRuntime) place(ctx context.Context, b broker.Broker, session broker
 	result, err := b.PlaceOrder(ctx, session, orderReq)
 	broker.RecordOrderPlaced(conn.Broker, err == nil)
 	if err != nil {
-		order := models.Order{
-			ID: uuid.New(), UserID: auto.UserID, AutomationID: &auto.ID, Mode: "live",
-			Symbol: target.Symbol, Side: decision.FinalSide, OrderType: "market", Qty: decision.FinalQty,
-			AlgoID: decision.AlgoID, Status: "rejected", Reason: err.Error(), RiskEval: string(riskEvalJSON),
-			BrokerConnectionID: &conn.ID, IdempotencyKey: idemKey,
+		order.Status = "submission_unknown"
+		order.Reason = err.Error()
+		if saveErr := database.DB.Save(&order).Error; saveErr != nil {
+			s.logger.Error("live: broker submission failed and intent state could not be updated", zap.Error(saveErr))
 		}
-		database.DB.Clauses(clause.OnConflict{DoNothing: true}).Create(&order)
 
-		journal.Outcome = "rejected"
-		journal.RiskReason = "broker: " + err.Error()
+		journal.Outcome = "uncertain"
+		journal.RiskReason = "broker submission outcome uncertain: " + err.Error()
 		journal.OrderID = &order.ID
 		recordDecision(*journal)
 
 		notify.Create(auto.UserID, "trade_rejected",
-			fmt.Sprintf("Live order rejected: %s %s", decision.FinalSide, target.Symbol), err.Error(), "")
+			fmt.Sprintf("Live order status needs review: %s %s", decision.FinalSide, target.Symbol),
+			fmt.Sprintf("The broker call returned an error after FlowTrade persisted order intent. The outcome may be uncertain, so FlowTrade will block another order for this symbol until it is resolved. Check the broker order book. Error: %s", err.Error()), "")
 		return
 	}
 
-	order := models.Order{
-		ID: uuid.New(), UserID: auto.UserID, AutomationID: &auto.ID, Mode: "live",
-		Symbol: target.Symbol, Side: decision.FinalSide, OrderType: "market", Qty: decision.FinalQty,
-		AlgoID: decision.AlgoID, Status: result.Status, Reason: result.Reason, RiskEval: string(riskEvalJSON),
-		BrokerConnectionID: &conn.ID, BrokerOrderID: result.BrokerOrderID, IdempotencyKey: idemKey,
+	if result.BrokerOrderID == "" {
+		order.Status = "submission_unknown"
+		order.Reason = "broker accepted order request without returning an order ID"
+		if saveErr := database.DB.Save(&order).Error; saveErr != nil {
+			s.logger.Error("live: broker omitted order ID and unresolved state could not be saved", zap.String("order_id", order.ID.String()), zap.Error(saveErr))
+		}
+		notify.Create(auto.UserID, "trade_rejected",
+			fmt.Sprintf("Live order status needs review: %s %s", decision.FinalSide, target.Symbol),
+			"The broker response omitted its order ID. FlowTrade has blocked repeat orders for this symbol; check the broker order book manually.", "")
+		journal.Outcome = "uncertain"
+		journal.RiskReason = "broker response omitted order ID"
+		journal.OrderID = &order.ID
+		recordDecision(*journal)
+		return
 	}
-	createResult := database.DB.Clauses(clause.OnConflict{DoNothing: true}).Create(&order)
-	if createResult.RowsAffected == 0 {
-		journal.Outcome = "noop"
-		journal.RiskReason = "duplicate signal this tick, already actioned"
+	order.BrokerOrderID = result.BrokerOrderID
+	order.Status = result.Status
+	order.Reason = result.Reason
+	if order.Status == "" {
+		order.Status = "submitted"
+	}
+	if err := database.DB.Save(&order).Error; err != nil {
+		s.logger.Error("live: broker accepted order but local acknowledgement could not be saved", zap.String("order_id", order.ID.String()), zap.Error(err))
+		notify.Create(auto.UserID, "trade_rejected",
+			fmt.Sprintf("Live order status needs review: %s %s", decision.FinalSide, target.Symbol),
+			"The broker accepted the order but FlowTrade could not save its broker order ID. FlowTrade has blocked repeat orders for this symbol; check the broker order book manually.", "")
+		journal.Outcome = "uncertain"
+		journal.RiskReason = "broker accepted order but local acknowledgement could not be saved"
+		journal.OrderID = &order.ID
 		recordDecision(*journal)
 		return
 	}
@@ -825,7 +849,7 @@ func (s *LiveRuntime) place(ctx context.Context, b broker.Broker, session broker
 	})
 
 	if decision.FinalSide == "buy" && target.StopLossPrice != nil && *target.StopLossPrice > 0 {
-		s.placeProtectiveStop(ctx, b, session, auto, conn, order, target, decision, now)
+		s.placeProtectiveStop(ctx, b, session, auto, conn, order, target)
 	}
 
 	// Keep this tick's in-memory position view consistent for any later
@@ -902,8 +926,7 @@ var protectiveStopDoneStatuses = map[string]bool{
 // this in production before a real sandbox order confirms stop-limit
 // semantics and reconciliation behavior.
 func (s *LiveRuntime) placeProtectiveStop(ctx context.Context, b broker.Broker, session broker.Session,
-	auto models.Automation, conn models.BrokerConnection, entryOrder models.Order, target TargetPosition,
-	decision risk.Decision, now time.Time) {
+	auto models.Automation, conn models.BrokerConnection, entryOrder models.Order, target TargetPosition) {
 	orders, err := b.OrderBook(ctx, session)
 	if err != nil {
 		s.logger.Error("live: entry was accepted but its fill could not be verified; protective stop was not submitted",
@@ -911,7 +934,7 @@ func (s *LiveRuntime) placeProtectiveStop(ctx context.Context, b broker.Broker, 
 			zap.String("entry_order_id", entryOrder.ID.String()), zap.Error(err))
 		notify.Create(auto.UserID, "trade_rejected",
 			fmt.Sprintf("Protective stop pending fill confirmation: %s", target.Symbol),
-			fmt.Sprintf("The broker accepted your %.0f-share %s entry, but FlowTrade could not verify its filled quantity. No protective stop was sent because the unfilled remainder must not be sold. Check the broker order and position before relying on this automation.", decision.FinalQty, target.Symbol), "")
+			fmt.Sprintf("The broker accepted your %.0f-share %s entry, but FlowTrade could not verify its filled quantity. No protective stop was sent because the unfilled remainder must not be sold. Check the broker order and position before relying on this automation.", entryOrder.Qty, target.Symbol), "")
 		return
 	}
 	filledQty, fillErr := confirmedOrderFillQty(orders, entryOrder.BrokerOrderID, entryOrder.Qty)
@@ -921,53 +944,27 @@ func (s *LiveRuntime) placeProtectiveStop(ctx context.Context, b broker.Broker, 
 			zap.String("entry_order_id", entryOrder.ID.String()), zap.Error(fillErr))
 		notify.Create(auto.UserID, "trade_rejected",
 			fmt.Sprintf("Protective stop pending fill confirmation: %s", target.Symbol),
-			fmt.Sprintf("The broker accepted your %.0f-share %s entry, but FlowTrade could not verify a safe filled quantity (%s). No protective stop was sent. Check the broker order and position before relying on this automation.", decision.FinalQty, target.Symbol, fillErr.Error()), "")
+			fmt.Sprintf("The broker accepted your %.0f-share %s entry, but FlowTrade could not verify a safe filled quantity (%s). No protective stop was sent. Check the broker order and position before relying on this automation.", entryOrder.Qty, target.Symbol, fillErr.Error()), "")
 		return
 	}
 
 	stopPrice := *target.StopLossPrice
-	// Same Key -> real-ticker translation as place() above -- the broker
-	// needs the real symbol, the local stopOrder record below keeps the Key.
-	stopReq := broker.OrderRequest{
-		Symbol: marketdata.ResolveFeedSymbol(target.Symbol), Side: "sell", Qty: filledQty,
-		OrderType: "stop", TriggerPrice: stopPrice,
-		Product: "DELIVERY", AlgoID: decision.AlgoID,
-	}
-	idemKey := idempotencyKey("engine-live-stop", auto.ID, target.Symbol, "sell", now)
-
-	// Same pre-check as place() above, and for the identical reason: a
-	// retried call must never place a second real stop order at the broker,
-	// only rediscover the one already resting there.
-	if _, found := findOrderByIdemKey(idemKey); found {
-		return
-	}
-
-	result, err := b.PlaceOrder(ctx, session, stopReq)
-	broker.RecordOrderPlaced(conn.Broker, err == nil)
+	stopOrder, submitted, err := protection.Ensure(ctx, b, session, conn, entryOrder, filledQty)
 	if err != nil {
 		s.logger.Error("live: entry filled but its protective stop could not be placed -- position is UNPROTECTED",
 			zap.String("automation_id", auto.ID.String()), zap.String("symbol", target.Symbol),
 			zap.String("entry_order_id", entryOrder.ID.String()), zap.Error(err))
 		notify.Create(auto.UserID, "trade_rejected",
 			fmt.Sprintf("Protective stop failed for %s -- position is unprotected", target.Symbol),
-			fmt.Sprintf("Your %.0f %s just bought filled, but FlowTrade could not place its protective stop at the broker: %s. This position currently has NO broker-side stop -- check it manually.",
+			fmt.Sprintf("Your %.0f %s just bought filled, but FlowTrade could not confirm a protective stop at the broker: %s. Check the broker order book and position manually before relying on this automation.",
 				filledQty, target.Symbol, err.Error()), "")
 		return
 	}
-
-	stopOrder := models.Order{
-		ID: uuid.New(), UserID: auto.UserID, AutomationID: &auto.ID, Mode: "live",
-		Symbol: target.Symbol, Side: "sell", OrderType: "stop", Qty: filledQty,
-		StopPrice: &stopPrice, AlgoID: decision.AlgoID,
-		Status: result.Status, Reason: result.Reason,
-		BrokerConnectionID: &conn.ID, BrokerOrderID: result.BrokerOrderID, IdempotencyKey: idemKey,
-		Purpose: "protective_stop", ProtectsOrderID: &entryOrder.ID,
+	if submitted {
+		notify.Create(auto.UserID, "trade_executed",
+			fmt.Sprintf("Protective stop placed: %s @ Rs.%.2f", target.Symbol, stopPrice),
+			fmt.Sprintf("%s -- broker order %s", auto.Strategy.Name, stopOrder.BrokerOrderID), "")
 	}
-	database.DB.Clauses(clause.OnConflict{DoNothing: true}).Create(&stopOrder)
-
-	notify.Create(auto.UserID, "trade_executed",
-		fmt.Sprintf("Protective stop placed: %s @ Rs.%.2f", target.Symbol, stopPrice),
-		fmt.Sprintf("%s -- broker order %s", auto.Strategy.Name, result.BrokerOrderID), "")
 }
 
 // confirmedOrderFillQty extracts a safe quantity for a protective sell stop.
