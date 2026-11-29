@@ -55,6 +55,7 @@ function statusSubtitle(c: BrokerConnection): string {
         : `Connected ${relTime(c.connected_at)}`;
   }
   if (c.broker === "upstox") {
+    if (c.auth_mode === "sandbox") return "Sandbox connection · app token";
     return `Connected ${relTime(c.connected_at)} · reconnect daily once the session lapses`;
   }
   return `Connected ${relTime(c.connected_at)}`;
@@ -125,18 +126,23 @@ function Brokers() {
     }
   }
 
-  // Upstox is OAuth2/hosted-login only -- see backend/internal/broker/upstox's
-  // doc comment for why there's no Model B/password-form equivalent to build
-  // for it. Inert until UPSTOX_CLIENT_ID/SECRET are configured server-side
-  // (see config.Config.UpstoxClientID) -- until then this fails with
-  // "not configured" rather than redirecting anywhere, same as a disconnected
-  // Motilal Oswal would.
+  // Production Upstox uses hosted OAuth. An explicitly configured sandbox
+  // instance returns sandbox_mode from the same endpoint, then connects the
+  // sandbox app token through the dedicated backend path.
   async function connectUpstoxHosted() {
     if (!user) return;
     setConnecting("upstox");
     try {
-      const { login_url } = await brokersApi.hostedLoginUrl("upstox");
-      window.location.href = login_url;
+      const result = await brokersApi.hostedLoginUrl("upstox");
+      if (result.sandbox_mode) {
+        await brokersApi.connect("upstox", "Upstox Sandbox");
+        qc.invalidateQueries();
+        toast.success("Upstox sandbox connected");
+      } else if (result.login_url) {
+        window.location.href = result.login_url;
+      } else {
+        throw new Error("Upstox login is not configured");
+      }
     } catch (err) {
       if (!handleConnectError(err)) {
         toast.error(err instanceof ApiError ? err.message : "Couldn't start Upstox login");
@@ -260,7 +266,7 @@ function Brokers() {
                   <p className="text-xs text-muted-foreground">
                     {hasHealthyUpstox
                       ? "Connected -- see your connection below to manage it, or connect a different Upstox account"
-                      : "Real market data and trading -- you'll log in on Upstox's own page"}
+                      : "Live OAuth or isolated sandbox connection, depending on server configuration"}
                   </p>
                 </div>
               </div>
@@ -271,7 +277,7 @@ function Brokers() {
                 disabled={connecting === "upstox"}
               >
                 {connecting === "upstox"
-                  ? "Redirecting…"
+                  ? "Connecting..."
                   : hasHealthyUpstox
                     ? "Add another"
                     : allConnections.some((c) => c.broker === "upstox")

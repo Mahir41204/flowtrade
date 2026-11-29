@@ -121,6 +121,10 @@ type Config struct {
 	// equivalent of MotilalAppSecret's userid/password/TOTP counterpart.
 	UpstoxClientID     string `mapstructure:"UPSTOX_CLIENT_ID"`
 	UpstoxClientSecret string `mapstructure:"UPSTOX_CLIENT_SECRET"`
+	// UpstoxEnvironment defaults to production OAuth. Sandbox mode is for
+	// isolated manual verification only and is rejected in production.
+	UpstoxEnvironment        string `mapstructure:"UPSTOX_ENVIRONMENT"`
+	UpstoxSandboxAccessToken string `mapstructure:"UPSTOX_SANDBOX_ACCESS_TOKEN"`
 	// UpstoxRedirectURI must exactly match what's registered in Upstox's own
 	// developer dashboard (https://upstox.com/developer/apps) -- their OAuth
 	// flow rejects a mismatch outright, unlike MO's fixed-at-registration
@@ -557,7 +561,7 @@ func LoadConfig() {
 		zap.L().Fatal("Failed to unmarshal config", zap.Error(err))
 	}
 
-	isProd := strings.EqualFold(AppConfig.Environment, "production")
+	isProd := strings.EqualFold(strings.TrimSpace(AppConfig.Environment), "production")
 
 	if AppConfig.JWTSecret == "" {
 		if isProd {
@@ -575,6 +579,21 @@ func LoadConfig() {
 
 	if AppConfig.MotilalEnvironment == "" {
 		AppConfig.MotilalEnvironment = "uat"
+	}
+	if AppConfig.UpstoxEnvironment == "" {
+		AppConfig.UpstoxEnvironment = "production"
+	}
+	AppConfig.UpstoxEnvironment = strings.ToLower(strings.TrimSpace(AppConfig.UpstoxEnvironment))
+	if !strings.EqualFold(AppConfig.UpstoxEnvironment, "production") && !strings.EqualFold(AppConfig.UpstoxEnvironment, "sandbox") {
+		zap.L().Fatal("UPSTOX_ENVIRONMENT must be either production or sandbox")
+	}
+	if strings.EqualFold(AppConfig.UpstoxEnvironment, "sandbox") {
+		if isProd {
+			zap.L().Fatal("UPSTOX_ENVIRONMENT=sandbox is only allowed when ENVIRONMENT is not production")
+		}
+		if AppConfig.UpstoxSandboxAccessToken == "" {
+			zap.L().Fatal("UPSTOX_ENVIRONMENT=sandbox requires UPSTOX_SANDBOX_ACCESS_TOKEN")
+		}
 	}
 	if AppConfig.MotilalAppKey != "" && AppConfig.CredentialEncryptionKey == "" {
 		zap.L().Warn("MOTILAL_APP_KEY is set but CREDENTIAL_ENCRYPTION_KEY is not -- " +

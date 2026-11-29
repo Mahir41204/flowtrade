@@ -190,6 +190,15 @@ type HostedLoginBroker interface {
 	CompleteHostedLogin(ctx context.Context, callbackQuery url.Values) (Session, error)
 }
 
+// SandboxSessionBroker is an optional interface for brokers whose sandbox
+// issues a static, app-scoped token instead of using the normal user OAuth
+// flow. Sandbox sessions are only enabled by an explicit non-production
+// configuration and are persisted with AuthMode "sandbox".
+type SandboxSessionBroker interface {
+	Broker
+	SandboxSession() (Session, error)
+}
+
 // LogoutBroker is implemented by brokers whose API can actually end a
 // session server-side. Disconnecting a BrokerConnection (handlers.Delete)
 // only ever deleted this app's own copy of the credentials/session; for a

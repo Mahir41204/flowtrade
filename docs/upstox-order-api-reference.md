@@ -28,6 +28,20 @@ account, sandbox order, or live order was used.
 
 ## Remaining verification
 
+- Upstox publishes sandbox access for Place, Modify, and Cancel Order APIs.
+  The adapter now supports an explicit `UPSTOX_ENVIRONMENT=sandbox` mode and
+  `UPSTOX_SANDBOX_ACCESS_TOKEN`. Upstox documents the sandbox token on the
+  same V3 hosts, so no alternate host is selected. In sandbox mode, the
+  broker card creates a connection directly from that app-scoped token;
+  OAuth sign-in is disabled. Startup refuses sandbox mode when
+  `ENVIRONMENT=production` or the sandbox token is missing. The sandbox token
+  is documented as valid for 30 days; FlowTrade asks for reconnection after
+  29 days. Never use a production token in this setting. See the [Upstox
+  Sandbox documentation](https://upstox.com/developer/api-documentation/sandbox/).
+- This implementation has not yet been exercised against an actual sandbox
+  account. The docs mark Place, Modify, and Cancel as sandbox-enabled; do not
+  assume other API calls (including order book, positions, holdings, funds,
+  quotes, or candles) accept the sandbox token until verified.
 - Place/modify/cancel and order-book behaviour still require sandbox or
   controlled account verification before this adapter is considered live
   ready.

@@ -23,9 +23,12 @@
 // defensive, case-insensitive lookups (extractField, mirroring
 // motilaloswal's own) and logs the raw row at Debug on a miss, so a mismatch
 // is easy to spot the first time this actually runs. Verify against a real
-// sandbox/UAT response before trusting this for size in production --
-// Upstox does not appear to publish a paper-trading sandbox the way some
-// competitors do, so that first real check will likely be a live account.
+// sandbox/UAT response before trusting this for size in production. Upstox
+// now publishes sandbox access for Place V3, Modify V3, and Cancel V3. The
+// sandbox uses these same documented hosts with a sandbox app token, so this
+// adapter exposes a separate, explicitly configured sandbox connection path.
+// Other endpoints are not documented as sandbox-enabled and must not be
+// assumed to work with the sandbox token.
 package upstox
 
 import (
@@ -61,6 +64,12 @@ const (
 type Config struct {
 	ClientID     string
 	ClientSecret string
+	// Environment is "production" (default) or "sandbox". Sandbox mode is
+	// isolated to non-production deployments by config.LoadConfig.
+	Environment string
+	// SandboxAccessToken is issued to an Upstox sandbox app and must never be
+	// a production OAuth token. It is used only for explicit sandbox sessions.
+	SandboxAccessToken string
 	// RedirectURI must exactly match what's registered in Upstox's own
 	// developer dashboard -- see config.Config.UpstoxRedirectURI's doc
 	// comment for the default this falls back to when unset.
@@ -103,10 +112,28 @@ func New(cfg Config) *Client {
 func (c *Client) Code() string        { return "upstox" }
 func (c *Client) DisplayName() string { return "Upstox" }
 
-// Configured reports whether this app's vendor-level OAuth app credentials
-// are set -- mirrors motilaloswal.Client.Configured.
+// Configured reports whether the selected Upstox environment has the
+// credentials it requires: vendor OAuth credentials for production or a
+// sandbox app token for sandbox.
 func (c *Client) Configured() bool {
+	if strings.EqualFold(c.cfg.Environment, "sandbox") {
+		return c.cfg.SandboxAccessToken != ""
+	}
 	return c.cfg.ClientID != "" && c.cfg.ClientSecret != ""
+}
+
+// SandboxSession returns a session for an explicitly configured sandbox
+// app token. Upstox sandbox tokens are documented as valid for 30 days; the
+// one-day margin requires users to reconnect before its expiration.
+func (c *Client) SandboxSession() (broker.Session, error) {
+	if !strings.EqualFold(c.cfg.Environment, "sandbox") || c.cfg.SandboxAccessToken == "" {
+		return broker.Session{}, broker.ErrNotConfigured
+	}
+	return broker.Session{
+		Token:     c.cfg.SandboxAccessToken,
+		ExpiresAt: time.Now().Add(29 * 24 * time.Hour),
+		Extra:     map[string]string{"environment": "sandbox"},
+	}, nil
 }
 
 // upstoxEnvelope is the standard response shape documented across Upstox's
@@ -130,6 +157,9 @@ func (c *Client) do(ctx context.Context, method, baseURL, path string, body any,
 	}
 	if session == nil || session.Token == "" {
 		return nil, broker.ErrTradingNotConfigured
+	}
+	if strings.EqualFold(c.cfg.Environment, "sandbox") && session.Extra["environment"] != "sandbox" {
+		return nil, fmt.Errorf("upstox: refusing non-sandbox session in sandbox mode")
 	}
 
 	var reader io.Reader

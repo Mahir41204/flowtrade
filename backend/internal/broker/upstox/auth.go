@@ -26,7 +26,8 @@ const (
 
 // Login satisfies broker.Broker, but Upstox has no direct-credentials flow
 // to implement it with -- see this package's doc comment. Always fails;
-// HostedLoginURL/CompleteHostedLogin below are the only real path in.
+// production uses HostedLoginURL/CompleteHostedLogin and sandbox uses the
+// explicit app-token session path.
 func (c *Client) Login(ctx context.Context, creds broker.Credentials) (broker.Session, error) {
 	return broker.Session{}, fmt.Errorf(
 		"upstox: direct-credential login isn't supported -- Upstox is OAuth2/hosted-login only: %w",
@@ -40,7 +41,7 @@ func (c *Client) Login(ctx context.Context, creds broker.Credentials) (broker.Se
 // config.Config.UpstoxRedirectURI's doc comment for where that value comes
 // from.
 func (c *Client) HostedLoginURL() (string, error) {
-	if !c.Configured() {
+	if !c.Configured() || strings.EqualFold(c.cfg.Environment, "sandbox") {
 		return "", broker.ErrNotConfigured
 	}
 	if c.cfg.RedirectURI == "" {
@@ -66,7 +67,7 @@ func (c *Client) HostedLoginURL() (string, error) {
 // OAuth2 authorization-code grant (application/x-www-form-urlencoded body,
 // not JSON -- the one endpoint in this package that isn't).
 func (c *Client) CompleteHostedLogin(ctx context.Context, callbackQuery url.Values) (broker.Session, error) {
-	if !c.Configured() {
+	if !c.Configured() || strings.EqualFold(c.cfg.Environment, "sandbox") {
 		return broker.Session{}, broker.ErrNotConfigured
 	}
 

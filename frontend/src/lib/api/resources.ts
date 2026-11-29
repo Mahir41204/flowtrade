@@ -436,9 +436,11 @@ export const brokersApi = {
 
   /** Model A (hosted login, default -- see backend broker.HostedLoginBroker).
    * Returns the URL to send the user's browser to; the broker redirects back
-   * to /app/brokers/callback/:broker once they've logged in on its own site. */
+   * to /app/brokers/callback/:broker once they've logged in on its own site.
+   * In explicit non-production Upstox sandbox mode, returns sandbox_mode so
+   * the app can create a sandbox connection instead. */
   hostedLoginUrl: (broker: BrokerKind) =>
-    apiRequest<{ login_url: string }>(`/api/brokers/hosted-login/${broker}/url`),
+    apiRequest<{ login_url?: string; sandbox_mode?: boolean }>(`/api/brokers/hosted-login/${broker}/url`),
 
   /** Exchanges the raw callback query string (window.location.search) for a
    * completed connection -- see the brokers.callback.$broker route. */

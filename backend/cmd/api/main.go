@@ -157,26 +157,29 @@ func main() {
 		ClientDeviceID: config.AppConfig.MOClientDeviceID,
 		ProxyURL:       config.AppConfig.MotilalProxyURL,
 	}))
-	// Second real adapter, "ready but not activated" -- see
-	// internal/broker/upstox's own doc comment. Registered unconditionally,
-	// same as Motilal Oswal above: with UpstoxClientID/Secret unset,
-	// Configured() is false and every real call fails fast with
-	// broker.ErrNotConfigured, exactly like an unconfigured MO would. This
+	// Second real adapter -- see internal/broker/upstox's own doc comment.
+	// Registered unconditionally, same as Motilal Oswal above: production
+	// OAuth requires UpstoxClientID/Secret; explicit non-production sandbox
+	// mode instead requires UpstoxSandboxAccessToken. With neither configured,
+	// Configured() is false and real calls fail fast with
+	// broker.ErrNotConfigured. This
 	// still overwrites the "upstox" stub (broker.Register's own doc comment)
 	// with a real (if unconfigured) client -- safe only because the
 	// frontend's simulated-connect flow no longer offers "upstox" as a fake
 	// option (see frontend/src/lib/providers/broker/simulated.ts), so the
 	// only way a BrokerConnection row for it can exist is a real OAuth login
-	// that itself required real credentials to succeed.
+	// or the explicit non-production sandbox connection path.
 	redirectURI := config.AppConfig.UpstoxRedirectURI
 	if redirectURI == "" && config.AppConfig.PublicAppURL != "" {
 		redirectURI = config.AppConfig.PublicAppURL + "/app/brokers/callback/upstox"
 	}
 	broker.Register(upstox.New(upstox.Config{
-		ClientID:     config.AppConfig.UpstoxClientID,
-		ClientSecret: config.AppConfig.UpstoxClientSecret,
-		RedirectURI:  redirectURI,
-		ProxyURL:     config.AppConfig.UpstoxProxyURL,
+		ClientID:           config.AppConfig.UpstoxClientID,
+		ClientSecret:       config.AppConfig.UpstoxClientSecret,
+		Environment:        config.AppConfig.UpstoxEnvironment,
+		SandboxAccessToken: config.AppConfig.UpstoxSandboxAccessToken,
+		RedirectURI:        redirectURI,
+		ProxyURL:           config.AppConfig.UpstoxProxyURL,
 	}))
 
 	// 4a. PAN verification, "ready but not activated" the same way -- see

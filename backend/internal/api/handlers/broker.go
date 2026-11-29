@@ -115,6 +115,32 @@ func (h *BrokerHandler) Connect(c *gin.Context) {
 
 	var cred *models.BrokerCredential
 
+	// Upstox sandbox tokens are app-scoped rather than obtained through the
+	// normal per-user OAuth callback. Keep this explicit path separate from
+	// production OAuth and persist the session under a distinct auth mode.
+	if req.Broker == "upstox" && strings.EqualFold(config.AppConfig.UpstoxEnvironment, "sandbox") {
+		b, ok := broker.Get(req.Broker)
+		sandboxBroker, supportsSandbox := b.(broker.SandboxSessionBroker)
+		if !ok || !supportsSandbox {
+			c.JSON(http.StatusServiceUnavailable, gin.H{"error": "Upstox sandbox is not configured"})
+			return
+		}
+		session, err := sandboxBroker.SandboxSession()
+		if err != nil {
+			c.JSON(http.StatusServiceUnavailable, gin.H{"error": "Upstox sandbox is not configured"})
+			return
+		}
+		conn.AuthMode = "sandbox"
+		extraJSON, _ := json.Marshal(session.Extra)
+		expiresAt := session.ExpiresAt
+		cred = &models.BrokerCredential{
+			ID: uuid.New(), BrokerConnectionID: conn.ID, AuthMode: "sandbox",
+			SessionToken: session.Token, SessionExtra: string(extraJSON), SessionExpiresAt: &expiresAt,
+		}
+		finalizeBrokerConnect(c, conn, cred, brokerDisplayNames[req.Broker])
+		return
+	}
+
 	// Every remaining STUB broker code still gets the pre-existing instant
 	// "connected" UX -- see stub.go: their adapter really is a placeholder,
 	// and the frontend labels this section "Simulated brokers" up front (see
@@ -221,6 +247,15 @@ func finalizeBrokerConnect(c *gin.Context, conn models.BrokerConnection, cred *m
 func (h *BrokerHandler) HostedLoginURL(c *gin.Context) {
 	brokerCode := c.Param("broker")
 	if betaModeBlocked(c, brokerCode) {
+		return
+	}
+	if brokerCode == "upstox" && strings.EqualFold(config.AppConfig.UpstoxEnvironment, "sandbox") {
+		b, ok := broker.Get(brokerCode)
+		if _, supportsSandbox := b.(broker.SandboxSessionBroker); !ok || !supportsSandbox {
+			c.JSON(http.StatusServiceUnavailable, gin.H{"error": "Upstox sandbox is not configured"})
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"sandbox_mode": true})
 		return
 	}
 	hl, ok := hostedLoginAdapter(c, brokerCode)

@@ -90,6 +90,9 @@ func Resolve(ctx context.Context, conn models.BrokerConnection) (session broker.
 		return broker.Session{}, fmt.Errorf(
 			"your %s session expired -- reconnect from the Brokers page", brokerDisplayNames[conn.Broker])
 	}
+	if cred.AuthMode == "sandbox" {
+		return broker.Session{}, fmt.Errorf("your %s sandbox session expired -- reconnect from the Brokers page", brokerDisplayNames[conn.Broker])
+	}
 
 	key := config.AppConfig.CredentialEncryptionKey
 	password, err := crypto.Decrypt(key, cred.PasswordEncrypted)
