@@ -20,6 +20,16 @@ If acknowledgement persistence fails after the broker accepts an order, the
 local intent remains unresolved and the handler/runtime reports that the
 broker order book must be checked.
 
+If the broker order book contains that order but FlowTrade never received its
+broker ID, an MFA-verified trading-ops administrator can link the observed ID
+through `POST /api/admin/brokers/:id/orders/:orderId/link-unknown-submission`.
+The request requires a short evidence note. The operation records an audit
+event, refuses IDs already linked to another local order, and deliberately
+keeps the local status unresolved. A subsequent reconciliation must read the
+order from the broker and update its lifecycle before the live engine can
+continue. This action does not assert that an order is absent and cannot clear
+an unresolved intent based only on operator judgment.
+
 Exposure-increasing manual live orders use the same stored-bar freshness gate
 as automated live orders before risk sizing. A stale or missing bar is
 rejected before broker submission; a user-supplied limit price does not waive
@@ -73,9 +83,10 @@ and keeps the automation blocked for manual review.
 
 - Broker API errors do not always establish whether the broker accepted the
   request. Unknown outcomes are deliberately held for manual review.
-- There is no safe generic way to find a broker order when the response
-  omitted its order ID; this requires broker-specific lookup or operator
-  reconciliation.
+- There is no safe automatic way to match an order when the response omitted
+  its ID. An operator must find the order in the broker order book, record
+  the evidence, link the ID, and run reconciliation; ambiguous matches remain
+  unresolved.
 - Motilal Oswal and Upstox stop-limit execution, trigger gaps, partial fills,
   and in-place modify semantics have not been verified in broker sandboxes.
 - Reconciliation-driven delayed-fill recovery is implemented, but end-to-end

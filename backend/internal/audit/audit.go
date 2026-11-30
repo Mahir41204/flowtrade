@@ -65,14 +65,15 @@ const (
 	// old one so historical rows stay an honest record of what was actually
 	// written at the time (CLAUDE.md's append-only rule), not a claim that
 	// this name was always in use.
-	ActionAutomationSell        = "automation.sell"
-	ActionAutomationStopSellAll = "automation.stop_sell_all"
-	ActionBrokerDisconnect      = "broker.disconnect"
-	ActionAuthLogoutAll         = "auth.logout_all_sessions"
-	ActionAuthEmailVerified     = "auth.email.verified"
-	ActionAuthPasswordReset     = "auth.password.reset"
-	ActionAuthMFAEnabled        = "auth.mfa.enabled"
-	ActionAuthMFADisabled       = "auth.mfa.disabled"
+	ActionAutomationSell                = "automation.sell"
+	ActionAutomationStopSellAll         = "automation.stop_sell_all"
+	ActionBrokerDisconnect              = "broker.disconnect"
+	ActionBrokerUnknownSubmissionLinked = "broker.unknown_submission.linked"
+	ActionAuthLogoutAll                 = "auth.logout_all_sessions"
+	ActionAuthEmailVerified             = "auth.email.verified"
+	ActionAuthPasswordReset             = "auth.password.reset"
+	ActionAuthMFAEnabled                = "auth.mfa.enabled"
+	ActionAuthMFADisabled               = "auth.mfa.disabled"
 	// ActionUserDataExport/ActionUserAccountClosed cover the two DPDP
 	// self-serve endpoints (handlers.GetDataExport/CloseAccount) -- a
 	// user's own data-rights action against their own account, same

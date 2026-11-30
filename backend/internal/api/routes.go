@@ -355,6 +355,9 @@ func SetupRoutes(r *gin.Engine) {
 				adminGroup.GET("/strategy-pnl", anyAdminScope, adminHandler.GetStrategyPnL)
 				adminGroup.GET("/trades", anyAdminScope, adminHandler.GetTrades)
 				adminGroup.GET("/brokers", anyAdminScope, adminHandler.GetBrokerConnections)
+				// Attaching an order ID after a lost acknowledgement changes
+				// financial state and is reserved for MFA-verified trading ops.
+				adminGroup.POST("/brokers/:id/orders/:orderId/link-unknown-submission", tradingOrHigher, reconciliationHandler.LinkUnknownSubmission)
 				adminGroup.GET("/risk-events", anyAdminScope, adminHandler.GetRiskEvents)
 				adminGroup.GET("/system-stats", anyAdminScope, adminHandler.GetSystemStats)
 				adminGroup.POST("/halt-automations", tradingOrHigher, adminHandler.HaltAutomations)
