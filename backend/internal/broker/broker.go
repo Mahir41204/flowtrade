@@ -128,8 +128,12 @@ type OrderRequest struct {
 // OrderResult's Status is the broker's own vocabulary (not this platform's
 // canonical order-status enum) -- callers map it, they don't assume it.
 type OrderResult struct {
-	BrokerOrderID    string  `json:"broker_order_id"`
-	Status           string  `json:"status"`
+	BrokerOrderID string `json:"broker_order_id"`
+	Status        string `json:"status"`
+	// OrderQty is the broker's total requested quantity from its order book.
+	// It is distinct from FilledQty and is needed to verify asynchronous stop
+	// resize requests before FlowTrade releases its live-order gate.
+	OrderQty         float64 `json:"order_qty,omitempty"`
 	FilledQty        float64 `json:"filled_qty"`
 	AvgPrice         float64 `json:"avg_price"`
 	Reason           string  `json:"reason"`

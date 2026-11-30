@@ -171,6 +171,16 @@ func Run(ctx context.Context, conn models.BrokerConnection) models.Reconciliatio
 			})
 			continue
 		}
+		// Ensure may have confirmed a pending resize while processing the
+		// parent entry earlier in this same sweep. Refresh every protective
+		// stop before reconciliation so this stale localOrders snapshot cannot
+		// overwrite an unresolved resize state.
+		if lo.Purpose == "protective_stop" {
+			if err := database.DB.Where("id = ?", lo.ID).First(&lo).Error; err != nil {
+				found = append(found, discrepancy{Type: "protective_stop_resize_unresolved", OrderID: lo.ID.String(), Symbol: lo.Symbol, Detail: "could not refresh local resize state: " + err.Error()})
+				continue
+			}
+		}
 		// A live entry can fill after its initial PlaceOrder acknowledgement
 		// and after the runtime's first fill check. Recover a stop only from a
 		// broker-reported positive fill quantity; Ensure persists a single
@@ -185,6 +195,29 @@ func Run(ctx context.Context, conn models.BrokerConnection) models.Reconciliatio
 				zap.L().Error("reconcile: protective stop recovery failed",
 					zap.String("order_id", lo.ID.String()), zap.Error(protectErr))
 			}
+		}
+		if lo.Purpose == "protective_stop" && strings.HasPrefix(strings.ToLower(lo.Status), "protection_resize_") {
+			if isFillReportedStatus(bo.Status) && bo.FilledQty > 0 {
+				d, didUpdate, err := reconcileOneOrder(lo.ID, bo)
+				if err != nil {
+					found = append(found, discrepancy{Type: "protective_stop_resize_unresolved", OrderID: lo.ID.String(), Symbol: lo.Symbol, Detail: "resize outcome is unresolved and stop fill reconciliation failed: " + err.Error()})
+					continue
+				}
+				if d != nil {
+					found = append(found, *d)
+				}
+				if didUpdate {
+					if err := database.DB.Model(&models.Order{}).Where("id = ?", lo.ID).Updates(map[string]any{
+						"status": "protection_resize_unknown",
+						"reason": "broker reported a stop fill while resize confirmation was unresolved; manual position review required",
+					}).Error; err != nil {
+						found = append(found, discrepancy{Type: "protective_stop_resize_unresolved", OrderID: lo.ID.String(), Symbol: lo.Symbol, Detail: "stop fill was reconciled but unresolved resize gate could not be preserved: " + err.Error()})
+						continue
+					}
+				}
+			}
+			found = append(found, discrepancy{Type: "protective_stop_resize_unresolved", OrderID: lo.ID.String(), Symbol: lo.Symbol, Detail: fmt.Sprintf("resize target %.4f is not confirmed by broker order status %q and total quantity %.4f; automation remains blocked", lo.Qty, bo.Status, bo.OrderQty)})
+			continue
 		}
 		if bo.Status == "" || bo.Status == lo.Status {
 			continue

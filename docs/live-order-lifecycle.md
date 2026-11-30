@@ -30,8 +30,14 @@ for execution price.
 
 The administrator's live flatten-all path also closes broker-reported long
 positions without requiring a stored market bar. It still requires a usable
-broker session, a successful position snapshot, available risk settings, and
-the kill switch to permit trading; the broker determines the market fill.
+broker session, available risk settings, and the kill switch to permit
+trading. It preflights the broker position endpoint before cancelling resting
+orders, then rereads positions after cancellation for close quantities. If
+risk settings are unavailable, the kill switch is active, or the initial
+position read or local order-list read fails, it leaves resting orders
+untouched. If cancellation of a resting order fails, the close for that same
+symbol is skipped so the uncancelled order cannot fill alongside the market
+close and reverse the position. The broker determines the market fill.
 
 ## Protective stops
 
@@ -47,16 +53,21 @@ reconciliation sees that intent and does not blindly resubmit an uncertain
 request.
 
 The automated runtime blocks new actions for a symbol while a protective-stop
-submission is in `protection_submitting` or
-`protection_submission_unknown`. A stop with a broker ID and a reconciled
-broker status such as `submitted` is treated as a normal resting guard and does
-not by itself block the position's next strategy evaluation.
+submission or resize is in `protection_submitting`,
+`protection_submission_unknown`, or a `protection_resize_*` state. A stop with
+a broker ID and a reconciled broker status such as `submitted` is treated as
+a normal resting guard and does not by itself block the position's next
+strategy evaluation.
 
-An uncertain stop submission, missing broker ID, or quantity mismatch is
-reported as a reconciliation discrepancy. The system does not automatically
-retry or resize it. In particular, a later partial fill that increases the
-entry's filled quantity requires broker-verified cancel/replace handling and
-currently needs manual review.
+When reconciliation sees a higher confirmed entry fill, it checks the broker
+order book and modifies the existing stop in place only if its ID, status, and
+reported total quantity match the local record. The requested total stop
+quantity becomes the broker-confirmed entry fill quantity. The stop remains a
+blocking resize state until a later order-book read confirms the new quantity.
+An ambiguous modify result is not automatically retried; reconciliation may
+resolve it only when the broker order book confirms the requested quantity.
+Missing, terminal, unknown, or mismatched broker state remains a discrepancy
+and keeps the automation blocked for manual review.
 
 ## Current limitations
 
@@ -66,7 +77,7 @@ currently needs manual review.
   omitted its order ID; this requires broker-specific lookup or operator
   reconciliation.
 - Motilal Oswal and Upstox stop-limit execution, trigger gaps, partial fills,
-  and cancel/replace races have not been verified in broker sandboxes.
+  and in-place modify semantics have not been verified in broker sandboxes.
 - Reconciliation-driven delayed-fill recovery is implemented, but end-to-end
   restart and outage recovery has not been exercised against broker event
   fixtures for every adapter.

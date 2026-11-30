@@ -136,6 +136,28 @@ func TestUnresolvedLiveOrderBlocksUntilTerminalReconciliationStatus(t *testing.T
 	}
 }
 
+func TestUnresolvedProtectiveStopResizeBlocksNewActions(t *testing.T) {
+	db := requireEngineTestDB(t)
+	for _, status := range []string{"protection_resize_preflight", "protection_resize_submitting", "protection_resize_pending", "protection_resize_unknown"} {
+		t.Run(status, func(t *testing.T) {
+			automationID := uuid.New()
+			order := models.Order{
+				ID: uuid.New(), UserID: uuid.New(), AutomationID: &automationID, Mode: "live",
+				Symbol: "RELIANCE", Side: "sell", OrderType: "stop", Qty: 10,
+				Status: status, BrokerOrderID: "BO-STOP-RESIZE-" + uuid.NewString(),
+				IdempotencyKey: uuid.NewString(), Purpose: "protective_stop",
+			}
+			if err := db.Create(&order).Error; err != nil {
+				t.Fatalf("seed resize-pending stop: %v", err)
+			}
+			blocked, err := unresolvedLiveOrder(automationID, "RELIANCE")
+			if err != nil || !blocked {
+				t.Fatalf("unresolvedLiveOrder = (%v, %v), want block during %s", blocked, err, status)
+			}
+		})
+	}
+}
+
 func TestCancelProtectiveStopIsANoOpWhenNoneExists(t *testing.T) {
 	requireEngineTestDB(t)
 	fake := &fakeStopBroker{code: "test_stop_broker_" + uuid.NewString()[:8]}

@@ -2,6 +2,7 @@ package backtest
 
 import (
 	"math"
+	"reflect"
 	"testing"
 	"time"
 
@@ -217,6 +218,31 @@ func TestSimulateSellsBeforeBuysInTheSameTick(t *testing.T) {
 		t.Errorf("EndingEquity = %v after switching A->B at unchanged prices, want close to StartingEquity (%v) -- "+
 			"looks like B's buy was starved of cash A's sale should have freed up in the same tick",
 			result.EndingEquity, result.StartingEquity)
+	}
+}
+
+func TestSimulateTargetOrderDoesNotChangeConstrainedCashFills(t *testing.T) {
+	days := []time.Time{day(0), day(1), day(2)}
+	fullCandles := map[string][]marketdata.Candle{
+		"A": {candle(0, 100), candle(1, 100), candle(2, 100)},
+		"B": {candle(0, 100), candle(1, 100), candle(2, 100)},
+	}
+	first := engine.TargetPosition{Symbol: "A", TargetWeight: 0.8}
+	second := engine.TargetPosition{Symbol: "B", TargetWeight: 0.8}
+
+	forward := fakeStrategy(days, map[int][]engine.TargetPosition{0: {first, second}})
+	reverse := fakeStrategy(days, map[int][]engine.TargetPosition{0: {second, first}})
+	forwardResult := simulate(forward, nil, nil, fullCandles, days, 0, len(days), 10000, tradingDaysPerYear, nil)
+	reverseResult := simulate(reverse, nil, nil, fullCandles, days, 0, len(days), 10000, tradingDaysPerYear, nil)
+
+	if !reflect.DeepEqual(forwardResult.Trades, reverseResult.Trades) {
+		t.Fatalf("target input order changed simulated trades:\nforward: %#v\nreverse: %#v", forwardResult.Trades, reverseResult.Trades)
+	}
+	if forwardResult.EndingEquity != reverseResult.EndingEquity {
+		t.Fatalf("target input order changed ending equity: forward %.8f, reverse %.8f", forwardResult.EndingEquity, reverseResult.EndingEquity)
+	}
+	if len(forwardResult.Trades) == 0 || forwardResult.Trades[0].Symbol != "A" {
+		t.Fatalf("first fill = %#v, want canonical symbol order starting with A", forwardResult.Trades)
 	}
 }
 

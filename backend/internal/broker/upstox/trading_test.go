@@ -82,3 +82,25 @@ func TestCancelOrderUsesV3(t *testing.T) {
 		t.Fatalf("CancelOrder path = %q, want /v3/order/cancel", gotPath)
 	}
 }
+
+func TestOrderBookParsesTotalAndFilledQuantities(t *testing.T) {
+	client := New(Config{ClientID: "client", ClientSecret: "secret"})
+	client.httpClient.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if req.URL.Path != "/v2/order/retrieve-all" {
+			t.Fatalf("OrderBook path = %q, want /v2/order/retrieve-all", req.URL.Path)
+		}
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Body:       io.NopCloser(strings.NewReader(`[{"order_id":"UP-STOP-1","status":"open","quantity":6,"filled_quantity":2}]`)),
+			Header:     make(http.Header),
+		}, nil
+	})
+
+	orders, err := client.OrderBook(context.Background(), broker.Session{Token: "token"})
+	if err != nil {
+		t.Fatalf("OrderBook: %v", err)
+	}
+	if len(orders) != 1 || orders[0].OrderQty != 6 || orders[0].FilledQty != 2 {
+		t.Fatalf("OrderBook = %+v, want total qty 6 and filled qty 2", orders)
+	}
+}

@@ -32,7 +32,7 @@ func TestModifyOrderUsesDocumentedRequestFieldsAndBrokerConcurrencyState(t *test
 		case "/rest/report/v3/getscripsbyexchangename":
 			_, _ = io.WriteString(w, `{"status":"SUCCESS","data":[{"exchangename":"NSE","scripcode":2885,"scripshortname":"RELIANCE","optiontype":"EQ"}]}`)
 		case "/rest/book/v5/getorderbook":
-			_, _ = io.WriteString(w, `{"status":"SUCCESS","data":[{"uniqueorderid":"mo-order-1","orderstatus":"Confirm","qtytradedtoday":2,"lastmodifiedtime":"29-Nov-2026 10:00:00"}]}`)
+			_, _ = io.WriteString(w, `{"status":"SUCCESS","data":[{"uniqueorderid":"mo-order-1","orderstatus":"Confirm","orderqty":50,"qtytradedtoday":2,"lastmodifiedtime":"29-Nov-2026 10:00:00"}]}`)
 		case "/rest/trans/v5/modifyorder":
 			if err := json.NewDecoder(r.Body).Decode(&modifyBody); err != nil {
 				t.Errorf("decode modify request: %v", err)
@@ -91,6 +91,26 @@ func TestModifyOrderRefusesUnknownOrderStatus(t *testing.T) {
 	}
 	if modifyCalled {
 		t.Fatal("ModifyOrder sent a request for an already rejected order")
+	}
+}
+
+func TestOrderBookParsesTotalOrderQuantity(t *testing.T) {
+	client := newTradingFixtureClient(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path != "/rest/book/v5/getorderbook" {
+			t.Errorf("unexpected request path %s", r.URL.Path)
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = io.WriteString(w, `{"status":"SUCCESS","data":[{"uniqueorderid":"mo-stop-1","orderstatus":"Confirm","orderqty":6,"totalqtytraded":2,"qtytradedtoday":2,"lastmodifiedtime":"29-Nov-2026 10:00:00"}]}`)
+	})
+
+	orders, err := client.OrderBook(context.Background(), broker.Session{Token: "session", ExternalUserID: "U1"})
+	if err != nil {
+		t.Fatalf("OrderBook: %v", err)
+	}
+	if len(orders) != 1 || orders[0].OrderQty != 6 || orders[0].FilledQty != 2 {
+		t.Fatalf("OrderBook = %+v, want total qty 6 and filled qty 2", orders)
 	}
 }
 

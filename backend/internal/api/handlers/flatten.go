@@ -84,11 +84,10 @@ type FlattenHandler struct{}
 // its own.
 //
 // Best-effort per connection and per order: one broker call failing does
-// not abort the whole run -- a partial flatten (some positions closed, one
-// stuck) is reported honestly rather than an all-or-nothing operation that
-// leaves the account in an unknown state if it fails partway. The response
-// and the audit entry both carry the full per-connection detail so nothing
-// here fails silently.
+// not abort the whole run. A failed order cancellation prevents the close
+// for that same symbol, because the still-working order could fill alongside
+// the market close and reverse the position. Other symbols and connections
+// continue, and the response and audit entry report the partial result.
 func (h *FlattenHandler) FlattenAll(c *gin.Context) {
 	targetUserID, err := uuid.Parse(c.Param("userId"))
 	if err != nil {
@@ -135,15 +134,46 @@ func (h *FlattenHandler) FlattenAll(c *gin.Context) {
 			continue
 		}
 		ctx := c.Request.Context()
+		riskSettings, settingsErr := loadRiskSettingsFor(targetUserID)
+		if settingsErr != nil {
+			zap.L().Error("flatten: risk settings unavailable; skipping connection before cancelling orders", zap.String("user_id", targetUserID.String()), zap.String("broker_connection_id", conn.ID.String()), zap.Error(settingsErr))
+			res.CloseErrors = append(res.CloseErrors, "risk settings are temporarily unavailable; no broker orders were cancelled")
+			totalErrors++
+			results = append(results, res)
+			continue
+		}
+		if blocked, reason := risk.CheckKillSwitch(riskSettings); blocked {
+			res.CloseErrors = append(res.CloseErrors, reason+"; no broker orders were cancelled")
+			totalErrors++
+			results = append(results, res)
+			continue
+		}
+		// Confirm position access before cancelling anything. We read again
+		// after cancellation below so the close quantity reflects the latest
+		// broker snapshot, while this preflight avoids removing protection
+		// during a known broker position-feed outage.
+		if _, err := b.Positions(ctx, session); err != nil {
+			res.CloseErrors = append(res.CloseErrors, "could not read positions from broker; no broker orders were cancelled: "+err.Error())
+			totalErrors++
+			results = append(results, res)
+			continue
+		}
 
 		var resting []models.Order
-		database.DB.Where("broker_connection_id = ? AND broker_order_id <> ''", conn.ID).Find(&resting)
+		if err := database.DB.Where("broker_connection_id = ? AND broker_order_id <> ''", conn.ID).Find(&resting).Error; err != nil {
+			res.CloseErrors = append(res.CloseErrors, "could not read local broker orders; no broker orders were cancelled: "+err.Error())
+			totalErrors++
+			results = append(results, res)
+			continue
+		}
+		uncancelledSymbols := make(map[string]struct{})
 		for _, o := range resting {
 			if isTerminalStatus(o.Status) {
 				continue
 			}
 			if err := b.CancelOrder(ctx, session, o.BrokerOrderID); err != nil {
 				res.CancelErrors = append(res.CancelErrors, fmt.Sprintf("%s (%s): %s", o.Symbol, o.ID, err.Error()))
+				uncancelledSymbols[marketdata.KeyForFeedSymbol(o.Symbol)] = struct{}{}
 				totalErrors++
 				continue
 			}
@@ -174,6 +204,11 @@ func (h *FlattenHandler) FlattenAll(c *gin.Context) {
 			// rest of the app; only the broker-facing order request below
 			// keeps using p.Symbol, since that's what the broker itself needs.
 			symbol := marketdata.KeyForFeedSymbol(p.Symbol)
+			if _, unresolved := uncancelledSymbols[symbol]; unresolved {
+				res.CloseErrors = append(res.CloseErrors, fmt.Sprintf("%s: skipped close because a resting order could not be confirmed cancelled", symbol))
+				totalErrors++
+				continue
+			}
 			side := "sell"
 			qty := p.Qty
 			if qty < 0 {
@@ -192,13 +227,6 @@ func (h *FlattenHandler) FlattenAll(c *gin.Context) {
 				currentPositions = map[string]models.Position{symbol: {Symbol: symbol, Qty: p.Qty, AvgCost: p.AvgPrice}}
 			}
 
-			riskSettings, settingsErr := loadRiskSettingsFor(targetUserID)
-			if settingsErr != nil {
-				zap.L().Error("flatten: risk settings unavailable; rejecting position close", zap.String("user_id", targetUserID.String()), zap.String("symbol", symbol), zap.Error(settingsErr))
-				res.CloseErrors = append(res.CloseErrors, fmt.Sprintf("%s: risk settings are temporarily unavailable; skipped", symbol))
-				totalErrors++
-				continue
-			}
 			decision := risk.ValidateManual(risk.ManualRequest{
 				UserID: targetUserID, Mode: "live",
 				RiskSettings:     riskSettings,

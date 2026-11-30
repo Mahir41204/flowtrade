@@ -55,6 +55,33 @@ func candleOnDay(candles []marketdata.Candle, day time.Time) (marketdata.Candle,
 	return candles[i], true
 }
 
+// canonicalizeTargets gives identical strategy decisions the same execution
+// order on every run. Target order can otherwise inherit Go map iteration
+// order from strategies that enumerate current positions; when cash is
+// constrained, that changes which assets get filled first.
+func canonicalizeTargets(targets []engine.TargetPosition) {
+	floatBits := func(value float64) uint64 { return math.Float64bits(value) }
+	sort.Slice(targets, func(i, j int) bool {
+		a, b := targets[i], targets[j]
+		if a.Symbol != b.Symbol {
+			return a.Symbol < b.Symbol
+		}
+		if floatBits(a.TargetWeight) != floatBits(b.TargetWeight) {
+			return floatBits(a.TargetWeight) < floatBits(b.TargetWeight)
+		}
+		if (a.StopLossPrice == nil) != (b.StopLossPrice == nil) {
+			return a.StopLossPrice == nil
+		}
+		if a.StopLossPrice != nil && floatBits(*a.StopLossPrice) != floatBits(*b.StopLossPrice) {
+			return floatBits(*a.StopLossPrice) < floatBits(*b.StopLossPrice)
+		}
+		if a.TriggeredRule != b.TriggeredRule {
+			return a.TriggeredRule < b.TriggeredRule
+		}
+		return a.Reason < b.Reason
+	})
+}
+
 // stopFillPrice applies a conservative daily-bar stop-market assumption for
 // long positions: a gap through the stop fills at the open; otherwise an
 // intraday touch fills at the stop. Invalid OHLC bars cannot trigger a fill.
@@ -357,9 +384,11 @@ func simulate(
 			Now:              day,
 		}
 		res := stratFn(ctx)
+		targets := append([]engine.TargetPosition(nil), res.Targets...)
+		canonicalizeTargets(targets)
 		if res.RebalanceIntervalMinutes <= 0 || lastRebalanceAt.IsZero() ||
 			day.Sub(lastRebalanceAt) >= time.Duration(res.RebalanceIntervalMinutes)*time.Minute {
-			pendingTargets = res.Targets
+			pendingTargets = targets
 		}
 
 		equity := cash

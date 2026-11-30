@@ -9,7 +9,10 @@ Reviewed: 2026-11-30.
 
 ## Current status
 
-- **Broker sandbox/UAT runs:** Not performed.
+- **Broker configuration and sandbox/UAT runs:** Intentionally deferred
+  until all non-broker implementation and local verification work across the
+  phases is complete. Do not configure or connect a broker during the current
+  workstream. No broker order was submitted or queried during this review.
 - **Reason:** The workspace `backend/.env` selects
   `MOTILAL_ENVIRONMENT=production`; Upstox sandbox mode/token are not
   configured. No broker order was submitted or queried during this review.
@@ -52,9 +55,11 @@ Complete these steps before manual broker testing:
 If any item cannot be confirmed, stop without submitting an order and record
 the reason under the test case.
 
-## Broker lifecycle tests
+## Deferred final gate: broker lifecycle tests
 
-Run separately for each broker only after its isolation gate is complete.
+Run these only after all non-broker phases and their local verification are
+complete, and only after the isolation gate is complete. This deferral is a
+sequencing decision; it does not waive any broker verification requirement.
 Use the smallest accepted sandbox/UAT quantity and a test instrument the
 broker explicitly supports. Broker UAT behavior is not proof of production
 execution behavior.
@@ -66,11 +71,11 @@ execution behavior.
 | BRK-03 | Modify a working order using valid broker-supported quantity and price changes; confirm FlowTrade and broker agree on the final order. | Before/after order-book snapshots and local order record. | Not run |
 | BRK-04 | Submit a stop-limit order with valid trigger/limit relationship; verify broker acceptance, trigger behavior, and reported status. | Sanitized payload, broker acknowledgement, order-book lifecycle. | Not run |
 | BRK-05 | Cause or obtain a partial entry fill. Verify the protective stop quantity equals only the broker-confirmed filled quantity. | Entry filled quantity and linked stop quantity from broker and local DB. | Blocked pending controllable partial-fill UAT |
-| BRK-06 | Increase the entry’s filled quantity after an initial partial fill. Exercise the proposed stop cancel/replace path and verify no duplicate or oversized sell order can remain active. | Ordered broker snapshots showing old stop state, replacement state, covered quantity, and any coverage gap. | Blocked: stop resizing is not implemented |
+| BRK-06 | Increase the entry’s filled quantity after an initial partial fill. Verify FlowTrade modifies the existing stop in place, confirms its total quantity from the broker order book, and blocks further actions while the result is unresolved. | Ordered broker snapshots showing the original stop, modify request/acknowledgement, confirmed total and filled quantity, no duplicate stop, and behavior under timeout or status/quantity mismatch. | Deferred: final broker gate; local regression added, run pending |
 | BRK-07 | Race stop cancellation against a strategy exit. Confirm FlowTrade does not submit the market exit until stop cancellation is confirmed; confirm no orphaned stop remains afterward. | Timestamped cancel response/order-book state, exit order, final positions and open orders. | Not run |
 | BRK-08 | For Motilal UAT, confirm order-book, positions, holdings, and cash/margin responses parse into FlowTrade values. For Upstox, perform only against endpoints explicitly marked sandbox-enabled; account/portfolio reads may need sanitized captured responses or a separate non-trading verification route if the sandbox does not expose them. | Sanitized raw response fixtures and normalized FlowTrade values checked against the broker UI/API or documented sandbox response. | Not run |
 | BRK-09 | With an isolated broker test connection, verify a stale/missing stored market bar rejects an exposure-increasing manual live buy before broker submission, including a limit buy whose user-provided limit is valid. Confirm a fresh bar still passes the freshness stage and a reducing sell remains available during the data outage. | Local rejected buy and response for stale data; broker order book confirms no buy submission; fresh-bar and reducing-sell evidence. | Not run |
-| BRK-10 | With an isolated test account holding a long position, verify administrator flatten-all can submit its market close when the market-data store has no fresh bar, after confirming broker position and risk state. | Fault-injected missing/stale feed, broker position snapshot, market close acknowledgement, and final broker position/order state. | Not run |
+| BRK-10 | With an isolated test account holding a long position, verify administrator flatten-all can submit its market close when the market-data store has no fresh bar. Verify unavailable risk settings, an active kill switch, failed initial position/order reads leave resting orders untouched. Verify a failed cancel skips the close for that symbol while other symbols continue; with checks passing, confirm positions are reread after cancellation before close submission. | Fault-injected missing/stale feed and each preflight/cancel failure, broker open-order snapshots before/after, preflight and post-cancel position snapshots, market close acknowledgement, and final broker position/order state. | Not run |
 
 If a broker sandbox cannot produce partial fills or trigger events, mark that
 scenario **not verifiable in that sandbox**. Keep deterministic adapter tests

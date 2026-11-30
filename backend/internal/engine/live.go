@@ -680,7 +680,7 @@ func unresolvedLiveOrder(automationID uuid.UUID, symbol string) (bool, error) {
 	err := database.DB.Where("automation_id = ? AND symbol = ? AND mode = ?", automationID, symbol, "live").
 		Where("(purpose <> ? AND ((broker_order_id <> '' AND LOWER(status) NOT IN ?) OR LOWER(status) IN ?)) OR (purpose = ? AND LOWER(status) IN ?)",
 			"protective_stop", terminal, []string{"submitting", "submission_unknown"}, "protective_stop",
-			[]string{"protection_submitting", "protection_submission_unknown"}).
+			[]string{"protection_submitting", "protection_submission_unknown", "protection_resize_preflight", "protection_resize_submitting", "protection_resize_pending", "protection_resize_unknown"}).
 		Order("created_at desc").First(&order).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return false, nil

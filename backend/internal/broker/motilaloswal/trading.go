@@ -399,6 +399,7 @@ func (c *Client) OrderBook(ctx context.Context, session broker.Session) ([]broke
 		out = append(out, broker.OrderResult{
 			BrokerOrderID:    id,
 			Status:           extractString(row, "orderstatus", "status"),
+			OrderQty:         extractFloat(row, "orderqty", "quantityinlot", "quantity", "orderquantity", "totalquantity"),
 			FilledQty:        extractFloat(row, "totalqtytraded", "filledquantity", "tradedquantity"),
 			AvgPrice:         extractFloat(row, "averageprice", "averagetradedprice", "avgprice"),
 			Reason:           extractString(row, "error", "rejectionreason", "reason"),
